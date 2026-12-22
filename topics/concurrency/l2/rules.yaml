@@ -1,0 +1,59 @@
+- id: L2-CHECK-THEN-ACT
+  name: 先查后改
+  category: check-then-act
+  severity: high
+  description: 对共享集合或字段先判断再修改，两步之间没有同一把锁保护，并发时判断结果可能已失效
+  positive: |
+    if (!cache.containsKey(key)) {        // cache 是共享的 HashMap
+        cache.put(key, load(key));
+    }
+  negative: |
+    cache.computeIfAbsent(key, this::load);   // ConcurrentHashMap 的原子操作
+  hint: 关注 containsKey / get / isEmpty / size 之后紧跟 put / remove / add 的写法
+
+- id: L2-SHARED-MUTABLE
+  name: 共享对象上的非线程安全修改
+  category: shared-mutable-state
+  severity: high
+  description: 单例 Bean、静态字段或被多个线程持有的对象中，非线程安全的成员（HashMap、ArrayList、普通计数器等）在没有同步的情况下被修改
+  positive: |
+    @Service
+    public class OrderService {
+        private final Map<Long, Order> pending = new HashMap<>();
+        public void add(Order o) { pending.put(o.getId(), o); }   // 多个请求线程同时调用
+    }
+  negative: |
+    private final Map<Long, Order> pending = new ConcurrentHashMap<>();
+
+- id: L2-DOUBLE-CHECKED-LOCKING
+  name: 双重检查锁写法错误
+  category: double-checked-locking
+  severity: high
+  description: 双重检查锁中实例字段没有 volatile，其他线程可能看到未初始化完成的对象
+  positive: |
+    private static Foo instance;
+    static Foo get() { if (instance == null) { synchronized (Foo.class) { if (instance == null) instance = new Foo(); } } return instance; }
+  negative: |
+    private static volatile Foo instance;
+
+- id: L2-NON-ATOMIC-UPDATE
+  name: 非原子的复合更新
+  category: non-atomic-update
+  severity: high
+  description: 对共享变量做读-改-写（自增、累加、拼接），即使字段是 volatile 也不是原子操作
+  positive: |
+    private volatile int count;
+    void hit() { count++; }
+  negative: |
+    private final AtomicInteger count = new AtomicInteger();
+    void hit() { count.incrementAndGet(); }
+
+- id: L2-THREAD-UNSAFE-STATIC
+  name: 线程不安全的静态对象
+  category: thread-unsafe-static
+  severity: medium
+  description: SimpleDateFormat、Random（高并发场景）、非线程安全的解析器等被声明为 static 共享使用
+  positive: |
+    private static final SimpleDateFormat FMT = new SimpleDateFormat("yyyy-MM-dd");
+  negative: |
+    private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");

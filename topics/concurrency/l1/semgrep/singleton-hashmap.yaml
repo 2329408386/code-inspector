@@ -1,0 +1,26 @@
+rules:
+  - id: singleton-hashmap
+    languages: [java]
+    severity: WARNING
+    message: Spring 单例 Bean 中的 HashMap / ArrayList 成员会被多个请求线程共享，存在并发修改风险
+    metadata:
+      category: shared-mutable-state
+      title: 单例 Bean 中的非线程安全集合
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              @Service
+              class $C { ... }
+          - pattern-inside: |
+              @Component
+              class $C { ... }
+          - pattern-inside: |
+              @RestController
+              class $C { ... }
+          - pattern-inside: |
+              @Controller
+              class $C { ... }
+      - pattern-either:
+          - pattern: $T $F = new HashMap<$K, $V>();
+          - pattern: $T $F = new ArrayList<$E>();
+          - pattern: $T $F = new HashSet<$E>();

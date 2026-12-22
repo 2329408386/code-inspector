@@ -1,0 +1,16 @@
+# Infer RacerD 问题类型（适配器待实现，规则先登记）
+- id: INFER-THREAD_SAFETY_VIOLATION
+  ref: THREAD_SAFETY_VIOLATION
+  category: data-race
+  title: 读写竞争
+  severity: high
+- id: INFER-LOCK_CONSISTENCY_VIOLATION
+  ref: LOCK_CONSISTENCY_VIOLATION
+  category: inconsistent-sync
+  title: 加锁不一致
+  severity: high
+- id: INFER-DEADLOCK
+  ref: DEADLOCK
+  category: deadlock
+  title: 可能死锁
+  severity: high

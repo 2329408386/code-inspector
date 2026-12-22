@@ -1,0 +1,18 @@
+# PMD 多线程类规则（适配器待实现，规则先登记）
+- id: PMD-DoubleCheckedLocking
+  ref: category/java/multithreading.xml/DoubleCheckedLocking
+  category: double-checked-locking
+  title: 双重检查锁写法错误
+- id: PMD-NonThreadSafeSingleton
+  ref: category/java/multithreading.xml/NonThreadSafeSingleton
+  category: lazy-init
+  title: 非线程安全的单例
+- id: PMD-UnsynchronizedStaticFormatter
+  ref: category/java/multithreading.xml/UnsynchronizedStaticFormatter
+  category: thread-unsafe-static
+  title: 静态格式化器未同步
+- id: PMD-DontCallThreadRun
+  ref: category/java/multithreading.xml/DontCallThreadRun
+  category: thread-misuse
+  title: 直接调用 Thread.run()
+  severity: low

@@ -1,0 +1,24 @@
+# 预筛关键字：文件中出现任意一个才做 L2 切片。按子串匹配。
+java:
+  - synchronized
+  - volatile
+  - Lock
+  - Thread
+  - Runnable
+  - Callable
+  - Executor
+  - CompletableFuture
+  - ForkJoin
+  - "@Async"
+  - "@Scheduled"
+  - "@KafkaListener"
+  - "@EventListener"
+  - Atomic
+  - Concurrent
+  - CountDownLatch
+  - Semaphore
+  - static
+  - "@Component"
+  - "@Service"
+  - "@Controller"
+  - "@RestController"

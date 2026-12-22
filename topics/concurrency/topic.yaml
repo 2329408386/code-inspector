@@ -1,0 +1,15 @@
+name: concurrency
+title: 多线程
+description: 竞态、加锁不一致、非原子更新、线程不安全的共享对象等并发问题
+languages: [java]
+# 要求 L2 在 attrs 中额外输出的字段
+attrs:
+  field: 涉及的共享字段或对象名，没有时留空
+# 参与指纹的 attrs 字段；L1 工具通常给不出字段名，放进指纹会导致 L1 与 L2 无法合并，因此不加
+fingerprint_keys: []
+reject_reasons:
+  - 非并发场景
+  - 已有保护
+  - 不共享
+  - 重复
+  - 其他

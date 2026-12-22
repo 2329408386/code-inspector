@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>code-inspector</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="logo" href="#/tasks">code-inspector</a>
+  <nav id="nav">
+    <a href="#/tasks" data-route="tasks">扫描任务</a>
+    <a href="#/configs" data-route="configs">配置中心</a>
+    <a href="#/evals" data-route="evals">评测</a>
+    <a href="#/users" data-route="users" data-admin hidden>用户</a>
+  </nav>
+  <span id="who"></span>
+</header>
+<main id="view"></main>
+<div id="toast"></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
