@@ -1,6 +1,8 @@
 """扫描任务：管理员新建和取消，登录用户查看。"""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -12,10 +14,12 @@ router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
 
 class TaskCreate(BaseModel):
+    kind: Literal["full", "incremental"] = "full"
     preset: str = ""               # 扫描模板名；填写后用模板补全未填写的字段
     repo: str = ""
-    branch: str = ""
+    branch: str = ""               # 增量扫描时为 MR 源分支
     commit_sha: str = ""
+    base_branch: str = ""          # 增量扫描：MR 目标分支
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
     rulesets: list[str] = Field(default_factory=list)
@@ -38,6 +42,8 @@ def resolve_request(body: TaskCreate, runtime) -> tuple[TaskCreate, int]:
         repo = snapshot.repo(body.repo)
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc
+    if body.kind == "incremental" and not body.base_branch:
+        raise HTTPException(422, "增量扫描需要填写目标分支")
     unknown = [r for r in body.rulesets if r not in snapshot.rulesets]
     if unknown:
         raise HTTPException(404, f"规则集不存在：{', '.join(unknown)}")
@@ -53,7 +59,8 @@ def list_tasks(_: CurrentUser, runtime: RuntimeDep, batch: str | None = None) ->
 def create_task(body: TaskCreate, admin: AdminUser, runtime: RuntimeDep) -> Task:
     body, revision = resolve_request(body, runtime)
     task = Task(
-        id=new_id(), repo=body.repo, branch=body.branch, commit_sha=body.commit_sha, include=body.include,
+        id=new_id(), kind=body.kind, repo=body.repo, branch=body.branch, commit_sha=body.commit_sha,
+        base_branch=body.base_branch, include=body.include,
         exclude=body.exclude, rulesets=body.rulesets, config_revision=revision, created_by=admin["username"],
         created_at=now_iso(),
     )
@@ -65,7 +72,9 @@ def get_task(task_id: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
     task = runtime.tasks.get(task_id)
     if task is None:
         raise HTTPException(404, "任务不存在")
-    return {"task": task, "events": runtime.tasks.events(task_id), "counts": runtime.findings.counts(task_id)}
+    repo = runtime.configs.snapshot(task.config_revision).repos.get(task.repo)
+    return {"task": task, "events": runtime.tasks.events(task_id), "counts": runtime.findings.counts(task_id),
+            "calls": runtime.findings.call_stats([task_id]), "browse_url": repo.browse_url if repo else ""}
 
 
 @router.post("/{task_id}/cancel")

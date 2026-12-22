@@ -13,6 +13,7 @@ class SliceStage(Stage):
 
     def run(self, ctx: Context) -> str:
         skipped = 0
+        prefilter = ctx.repo.prefilter
         for path in ctx.files:
             slicer = languages.for_file(path)
             if slicer is None:
@@ -21,14 +22,17 @@ class SliceStage(Stage):
             if not resolved or (ctx.workdir / path).stat().st_size > MAX_FILE_BYTES:
                 continue
             text = ctx.read(path)
+            units = None
             for rules in resolved:
-                keywords = rules.topic.prefilter.get(slicer.language, [])
+                keywords = rules.topic.prefilter.get(slicer.language, []) if prefilter else []
                 if keywords and not any(k in text for k in keywords):
                     skipped += 1
                     continue
                 language_rules = [r for r in rules.l2 if slicer.language in r.languages]
-                for unit in slicer.split(path, text):
+                units = units if units is not None else slicer.split(path, text)
+                for unit in units:
                     ctx.slices.append(Slice(path, slicer.language, rules.topic.name, unit, language_rules))
         if not ctx.slices and not skipped:
             raise StageSkipped("没有适用 L2 规则的源文件")
-        return f"{len(ctx.slices)} 个切片，预筛跳过 {skipped} 个文件"
+        note = "" if prefilter else "（该代码仓已关闭预筛）"
+        return f"{len(ctx.slices)} 个切片，预筛跳过 {skipped} 个文件{note}"

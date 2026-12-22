@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import threading
 
+from .llm.registry import ModelPool
 from .pipeline.context import Cancelled, Context
 from .pipeline.runner import PipelineRunner
 from .seed import seed_topics
@@ -27,6 +28,7 @@ class Runtime:
         self.tasks = TaskStore(self.db)
         self.findings = FindingStore(self.db)
         self.runner = PipelineRunner(self.tasks, self.findings)
+        self.pool = ModelPool(settings)
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
 
@@ -59,10 +61,17 @@ class Runtime:
 
     def execute(self, task_id: str) -> None:
         task = self.tasks.get(task_id)
+
+        def baseline() -> set[str] | None:
+            base = self.tasks.latest_full(task.repo, task.base_branch, task.created_at)
+            return self.findings.fingerprints(base.id) if base else None
+
         ctx = Context(
             task=task, config=self.configs.snapshot(task.config_revision), settings=self.settings,
-            work_root=self.settings.data_dir / "runs" / task.id,
+            work_root=self.settings.data_dir / "runs" / task.id, pool=self.pool,
             cancelled=lambda: self.tasks.cancel_requested(task.id),
+            record_call=lambda **call: self.findings.record_call(task.id, **call),
+            baseline=baseline,
         )
         try:
             self.runner.run(ctx)

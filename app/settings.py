@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
+    # L3 前在 worktree 中建 codegraph 索引，供 Agent 检索调用关系
+    codegraph_enabled: bool = False
     # 同时执行的扫描任务数；0 表示不启动工作线程（测试用）
     workers: int = 2
 

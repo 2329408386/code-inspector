@@ -41,7 +41,7 @@ class PipelineRunner:
                     message, status = str(exc), "skipped"
                 self.tasks.add_event(task_id, stage.name, status, message, round(time.monotonic() - started, 2))
                 if ctx.task.commit_sha:
-                    self.tasks.set_commit(task_id, ctx.task.commit_sha)
+                    self.tasks.set_commit(task_id, ctx.task.commit_sha, ctx.task.base_sha)
         except Cancelled:
             self.tasks.add_event(task_id, stage.name if stage else "-", "cancelled", "已取消")
             raise

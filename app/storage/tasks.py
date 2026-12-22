@@ -24,10 +24,11 @@ class TaskStore:
     def create(self, task: Task) -> Task:
         with self.db.connect() as conn:
             conn.execute(
-                """INSERT INTO tasks (id, kind, repo, branch, commit_sha, include_paths, exclude_paths, rulesets,
-                   config_revision, eval_batch, round, status, created_by, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
-                (task.id, task.kind, task.repo, task.branch, task.commit_sha, json.dumps(task.include),
+                """INSERT INTO tasks (id, kind, repo, branch, commit_sha, base_branch, base_sha, include_paths,
+                   exclude_paths, rulesets, config_revision, eval_batch, round, status, created_by, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (task.id, task.kind, task.repo, task.branch, task.commit_sha, task.base_branch, task.base_sha,
+                 json.dumps(task.include),
                  json.dumps(task.exclude), json.dumps(task.rulesets), task.config_revision, task.eval_batch,
                  task.round, task.created_by, task.created_at),
             )
@@ -75,9 +76,19 @@ class TaskStore:
                 (status, error[:4000], now_iso(), task_id),
             )
 
-    def set_commit(self, task_id: str, sha: str) -> None:
+    def set_commit(self, task_id: str, sha: str, base_sha: str = "") -> None:
         with self.db.connect() as conn:
-            conn.execute("UPDATE tasks SET commit_sha = ? WHERE id = ?", (sha, task_id))
+            conn.execute("UPDATE tasks SET commit_sha = ?, base_sha = ? WHERE id = ?", (sha, base_sha, task_id))
+
+    def latest_full(self, repo: str, branch: str, before: str) -> Task | None:
+        """增量扫描的基线：同一代码仓最近一次成功的全量扫描，优先同一分支。"""
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM tasks WHERE repo = ? AND kind = 'full' AND status = 'success' AND created_at <= ?
+                   ORDER BY branch = ? DESC, finished_at DESC LIMIT 1""",
+                (repo, before, branch),
+            ).fetchone()
+        return _task(row) if row else None
 
     def cancel(self, task_id: str) -> str | None:
         """排队中的直接取消；执行中的打上取消标记，由流水线在阶段间检查。返回取消后的状态。"""

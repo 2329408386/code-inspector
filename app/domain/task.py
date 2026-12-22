@@ -13,6 +13,8 @@ class Task(BaseModel):
     repo: str
     branch: str
     commit_sha: str = ""
+    base_branch: str = ""          # 增量扫描：对比的目标分支
+    base_sha: str = ""
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
     rulesets: list[str] = Field(default_factory=list)   # 临时指定，覆盖绑定

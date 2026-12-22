@@ -80,3 +80,13 @@ def remove_worktree(mirror: Path, path: Path, locked: bool = False) -> None:
 
 def list_files(path: Path) -> list[str]:
     return [p for p in _git("-C", str(path), "ls-files", "-z").split("\0") if p]
+
+
+def merge_base(path: Path, a: str, b: str) -> str:
+    return _git("-C", str(path), "merge-base", a, b).strip()
+
+
+def changed_files(path: Path, base: str, head: str) -> list[str]:
+    """base 到 head 之间新增、修改、重命名的文件（不含删除）。"""
+    output = _git("-C", str(path), "diff", "--name-only", "--diff-filter=AMR", "-z", base, head)
+    return [p for p in output.split("\0") if p]

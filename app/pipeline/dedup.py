@@ -55,5 +55,13 @@ class DedupStage(Stage):
                     texts[c.file] = ctx.read(c.file)
                 c.method = slicer.enclosing_method(texts[c.file], c.line) or c.method
         ctx.issues = merge(ctx.candidates, ctx.config.topics)
-        # 增量扫描时与上次全量结果比对、过滤存量：待实现
-        return f"{len(ctx.candidates)} 条候选合并为 {len(ctx.issues)} 个问题"
+        message = f"{len(ctx.candidates)} 条候选合并为 {len(ctx.issues)} 个问题"
+        if ctx.task.kind != "incremental":
+            return message
+        baseline = ctx.baseline()
+        if baseline is None:
+            return message + "；没有可对比的全量扫描，全部按新增处理"
+        for issue in ctx.issues:
+            issue.existing = issue.fingerprint in baseline
+        existing = sum(i.existing for i in ctx.issues)
+        return message + f"；其中 {existing} 个为存量（上次全量已报出），不再提示"

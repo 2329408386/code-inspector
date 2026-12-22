@@ -30,8 +30,8 @@ def test_enclosing_method():
         "}\n"
     )
     slicer = for_file("a/A.java")
-    assert slicer.enclosing_method(text, 5) == "inc"
-    assert slicer.enclosing_method(text, 9) == "A"
+    assert slicer.enclosing_method(text, 5) == "A.inc"
+    assert slicer.enclosing_method(text, 9) == "A.A"
     assert slicer.enclosing_method(text, 2) == ""
     assert for_file("a.py") is None
 
@@ -66,7 +66,7 @@ def test_sarif(tmp_path):
          "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/A.java"}, "region": {"startLine": 7}}}]},
         {"ruleId": "nolocation", "message": {"text": "m"}},
     ]}]}
-    [r] = parse_sarif(doc, tmp_path)
+    [r] = parse_sarif(doc)
     assert (r.rule, r.file, r.line) == ("a.b.rule", "src/A.java", 7)
 
 

@@ -1,15 +1,20 @@
-"""准备代码：镜像 clone、检出 worktree、生成扫描范围内的文件清单、按需整仓构建。"""
+"""准备代码：镜像 clone、检出 worktree、生成扫描范围内的文件清单。
+
+全量：范围 = 包含目录 − 排除目录。
+增量：范围 = 改动文件（与目标分支的合并基点比较）∩ 包含目录 − 排除目录，再加上引用了改动类型的调用方文件。
+"""
 from __future__ import annotations
 
-import subprocess
+import re
 from fnmatch import fnmatch
 
+from .. import languages
 from ..domain.config import path_under
-from ..tools import REGISTRY
 from ..vcs import git
 from .context import Context, Stage
 
-BUILD_TIMEOUT_SECONDS = 3600
+MAX_CALLERS = 50
+MAX_CALLER_SCAN_BYTES = 1_000_000
 
 
 def in_scope(path: str, include: list[str], exclude: list[str]) -> bool:
@@ -20,26 +25,52 @@ def in_scope(path: str, include: list[str], exclude: list[str]) -> bool:
     return (not include or any(hit(p) for p in include)) and not any(hit(p) for p in exclude)
 
 
+def find_callers(ctx: Context, changed: list[str], candidates: list[str]) -> list[str]:
+    """在候选文件中查找引用了改动文件所声明类型的文件（按单词匹配类型名）。"""
+    names: set[str] = set()
+    for path in changed:
+        slicer = languages.for_file(path)
+        if slicer and (ctx.workdir / path).exists():
+            names |= slicer.referenced_names(ctx.read(path))
+    if not names:
+        return []
+    pattern = re.compile(r"\b(" + "|".join(sorted(map(re.escape, names))) + r")\b")
+    callers = []
+    for path in candidates:
+        if path in changed or languages.for_file(path) is None:
+            continue
+        file = ctx.workdir / path
+        if file.stat().st_size <= MAX_CALLER_SCAN_BYTES and pattern.search(ctx.read(path)):
+            callers.append(path)
+            if len(callers) >= MAX_CALLERS:
+                break
+    return callers
+
+
 class PrepareStage(Stage):
     name = "prepare"
     title = "准备代码"
 
     def run(self, ctx: Context) -> str:
-        repo = ctx.config.repo(ctx.task.repo)
+        task, repo = ctx.task, ctx.repo
         mirror = git.ensure_mirror(repo.url, ctx.settings.data_dir / "repos")
-        sha = ctx.task.commit_sha or git.resolve(mirror, ctx.task.branch or repo.default_branch)
-        worktree = ctx.settings.data_dir / "worktrees" / ctx.task.id
+        sha = task.commit_sha or git.resolve(mirror, task.branch or repo.default_branch)
+        worktree = ctx.settings.data_dir / "worktrees" / task.id
         git.add_worktree(mirror, worktree, sha)
         ctx.cleanups.append(lambda: git.remove_worktree(mirror, worktree))
         ctx.workdir = worktree
-        ctx.task.commit_sha = sha
-        ctx.files = [p for p in git.list_files(worktree) if in_scope(p, ctx.task.include, ctx.task.exclude)]
+        task.commit_sha = sha
+        scope = [p for p in git.list_files(worktree) if in_scope(p, task.include, task.exclude)]
 
-        built = ""
-        if repo.build_command and any(adapter.needs_build for adapter in REGISTRY.values()):
-            proc = subprocess.run(repo.build_command, shell=True, cwd=worktree, capture_output=True, text=True,
-                                  timeout=BUILD_TIMEOUT_SECONDS)
-            if proc.returncode != 0:
-                raise RuntimeError(f"构建失败：{(proc.stderr or proc.stdout)[-2000:]}")
-            built = "，已构建"
-        return f"commit {sha[:10]}，范围内 {len(ctx.files)} 个文件{built}"
+        if task.kind == "full":
+            ctx.files = scope
+            return f"commit {sha[:10]}，范围内 {len(ctx.files)} 个文件"
+
+        base = git.merge_base(mirror, task.base_sha or git.resolve(mirror, task.base_branch), sha)
+        task.base_sha = base
+        in_range = set(scope)
+        ctx.changed = [p for p in git.changed_files(mirror, base, sha) if p in in_range]
+        callers = find_callers(ctx, ctx.changed, scope)
+        ctx.files = ctx.changed + callers
+        return (f"commit {sha[:10]}，基点 {base[:10]}，改动 {len(ctx.changed)} 个文件，"
+                f"调用方 {len(callers)} 个文件")

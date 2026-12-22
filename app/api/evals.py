@@ -1,10 +1,10 @@
-"""评测：重复执行同一任务 N 轮，计算一致性和有效性。"""
+"""评测：重复执行同一任务 N 轮，计算一致性、有效性、成本，给出 L4 建议。"""
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 from pydantic import Field
 
-from ..evaluation import metrics
+from ..evaluation import advisor
 from ..evaluation.repeat import create_batch
 from ..vcs import git
 from .deps import AdminUser, CurrentUser, RuntimeDep
@@ -24,6 +24,8 @@ def list_batches(_: CurrentUser, runtime: RuntimeDep) -> list[dict]:
 
 @router.post("")
 def create(body: EvalCreate, admin: AdminUser, runtime: RuntimeDep) -> dict:
+    if body.kind != "full":
+        raise HTTPException(422, "评测只支持全量扫描")
     request, revision = resolve_request(body, runtime)
     commit = request.commit_sha
     if not commit:
@@ -46,10 +48,7 @@ def get_batch(batch: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
     if not tasks:
         raise HTTPException(404, "评测不存在")
     done = [t for t in tasks if t.status == "success"]
-    issues = [i for t in done for i in runtime.findings.issues(t.id)]
-    return {
-        "tasks": tasks,
-        "consistency": metrics.consistency([runtime.findings.fingerprints(t.id) for t in done]),
-        "rules": metrics.rule_effectiveness(issues),
-        "l3_accuracy": metrics.l3_accuracy(issues),
-    }
+    rounds = [advisor.Round(runtime.findings.issues(t.id), runtime.findings.fingerprints(t.id, "l1"),
+                            runtime.findings.fingerprints(t.id, "l2")) for t in done]
+    calls = runtime.findings.call_stats([t.id for t in tasks])
+    return {"tasks": tasks, **advisor.analyze(rounds, calls)}

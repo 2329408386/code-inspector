@@ -41,4 +41,7 @@ class Issue(BaseModel):
     attrs: dict[str, Any] = Field(default_factory=dict)
     verdict: Verdict | None = None
     verdict_reason: str = ""
-    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    evidence: list[dict[str, Any]] = Field(default_factory=list)   # [{file, line, note}]
+    fix: str = ""
+    verdict_model: str = ""
+    existing: bool = False         # 增量扫描中，上次全量已报出（存量）

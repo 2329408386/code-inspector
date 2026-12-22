@@ -4,7 +4,14 @@ import { api, fmtTime, h, isAdmin, table, toast } from '../lib.js';
 let currentKind = 'repo';
 
 const TEMPLATES = {
-  repo: 'url: https://example.com/group/repo.git\ndefault_branch: master\nlanguage: java\nbuild_command: ""\n',
+  repo: 'url: https://example.com/group/repo.git\ndefault_branch: master\nlanguage: java\n'
+    + '# 编译命令，SpotBugs / Infer 需要；Infer 要求单条命令\nbuild_command: mvn -q -DskipTests compile\n'
+    + '# 问题跳转到代码的链接模板\nbrowse_url: https://example.com/group/repo/blob/{commit}/{file}#L{line}\nprefilter: true\n',
+  model: '# engine: chat 供 L2；codex / opencode 供 L3\nengine: codex\nmodel: ""   # codex 留空表示用本机 ~/.codex 的默认模型\n'
+    + 'reasoning_effort: medium\nconcurrency: 4\n'
+    + '# 留空：chat 用 INSPECTOR_LLM_BASE_URL；codex / opencode 用 CLI 本机配置\nbase_url: ""\n'
+    + '# 密钥所在的环境变量名（写在 .env，须以 INSPECTOR_KEY_ 开头）；留空用 INSPECTOR_LLM_API_KEY\napi_key_env: ""\n'
+    + 'repos: []   # 为空表示所有代码仓\ntimeout: 1800\n',
   ruleset: 'topic: concurrency\nl1: []   # 为空表示主题中全部启用的 L1 规则\nl2: []\n',
   binding: 'repo: backend\npath: ""   # 为空表示整仓；可细到目录，如 order/\nrulesets: [concurrency-default]\n',
   scan_preset: 'repo: backend\nbranch: master\ninclude: [order/]\nexclude: ["**/test/**"]\n',
@@ -19,11 +26,11 @@ export async function render(view) {
 
   async function loadList(selected) {
     const docs = await api(`/api/configs/${currentKind}`);
-    list.replaceChildren(
+    list.replaceChildren(...[
       ...docs.map((d) => h('a', { href: 'javascript:void 0', class: d.name === selected ? 'active' : '', onclick: () => open(d.name) }, d.name)),
       docs.length ? null : h('p', { class: 'muted small' }, '暂无'),
       isAdmin() && h('button', { style: 'margin-top:10px;width:100%', onclick: () => openNew() }, '+ 新建'),
-    );
+    ].filter(Boolean));
   }
 
   function showEditor({ name, text, readonly, meta, isNew }) {

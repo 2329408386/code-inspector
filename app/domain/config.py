@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -16,7 +17,10 @@ class Repo(BaseModel):
     url: str
     default_branch: str = "master"
     language: str = "java"
-    build_command: str = ""        # 需要编译产物的 L1 工具（SpotBugs、Infer）使用
+    build_command: str = ""        # 编译命令，如 mvn -q -DskipTests compile；SpotBugs、Infer 需要
+    # 代码浏览链接模板，用于从问题跳转到代码，如 https://git.example.com/g/r/blob/{commit}/{file}#L{line}
+    browse_url: str = ""
+    prefilter: bool = True         # 是否按主题关键字预筛文件；定期关掉跑一次，可评估预筛漏掉了多少
 
 
 class Binding(BaseModel):
@@ -38,12 +42,40 @@ class ScanPreset(BaseModel):
     exclude: list[str] = Field(default_factory=list)
 
 
+KEY_ENV_PATTERN = r"^(INSPECTOR_KEY_[A-Z0-9_]+)?$"
+
+
+class ModelRoute(BaseModel):
+    """模型路由。engine 为 chat 的路由供 L2 使用，codex / opencode 供 L3 使用。
+
+    同一层有多条路由时：绑定了该代码仓的优先，其次是未绑定的；调用失败自动切换到下一条，
+    连续失败的路由冷却一段时间。
+    base_url 为空时：chat 使用 INSPECTOR_LLM_BASE_URL；codex / opencode 使用 CLI 本机配置（如 ~/.codex）。
+    密钥不进配置：api_key_env 指向 .env 中以 INSPECTOR_KEY_ 开头的变量名，为空时用 INSPECTOR_LLM_API_KEY。
+    """
+
+    name: str
+    engine: Literal["chat", "codex", "opencode"]
+    model: str = ""                # codex 为空表示使用本机 ~/.codex 的默认模型
+    reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    concurrency: int = Field(default=4, ge=1, le=64)
+    base_url: str = Field(default="", pattern=r"^(https?://\S+)?$")
+    api_key_env: str = Field(default="", pattern=KEY_ENV_PATTERN)
+    repos: list[str] = Field(default_factory=list)                  # 为空表示所有代码仓
+    timeout: int = Field(default=1800, ge=30, le=7200)              # 单次调用最长秒数
+
+    @property
+    def layer(self) -> str:
+        return "l2" if self.engine == "chat" else "l3"
+
+
 KINDS: dict[str, tuple[str, type[BaseModel]]] = {
     "repo": ("代码仓", Repo),
     "topic": ("检查主题", Topic),
     "ruleset": ("规则集", RuleSet),
     "binding": ("绑定", Binding),
     "scan_preset": ("扫描模板", ScanPreset),
+    "model": ("模型路由", ModelRoute),
 }
 
 
@@ -82,6 +114,12 @@ class Snapshot:
         self.rulesets: dict[str, RuleSet] = parse("ruleset")
         self.bindings: dict[str, Binding] = parse("binding")
         self.presets: dict[str, ScanPreset] = parse("scan_preset")
+        self.models: dict[str, ModelRoute] = parse("model")
+
+    def routes(self, layer: str, repo: str) -> list[ModelRoute]:
+        """某层可用于该代码仓的模型路由，按优先级排列：绑定该仓的在前，通用的在后。"""
+        usable = [r for r in self.models.values() if r.layer == layer and (not r.repos or repo in r.repos)]
+        return sorted(usable, key=lambda r: (not r.repos, r.name))
 
     def repo(self, name: str) -> Repo:
         if name not in self.repos:

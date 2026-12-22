@@ -75,6 +75,12 @@ def import_configs(body: ImportRequest, admin: AdminUser, runtime: RuntimeDep) -
     return {"saved": len(validated), "revision": runtime.configs.revision()}
 
 
+@router.get("/model-health")
+def model_health(_: CurrentUser, runtime: RuntimeDep) -> dict:
+    """模型路由的运行时健康状态（只列出近期失败过的路由）。"""
+    return runtime.pool.health()
+
+
 @router.get("/{kind}")
 def list_docs(kind: str, _: CurrentUser, runtime: RuntimeDep) -> list[dict]:
     _check_kind(kind)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -9,6 +10,10 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.runtime import Runtime
 from app.settings import ROOT, Settings
+
+# 与 run.sh 一致：让测试能找到 .venv 与 .tools 中的 L1 工具
+os.environ["PATH"] = os.pathsep.join(
+    [str(ROOT / ".venv" / "bin"), *map(str, sorted(ROOT.glob(".tools/*/bin"))), os.environ.get("PATH", "")])
 
 
 @pytest.fixture

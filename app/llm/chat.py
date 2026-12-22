@@ -1,48 +1,41 @@
-"""OpenAI 兼容的对话接口（L2 使用）。
-
-模型路由、失败切换后续从 code-review-service 的 llm/registry.py 迁移；目前只支持单一网关。
-"""
+"""OpenAI 兼容的对话接口（L2 使用）。"""
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import httpx
 
-from ..settings import Settings
+from .registry import Gateway, ModelUnavailable
 
-TIMEOUT_SECONDS = 600.0
 MAX_ATTEMPTS = 2
 
 
-class LLMError(RuntimeError):
-    pass
+@dataclass
+class ChatResult:
+    text: str
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
-class ChatClient:
-    def __init__(self, base_url: str, api_key: str, model: str):
-        self.base_url = base_url.rstrip("/")
-        self.api_key = api_key
-        self.model = model
-
-    @classmethod
-    def from_settings(cls, settings: Settings) -> ChatClient:
-        return cls(settings.llm_base_url, settings.llm_api_key, settings.llm_model)
-
-    def available(self) -> bool:
-        return bool(self.base_url and self.model)
-
-    def complete(self, system: str, user: str) -> str:
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        payload = {
-            "model": self.model,
-            "temperature": 0,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        }
-        error: Exception | None = None
-        for _ in range(MAX_ATTEMPTS):
-            try:
-                response = httpx.post(f"{self.base_url}/chat/completions", json=payload, headers=headers,
-                                      timeout=TIMEOUT_SECONDS)
-                response.raise_for_status()
-                return response.json()["choices"][0]["message"]["content"]
-            except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-                error = exc
-        raise LLMError(f"模型调用失败：{error}")
+def complete(gateway: Gateway, model: str, system: str, user: str, timeout: float) -> ChatResult:
+    if not gateway.configured or not model:
+        raise ModelUnavailable("未配置模型网关或模型名")
+    headers = {"Authorization": f"Bearer {gateway.api_key}"} if gateway.api_key else {}
+    payload = {
+        "model": model,
+        "temperature": 0,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+    }
+    error: Exception | None = None
+    for _ in range(MAX_ATTEMPTS):
+        try:
+            response = httpx.post(f"{gateway.base_url}/chat/completions", json=payload, headers=headers,
+                                  timeout=timeout)
+            response.raise_for_status()
+            data = response.json()
+            usage = data.get("usage") or {}
+            return ChatResult(data["choices"][0]["message"]["content"] or "",
+                              int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0))
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+            error = exc
+    raise ModelUnavailable(f"模型调用失败：{type(error).__name__}: {error}")

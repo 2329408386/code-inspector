@@ -6,9 +6,10 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 ## 运行
 
 ```bash
-cp .env.example .env        # 填写初始管理员密码、模型网关
-./run.sh                    # 默认端口 8090，可用 PORT 覆盖
-.venv/bin/python -m pytest -q
+cp .env.example .env              # 填写初始管理员密码、模型网关
+./run.sh                          # 默认端口 8090，可用 PORT 覆盖；PATH 中加入 .venv 与 .tools 的工具
+scripts/install-tools.sh          # 安装 L1 工具：JDK 17 + Maven（apt）、Semgrep、PMD、SpotBugs、Infer
+.venv/bin/python -m pytest -q     # tests/test_tools_real.py 会真实运行 L1 工具，未安装的自动跳过
 ```
 
 ## 结构
@@ -30,9 +31,15 @@ cp .env.example .env        # 填写初始管理员密码、模型网关
 - 配置每次保存都追加新版本，任务记录创建时的配置版本，全程使用该版本的快照。
 - 部署参数放 `settings.py`（环境变量前缀 `INSPECTOR_`）；调优常量放在使用它的模块顶部。
 
+## 模型
+
+- 模型路由是配置中心的一种配置（类型 model）：engine 为 chat 的给 L2，codex / opencode 的给 L3。
+  未配置时兜底：L2 用 `INSPECTOR_LLM_*`，L3 用本机 codex（~/.codex 的配置）。
+- 密钥不进配置库：路由的 api_key_env 指向 .env 中以 `INSPECTOR_KEY_` 开头的变量。
+- 失败自动切换路由，连续失败的路由冷却 5 分钟（`llm/registry.py`，状态只在内存中）。
+- 每次调用的 token 与耗时写入 model_calls，供任务详情和 L4 统计。
+
 ## 待实现
 
-- SpotBugs / Infer / PMD 适配器（需要构建产物，Repo.build_command 已预留）。
-- L3 Agent：迁移 code-review-service 的 codex / opencode 调用与模型路由。
-- Java 按类、按方法切片；增量扫描（改动文件 + 调用方，过滤存量问题）。
-- L4 建议：基于评测结果给出规则 / 提示词调整建议。
+- 增量扫描目前由控制台 / 接口创建；MR webhook 触发与把结果评论回 MR 尚未接入。
+- SpotBugs 未加入依赖库 auxclasspath；Infer 要求单条编译命令且 Maven 不能用 -o。
