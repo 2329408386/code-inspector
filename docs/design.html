@@ -210,7 +210,7 @@
         <div class="card tool" id="l1">
           <span class="tag">语言相关</span>
           <div class="hd"><i data-icon="scan"></i>L1 工具扫描</div>
-          <ul><li>SpotBugs、Infer RacerD</li><li>Semgrep / PMD</li><li>规则在检查主题中启停</li></ul>
+          <ul><li>SpotBugs</li><li>Semgrep / PMD</li><li>规则在检查主题中启停</li></ul>
           <div class="owner">负责人：叶旺宝</div>
         </div>
         <div class="card ai" id="l2">
@@ -358,7 +358,7 @@ const DETAILS = {
 │   │   ├── context.py      #   流水线上下文、阶段接口；各层共用的模型调用 ask()
 │   │   ├── prepare.py      #   镜像 clone、worktree、源码依赖仓、扫描范围、增量找调用方
 │   │   ├── l1_scan.py      #   规则分发给工具、编译一次
-│   │   ├── tools.py        #   L1 工具适配器：Semgrep、PMD、SpotBugs、Infer
+│   │   ├── tools.py        #   L1 工具适配器：Semgrep、PMD、SpotBugs
 │   │   ├── slicing.py      #   预筛 + 切片
 │   │   ├── l2_scan.py      #   L2 直扫
 │   │   ├── dedup.py        #   指纹、合并、增量存量
@@ -371,7 +371,7 @@ const DETAILS = {
 │   │   └── seed.py         #   导入 / 更新内置主题
 │   └── util/               # 与业务无关的公共实现
 │       ├── settings.py     #   读 config.json、把 tools/ 加入 PATH
-│       ├── install.py      #   下载 JDK、Maven、PMD、SpotBugs、Infer
+│       ├── install.py      #   下载 JDK、Maven、PMD、SpotBugs
 │       ├── git.py          #   镜像、worktree、diff、codegraph
 │       ├── llm.py          #   模型池、OpenAI 兼容接口、JSON 解析、提示词渲染
 │       ├── agent.py        #   codex / opencode 子进程与事件解析
@@ -404,7 +404,7 @@ const DETAILS = {
         ['数据库', 'SQLite（WAL），标准库 sqlite3', '零运维；存储集中在 model/store.py'],
         ['任务执行', '进程内工作线程（默认 2 个）+ 数据库任务表', '不引入 Redis / Celery；工具和 Agent 都是子进程，可取消'],
         ['L2 / L3 调用', 'httpx（OpenAI 兼容接口）；系统安装的 codex / opencode CLI', 'Agent 直接复用已验证的调用方式'],
-        ['L1 工具', 'JDK 17、Maven、PMD、SpotBugs、Infer 下载到 tools/；Semgrep 在 .venv', './run.sh 自动下载，版本固定'],
+        ['L1 工具', 'JDK 17、Maven、PMD、SpotBugs 下载到 tools/；Semgrep 在 .venv', './run.sh 自动下载，版本固定'],
         ['提示词 / 主题', 'Jinja2 / PyYAML', '主题提示词可用变量和循环；内置主题用 YAML 维护'],
         ['鉴权', '用户表 + scrypt 密码哈希 + 会话令牌（库里只存摘要）', '支持多个管理员；只用标准库'],
         ['前端', '静态 HTML + 原生 JS 模块', '无需构建、不依赖 CDN，适合内网'],
@@ -485,7 +485,6 @@ const DETAILS = {
       { h: '只扫指定目录的落地方式', table: [
         ['层', '做法'],
         ['SpotBugs', '分析整仓编译产物，结果按范围过滤'],
-        ['Infer', '整仓先正常编译，再用 javac 只重新编译范围内的源文件供 Infer 分析（classpath = 编译产物 + Maven 依赖）'],
         ['Semgrep / PMD', '只扫描范围内的文件'],
         ['L2', '只对范围内的文件切片'],
         ['L3', 'Agent 可读整仓取证，但只判别范围内的问题'],
@@ -528,14 +527,13 @@ const DETAILS = {
       { h: '流程', flow: [
         { n: '收集规则', d: '所选主题中启用的 L1 规则，按工具分组' },
         { n: '工具可用？', d: '未安装，或需要编译但代码仓没配编译命令时跳过，并记入事件', q: true },
-        { n: '需要字节码的工具先编译一次', d: '执行代码仓的编译命令，SpotBugs 和 Infer 共用' },
+        { n: '需要字节码的工具先编译一次', d: '执行代码仓的编译命令，供 SpotBugs 使用' },
         { row: [
           { n: 'SpotBugs', d: '字节码' },
-          { n: 'Infer', d: 'RacerD + starvation' },
           { n: 'Semgrep', d: '源码 + YAML 规则' },
           { n: 'PMD', d: '源码 + 规则引用' },
         ], merge: true, label: '依次执行；单个工具失败不影响其它工具' },
-        { n: '解析结果', d: 'SARIF（Infer 为 report.json），还原相对路径；Infer、SpotBugs 的原文解析出字段和读写方法，转成中文标题与说明' },
+        { n: '解析结果', d: 'SARIF，还原相对路径；SpotBugs 的原文解析出字段，转成中文说明' },
         { n: '按范围和规则过滤' },
         { row: [
           { n: '送归一去重', d: '带工具、规则、类别' },
@@ -545,7 +543,6 @@ const DETAILS = {
       { h: '工具输入输出', table: [
         ['工具', '输入', '输出', '多线程主题用到的检查'],
         ['SpotBugs', '编译产物（target/classes 等）+ 源码目录', 'SARIF', 'IS2_INCONSISTENT_SYNC、双重检查锁、volatile 自增等'],
-        ['Infer', 'javac 重新编译范围内源码', 'report.json', 'THREAD_SAFETY_VIOLATION、死锁、锁顺序'],
         ['Semgrep', '源码 + YAML 规则', 'SARIF', '团队自定义模式'],
         ['PMD', '源码 + 规则引用', 'SARIF', '非线程安全单例、静态 DateFormat 等'],
       ] },
@@ -557,7 +554,7 @@ const DETAILS = {
         ['标题 / 严重度 / 语言', '展示与过滤用', '加锁不一致 / 高 / java'],
         ['启用', '在主题内启用或停用', '启用'],
       ] },
-      { note: '实测（apache commons-pool，pool3/impl）：Infer 报 17 条、SpotBugs 报 3 条，两轮评测完全一致；去重后的 12 个问题在两轮中都被 L3 拦截。L1 的价值主要在“宁多勿漏”，误报靠 L3 拦。' },
+      { note: '实测（apache commons-pool，pool3/impl）：SpotBugs 报 3 条，两轮评测完全一致。L1 的价值主要在“宁多勿漏”，误报靠 L3 拦。' },
     ],
   },
   l2: {
@@ -628,7 +625,7 @@ const DETAILS = {
         ['字段', '说明'],
         ['指纹', '跨轮次、跨任务稳定，用于关联人工结论和计算一致性'],
         ['位置', '文件、行号、方法'],
-        ['类别 / 规则 / 来源', '如 check-then-act；L2-CHECK-THEN-ACT；l1:infer、l2:llm'],
+        ['类别 / 规则 / 来源', '如 check-then-act；L2-CHECK-THEN-ACT；l1:spotbugs、l2:llm'],
         ['attrs', '主题特有字段，如多线程主题的 field（涉及字段）'],
         ['L3 结论', '有效 / 存疑 / 无效、理由、证据、触发场景、修复建议、判别模型'],
       ] },
@@ -749,7 +746,7 @@ const DETAILS = {
       ] },
       { h: '三类配置', table: [
         ['类型', '内容'],
-        ['代码仓', '地址、默认分支、编译命令（SpotBugs / Infer 需要）、源码依赖仓（地址、分支、放置目录，新建任务时可改分支）、默认检查主题、默认扫描 / 排除目录、代码浏览链接模板'],
+        ['代码仓', '地址、默认分支、编译命令（SpotBugs 需要）、源码依赖仓（地址、分支、放置目录，新建任务时可改分支）、默认检查主题、默认扫描 / 排除目录、代码浏览链接模板'],
         ['检查主题', '名称、语言、attrs 字段、指纹字段、驳回原因、预筛关键字、L1 规则、L2 规则、L2 / L3 提示词'],
         ['模型', '用于 L2 / L3、类型（chat / codex / opencode）、模型名、网关地址、多个 API Key（每个有名称、密钥、并发数、启用；密钥不回显，留空不修改）、优先级、推理强度'],
       ] },

@@ -1,4 +1,4 @@
-"""L1 工具适配器：Semgrep、PMD、SpotBugs、Infer。
+"""L1 工具适配器：Semgrep、PMD、SpotBugs。
 
 新增工具：实现一个 ToolAdapter 子类（unavailable_reason 可选，run 必须），用 @register 注册。
 L1 阶段（l1_scan.py）按规则的 tool 字段找到适配器。工具从 PATH 查找，./run.sh 会把 tools/ 下下载好的工具加入 PATH。
@@ -152,37 +152,6 @@ def field_name(name: str) -> str:
     return name.strip("`").split("(")[0].split(".")[-1]
 
 
-_INFER_BASIS = {
-    "another access to the same memory occurs on a background thread": "同一字段的另一处访问发生在后台线程",
-    "this access may occur on a background thread": "这处访问可能发生在后台线程",
-    "the current class is annotated": "类标注了 @ThreadSafe",
-}
-_INFER_READ = re.compile(r"Read/Write race\. Non-private method `([^`]+)` (indirectly )?reads (with|without) "
-                         r"synchronization from `([^`]+)`.*?write in method `([^`]+)`", re.S)
-_INFER_WRITE = re.compile(r"Unprotected write\. Non-private method `([^`]+)` (indirectly )?writes to field `([^`]+)` "
-                          r"outside of synchronization", re.S)
-
-
-def describe_infer(qualifier: str) -> tuple[str, str, str]:
-    """把 Infer RacerD 的报告转成 (标题, 中文说明, 字段)；无法识别的格式返回 ("", 原文, "")。"""
-    basis = next((zh for en, zh in _INFER_BASIS.items() if en in qualifier), "")
-    basis = f"（工具依据：{basis}）" if basis else ""
-    if m := _INFER_READ.search(qualifier):
-        reader, indirect, sync, target, writer = m.groups()
-        name = field_name(target)
-        how = "加锁读取" if sync == "with" else "未加锁读取"
-        return (f"{name} 读写竞争：{short_name(reader)} 读，{short_name(writer)} 写",
-                f"{short_name(reader)} {'间接' if indirect else ''}{how}字段 {name}，与 {short_name(writer)} "
-                f"中未同步的写入竞争。{basis}", name)
-    if m := _INFER_WRITE.search(qualifier):
-        writer, indirect, target = m.groups()
-        name = field_name(target)
-        return (f"{name} 无保护写入：{short_name(writer)}",
-                f"{short_name(writer)} {'间接' if indirect else ''}在锁外写入字段 {name}，"
-                f"而该字段在别处有加锁访问。{basis}", name)
-    return "", qualifier, ""
-
-
 def describe_spotbugs(item: SarifResult) -> tuple[str, str]:
     """SpotBugs 结果转成 (说明, 字段)：常见并发模式给中文说明，其余用规则模板填入参数。"""
     args = [short_name(a) if "." in a else a for a in item.arguments]
@@ -315,55 +284,4 @@ class SpotBugsAdapter(ToolAdapter):
             if rule_id and file:
                 message, name = describe_spotbugs(item)
                 results.append(ToolResult(rule_id, file, item.line, message, field=name))
-        return results
-
-
-# ---------------------------------------------------------------- infer
-# Infer：只开启 RacerD（竞争）和 starvation（死锁）检查。规则引用为 bug_type，如 THREAD_SAFETY_VIOLATION。
-#
-# 不让 Infer 接管代码仓的编译命令（它对 Maven 的改写在新项目上经常失败，而且吞掉错误输出），
-# 而是在代码仓正常编译之后，用 `infer run -- javac` 只重新编译扫描范围内的源文件：
-# classpath = 编译产物目录 + Maven 依赖（mvn dependency:build-classpath，非 Maven 项目只用编译产物）。
-
-MAVEN_CLASSPATH_FILE = "target/code-inspector-classpath.txt"
-
-
-def _classpath(job: ToolJob) -> list[str]:
-    entries = [str(p) for p in _find_dirs(job.workdir, CLASS_DIRS)]
-    if (job.workdir / "pom.xml").exists() and shutil.which("mvn"):
-        # 相对路径：多模块时每个模块各写一份到自己的 target/ 下
-        subprocess.run(["mvn", "-q", "dependency:build-classpath", f"-Dmdep.outputFile={MAVEN_CLASSPATH_FILE}"],
-                       cwd=job.workdir, capture_output=True, text=True, timeout=1800)
-        for found in job.workdir.glob(f"**/{MAVEN_CLASSPATH_FILE}"):
-            entries += [e for e in found.read_text(encoding="utf-8").strip().split(":") if e]
-    return list(dict.fromkeys(entries))
-
-
-@register
-class InferAdapter(ToolAdapter):
-    name = "infer"
-    command = "infer"
-    needs_build = True
-
-    def run(self, job: ToolJob) -> list[ToolResult]:
-        sources = [f for f in job.files if f.endswith(".java")]
-        if not sources:
-            return []
-        job.out_dir.mkdir(parents=True, exist_ok=True)
-        source_list = job.out_dir / "sources.txt"
-        source_list.write_text("\n".join(sources) + "\n", encoding="utf-8")
-        results_dir = job.out_dir / "infer-out"
-        javac = ["javac", "-nowarn", "-encoding", "UTF-8", "-d", str(job.out_dir / "classes"),
-                 "-cp", ":".join(_classpath(job)), f"@{source_list}"]
-        self.exec([self.command, "run", "--results-dir", str(results_dir), "--no-default-checkers", "--racerd",
-                   "--starvation", "--keep-going", "--", *javac], job.workdir)
-
-        wanted = {rule.ref: rule.id for rule in job.rules}
-        resolve = PathResolver(job.workdir, job.files)
-        results = []
-        for item in json.loads((results_dir / "report.json").read_text(encoding="utf-8")):
-            rule_id, file = wanted.get(item.get("bug_type", "")), resolve(item.get("file", ""))
-            if rule_id and file:
-                title, message, name = describe_infer(item.get("qualifier", ""))
-                results.append(ToolResult(rule_id, file, int(item.get("line") or 1), message, title, name))
         return results

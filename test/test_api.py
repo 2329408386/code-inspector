@@ -121,7 +121,7 @@ def test_builtin_topic_seeded(runtime, settings):
     assert topic is not None
     body = topic["body"]
     tools = {r["tool"] for r in body["l1_rules"]}
-    assert {"spotbugs", "infer", "pmd", "semgrep"} <= tools
+    assert {"spotbugs", "pmd", "semgrep"} <= tools
     assert body["l2_rules"] and "l2_scan" in body["prompts"]
 
     # 内置主题没被人改过时，随版本自动更新；有人改过后不再覆盖
@@ -144,7 +144,7 @@ def test_snapshot_parses_builtin(runtime):
     l1_categories = {r.category for r in topic.l1_rules}
     # L1 也覆盖的问题类型，L2 用同一个类别名，去重时才能合并
     for category in ("check-then-act", "shared-mutable-state", "non-atomic-update", "inconsistent-sync",
-                     "double-checked-locking", "deadlock", "thread-unsafe-static"):
+                     "double-checked-locking", "thread-unsafe-static"):
         assert category in l1_categories and category in {r.category for r in topic.l2_rules}
     assert "L2-OTHER" in {r.id for r in topic.l2_rules}
 

@@ -42,26 +42,6 @@
   category: lock-blocking
   title: 持锁期间 sleep
 
-# ---- infer
-- id: INFER-THREAD_SAFETY_VIOLATION
-  tool: infer
-  ref: THREAD_SAFETY_VIOLATION
-  category: data-race
-  title: 读写竞争
-  severity: high
-- id: INFER-LOCK_CONSISTENCY_VIOLATION
-  tool: infer
-  ref: LOCK_CONSISTENCY_VIOLATION
-  category: inconsistent-sync
-  title: 加锁不一致
-  severity: high
-- id: INFER-DEADLOCK
-  tool: infer
-  ref: DEADLOCK
-  category: deadlock
-  title: 可能死锁
-  severity: high
-
 # ---- pmd
 - id: PMD-DoubleCheckedLocking
   tool: pmd

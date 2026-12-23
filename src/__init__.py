@@ -14,8 +14,8 @@ engine/  业务逻辑：扫描流水线、L1 工具、任务执行与训练面
                各层共用的模型调用 ask()：按引擎分派（chat / Agent）、经模型池分配、输出不合法重试一次、记录成本
   prepare.py   准备代码：镜像 clone、检出 worktree、按包含 / 排除目录生成范围；增量时取改动文件并补上调用方
   l1_scan.py   L1 工具扫描：把任务所选主题中启用的规则分发给各工具；需要字节码的工具先执行一次编译命令
-  tools.py     L1 工具适配器：Semgrep、PMD、SpotBugs、Infer（编译后用 javac 采集），统一解析 SARIF / 报告并还原文件路径；
-               Infer、SpotBugs 的原文解析出字段与读写方法，转成中文标题和说明
+  tools.py     L1 工具适配器：Semgrep、PMD、SpotBugs，统一解析 SARIF 并还原文件路径；
+               SpotBugs 的原文解析出字段，转成中文说明
   slicing.py   代码切片：一个文件一片（带行号），按主题的预筛关键字跳过无关文件
   l2_scan.py   L2 LLM 直扫：切片 + 规则渲染提示词，并发调用模型（chat 或 codex / opencode Agent），尽量多发现
   dedup.py     归一去重：指纹 = 主题 + 类别 + 文件 + 方法 + 指定 attrs；增量扫描标记上次全量已报出的存量问题
@@ -33,7 +33,7 @@ model/  数据：数据模型与持久化
 
 util/  公共实现：与具体业务无关，可单独使用
   settings.py  读取 config/config.json（端口、初始管理员）；把 tools/ 下的工具加入 PATH；时间与 id
-  install.py   下载 JDK、Maven、PMD、SpotBugs、Infer 到 tools/（./run.sh 调用）；codex / opencode 用系统的
+  install.py   下载 JDK、Maven、PMD、SpotBugs 到 tools/（./run.sh 调用）；codex / opencode 用系统的
   git.py       镜像 clone、worktree、改动文件、合并基点；codegraph 索引（装了 codegraph 时 L3 使用）
   llm.py       模型池（以“模型 × key”为单位按优先级和每个 key 的并发分配、均匀分摊、失败切换、按 key 冷却）、OpenAI 兼容对话接口、调用结果 Reply、JSON 解析、提示词渲染
   agent.py     codex / opencode 执行引擎：只读沙箱、流式解析事件与 token、超时与取消

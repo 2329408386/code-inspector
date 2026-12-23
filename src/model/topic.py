@@ -28,7 +28,7 @@ class Rule(BaseModel):
 class L1Rule(Rule):
     """一条 L1 工具规则：某个工具的检测器，或一份 Semgrep 规则。"""
 
-    tool: str                      # spotbugs / infer / semgrep / pmd，对应 engine/tools.py 中的适配器
+    tool: str                      # spotbugs / semgrep / pmd，对应 engine/tools.py 中的适配器
     ref: str                       # 检测器标识；Semgrep 为规则 YAML 全文
     title: str = ""
     language: str = "java"

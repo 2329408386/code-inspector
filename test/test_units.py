@@ -5,7 +5,7 @@ from src.engine.dedup import merge
 from src.engine.evaluation import Round, analyze, consistency, funnel, l3_accuracy, rates, rule_stats
 from src.engine.l3_judge import merge_same_cause, parse_verdicts
 from src.engine.prepare import in_scope
-from src.engine.tools import PathResolver, SarifResult, describe_infer, describe_spotbugs, parse_sarif
+from src.engine.tools import PathResolver, SarifResult, describe_spotbugs, parse_sarif
 from src.model.config import ModelRoute
 from src.model.task import Candidate, Issue
 from src.util import lang, llm
@@ -301,19 +301,6 @@ def test_funnel_and_rule_stats():
     assert by_rule["R2"]["hits"] == 4 and by_rule["R2"]["intercepted"] == 2
 
 
-def test_describe_infer():
-    title, text, field = describe_infer(
-        "Read/Write race. Non-private method `BaseGenericObjectPool$StatsStore.toString()` reads without "
-        "synchronization from `this.index`, which races with the write in method `BaseGenericObjectPool$StatsStore.add(...)`."
-        "\n Reporting because another access to the same memory occurs on a background thread, although this access may not.")
-    assert field == "index" and title == "index 读写竞争：StatsStore.toString() 读，StatsStore.add(...) 写"
-    assert "未加锁读取字段 index" in text and "后台线程" in text and "Reporting" not in text
-    title, text, field = describe_infer("Unprotected write. Non-private method `LinkedBlockingDeque$AbstractItr.next()` "
-                                        "writes to field `this.lastRet` outside of synchronization.")
-    assert field == "lastRet" and title == "lastRet 无保护写入：AbstractItr.next()"
-    assert describe_infer("Deadlock between ...") == ("", "Deadlock between ...", "")
-
-
 def test_describe_spotbugs():
     item = SarifResult("IS2_INCONSISTENT_SYNC", "A.java", 1, "Inconsistent synchronization",
                        ["org.x.SoftReferenceObjectPool.createCount", "80"], member="org.x.SoftReferenceObjectPool.createCount")
@@ -371,7 +358,7 @@ def test_rates():
         return {"sources": sources, "group": group, "review_decision": decision}
 
     issues = [
-        issue(["l1:infer"], "intercepted"), issue(["l1:pmd", "l2:llm"], "shown", "rejected"),
+        issue(["l1:spotbugs"], "intercepted"), issue(["l1:pmd", "l2:llm"], "shown", "rejected"),
         issue(["l2:llm"], "shown"), issue(["l2:llm"], "intercepted"), issue(["l2:llm"], "uncertain"),
         issue(["l1:pmd"], "existing"),                                   # 存量不计
     ]

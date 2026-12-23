@@ -24,7 +24,6 @@ JDK_URL = f"https://api.adoptium.net/v3/binary/latest/17/ga/linux/{ARCH}/jdk/hot
 MAVEN_VERSION = "3.9.11"
 PMD_VERSION = "7.30.0"
 SPOTBUGS_VERSION = "4.10.5"
-INFER_VERSION = "1.3.0"
 
 # 工具名 → (可执行文件, 下载地址；为空表示当前平台没有发布包)
 TOOLS: dict[str, tuple[str, str]] = {
@@ -35,8 +34,6 @@ TOOLS: dict[str, tuple[str, str]] = {
                    f"pmd-dist-{PMD_VERSION}-bin.zip"),
     "spotbugs": ("spotbugs", f"https://github.com/spotbugs/spotbugs/releases/download/{SPOTBUGS_VERSION}/"
                              f"spotbugs-{SPOTBUGS_VERSION}.tgz"),
-    "infer": ("infer", f"https://github.com/facebook/infer/releases/download/v{INFER_VERSION}/"
-                       f"infer-linux-x86_64-v{INFER_VERSION}.tar.xz" if ARCH == "x64" else ""),
 }
 VERSION_ARGS = {"jdk": ["-version"], "spotbugs": ["-textui", "-version"]}
 

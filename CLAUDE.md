@@ -17,7 +17,7 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 ./run.sh test -q      # 运行测试；test/test_tools.py 会真实运行 L1 工具
 ```
 
-- `tools/`（不入库）：uv、Python（uv 管理）、JDK 17、Maven、PMD、SpotBugs、Infer，
+- `tools/`（不入库）：uv、Python（uv 管理）、JDK 17、Maven、PMD、SpotBugs，
   版本固定在 `src/util/install.py`。删掉某个工具的目录后重新 `./run.sh setup` 即可升级。
 - codex / opencode 不放在 tools/，直接用系统安装的版本和它们自己的登录配置（如 ~/.codex）。
 - `.venv/`：Python 依赖（含 Semgrep），由 `uv sync` 按 `pyproject.toml` / `uv.lock` 安装；目录移动后 uv 会自动重建。
@@ -79,4 +79,4 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 ## 待实现
 
 - 增量扫描目前由控制台 / 接口创建；MR webhook 触发与把结果评论回 MR 尚未接入。
-- SpotBugs 未加入依赖库 auxclasspath；Infer 的依赖 classpath 目前只支持 Maven，Gradle 项目只用编译产物。
+- SpotBugs 未加入依赖库 auxclasspath。

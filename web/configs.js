@@ -64,7 +64,7 @@ const REPO_FIELDS = [
   { key: 'url', label: '仓库地址', required: true, placeholder: 'https://git.example.com/group/repo.git 或 git@...' },
   { key: 'default_branch', label: '默认分支', default: 'master' },
   { key: 'topics', label: '检查主题', type: 'checks', default: ['concurrency'], options: () => topicNames.map((t) => [t, t]) },
-  { key: 'build_command', label: '编译命令', placeholder: 'mvn -q -DskipTests compile', hint: 'SpotBugs、Infer 需要先编译。留空则跳过这两个工具。' },
+  { key: 'build_command', label: '编译命令', placeholder: 'mvn -q -DskipTests compile', hint: 'SpotBugs 需要先编译。留空则跳过 SpotBugs。' },
   { key: 'include', label: '扫描目录', type: 'lines', placeholder: '每行一个，如 order/', hint: '留空表示整仓。' },
   { key: 'exclude', label: '排除目录', type: 'lines', placeholder: '**/test/**', hint: '支持通配符。' },
   { key: 'dependencies', label: '依赖代码仓', type: 'deps', hint: '以源码形式依赖的其它代码仓：编译前按指定分支检出到指定目录（相对项目根目录，如 common-lib、libs/common，或同级目录 ../common-lib）。只用于编译和 L3 查阅，不会被扫描。新建扫描时可临时换分支。' },
@@ -146,14 +146,14 @@ function keysEditor(value, readonly) {
 
 // ---------------------------------------------------------------- 检查主题
 
-const TOOLS = [['semgrep', 'Semgrep'], ['pmd', 'PMD'], ['spotbugs', 'SpotBugs'], ['infer', 'Infer']];
+const TOOLS = [['semgrep', 'Semgrep'], ['pmd', 'PMD'], ['spotbugs', 'SpotBugs']];
 const SEVERITY = [['high', '高'], ['medium', '中'], ['low', '低']];
 const SEVERITY_TEXT = Object.fromEntries(SEVERITY);
 
 const L1_FIELDS = [
   { key: 'id', label: '规则 id', required: true },
   { key: 'tool', label: '工具', type: 'select', options: TOOLS },
-  { key: 'ref', label: '检测器', type: 'textarea', code: true, rows: 3, hint: 'SpotBugs 填 bug pattern，Infer 填 bug_type，PMD 填 category/java/xxx.xml/规则名，Semgrep 填规则 YAML 全文。' },
+  { key: 'ref', label: '检测器', type: 'textarea', code: true, rows: 3, hint: 'SpotBugs 填 bug pattern，PMD 填 category/java/xxx.xml/规则名，Semgrep 填规则 YAML 全文。' },
   { key: 'title', label: '标题' },
   { key: 'category', label: '问题类别', hint: '与 L2 规则的类别一致时，同一位置的结果会合并为一个问题。' },
   { key: 'severity', label: '严重度', type: 'select', options: SEVERITY, default: 'medium' },

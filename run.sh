@@ -4,7 +4,7 @@
 #   ./run.sh           后台启动服务（nohup + 新会话，关掉终端也照常运行），日志 logs/service.out
 #   ./run.sh stop      停止后台服务；./run.sh restart 重启；./run.sh status 查看是否在运行
 #   ./run.sh run       前台运行（调试用）：下载缺少的依赖（首次较慢）后启动；首次启动会生成 config/config.json
-#   ./run.sh setup     只下载依赖：tools/ 下的 uv、Python、JDK、Maven、PMD、SpotBugs、Infer
+#   ./run.sh setup     只下载依赖：tools/ 下的 uv、Python、JDK、Maven、PMD、SpotBugs
 #   ./run.sh test ...  运行测试，参数传给 pytest
 #
 # 系统只需要 bash、curl、tar、git；L2 / L3 的 Agent 用系统安装的 codex（或 opencode）。

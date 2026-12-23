@@ -45,7 +45,7 @@ class Repo(BaseModel):
     name: str
     url: str
     default_branch: str = "master"
-    build_command: str = ""        # 编译命令，如 mvn -q -DskipTests compile；SpotBugs、Infer 需要，为空则跳过这两个工具
+    build_command: str = ""        # 编译命令，如 mvn -q -DskipTests compile；SpotBugs 需要，为空则跳过 SpotBugs
     topics: list[str] = Field(default_factory=lambda: ["concurrency"])
     include: list[str] = Field(default_factory=list)    # 扫描目录，为空表示整仓
     exclude: list[str] = Field(default_factory=list)    # 排除目录，支持通配符，如 **/test/**
