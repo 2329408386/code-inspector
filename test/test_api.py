@@ -182,3 +182,33 @@ def test_scheduled_task_waits(tmp_path):
     assert store.claim_next().id == "now"
     assert store.claim_next() is None                                             # 没到时间不执行
     assert store.get("night").scheduled_at == later
+
+
+def test_task_search_and_paging(tmp_path, client, admin):
+    from src.model.store import Database, TaskStore
+    from src.model.task import Task
+
+    db = Database(tmp_path / "s.db")
+    db.migrate()
+    store = TaskStore(db)
+    base = dict(branch="main", config_revision=1)
+    specs = [("a1", "a", "full", None, ["concurrency"], "alice"), ("a2", "a", "incremental", None, ["concurrency", "sql"], "bob"),
+             ("a3", "a", "full", "b1", ["sql"], "alice"), ("b1", "b", "full", None, ["concurrency"], "bob")]
+    for i, (tid, repo, kind, batch, topics, who) in enumerate(specs):
+        store.create(Task(id=tid, repo=repo, kind=kind, eval_batch=batch, topics=topics, created_by=who,
+                          created_at=f"2026-01-0{i + 1}T00:00:00+00:00", **base))
+    store.finish("a1", "success")
+    ids = lambda **kw: [t.id for t in store.search(**kw)[0]]
+    assert ids() == ["b1", "a3", "a2", "a1"]                                  # 最新的在前
+    assert ids(repo="a") == ["a3", "a2", "a1"] and ids(status="success") == ["a1"]
+    assert ids(kind="full") == ["b1", "a1"] and ids(kind="eval") == ["a3"] and ids(kind="incremental") == ["a2"]
+    assert ids(created_by="alice") == ["a3", "a1"] and ids(topic="sql") == ["a3", "a2"]
+    assert ids(repo="a", topic="concurrency", created_by="bob") == ["a2"]
+    page, total = store.search(offset=2, limit=2)
+    assert [t.id for t in page] == ["a2", "a1"] and total == 4
+    summary = store.summary()
+    assert (summary["total"], summary["success"], summary["queued"], summary["evals"]) == (4, 1, 3, 1)
+    assert summary["creators"] == ["alice", "bob"]
+
+    res = client.get("/api/tasks?page=1&page_size=5&status=running", headers=admin).json()
+    assert res["items"] == [] and res["total"] == 0 and res["page_size"] == 5 and "creators" in res["summary"]

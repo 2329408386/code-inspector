@@ -237,3 +237,6 @@ button.ok:hover { background: var(--ok-soft); }
 table.keys td { padding: 6px 8px 6px 0; border: 0; vertical-align: middle; }
 table.keys th { padding: 0 8px 6px 0; border: 0; }
 table.keys tbody tr:hover td { background: none; }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.filters select { padding: 5px 10px; font-size: 13px; }
+.pager { display: flex; align-items: center; gap: 8px; padding: 10px 22px 14px; border-top: 1px solid var(--line-2); }

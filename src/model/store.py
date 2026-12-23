@@ -308,6 +308,45 @@ class TaskStore:
             rows = conn.execute(sql + " ORDER BY created_at DESC, round LIMIT ?", (*args, limit)).fetchall()
         return [_task(row) for row in rows]
 
+    def search(self, *, repo: str = "", status: str = "", kind: str = "", created_by: str = "", topic: str = "",
+               offset: int = 0, limit: int = 20) -> tuple[list[Task], int]:
+        """按条件分页查询任务（最新的在前），返回 (本页任务, 总数)。
+        kind：full（全量，不含评测）、incremental（增量）、eval（评测的各轮）。"""
+        where, args = [], []
+        for column, value in (("repo", repo), ("status", status), ("created_by", created_by)):
+            if value:
+                where.append(f"{column} = ?")
+                args.append(value)
+        if kind == "eval":
+            where.append("eval_batch IS NOT NULL")
+        elif kind:
+            where += ["kind = ?", "eval_batch IS NULL"]
+            args.append(kind)
+        if topic:
+            where.append("EXISTS (SELECT 1 FROM json_each(tasks.topics) WHERE value = ?)")
+            args.append(topic)
+        clause = f" WHERE {' AND '.join(where)}" if where else ""
+        with self.db.connect() as conn:
+            total = conn.execute(f"SELECT COUNT(*) FROM tasks{clause}", args).fetchone()[0]
+            rows = conn.execute(f"SELECT * FROM tasks{clause} ORDER BY created_at DESC, round LIMIT ? OFFSET ?",
+                                (*args, limit, offset)).fetchall()
+        return [_task(row) for row in rows], total
+
+    def summary(self) -> dict:
+        """全部任务的概况（任务列表页顶部的指标）与筛选项中的创建人。"""
+        now = now_iso()
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """SELECT COUNT(*) AS total, SUM(status = 'success') AS success, SUM(status = 'failed') AS failed,
+                          SUM(status = 'running') AS running,
+                          SUM(status = 'pending' AND (scheduled_at IS NULL OR scheduled_at <= ?)) AS queued,
+                          SUM(status = 'pending' AND scheduled_at > ?) AS scheduled,
+                          MIN(CASE WHEN status = 'pending' AND scheduled_at > ? THEN scheduled_at END) AS next_scheduled,
+                          SUM(eval_batch IS NOT NULL) AS evals
+                   FROM tasks""", (now, now, now)).fetchone()
+            creators = [r[0] for r in conn.execute("SELECT DISTINCT created_by FROM tasks ORDER BY created_by")]
+        return {k: (row[k] or 0) if k != "next_scheduled" else row[k] for k in row.keys()} | {"creators": creators}
+
     def batches(self, limit: int = 50) -> list[dict]:
         with self.db.connect() as conn:
             rows = conn.execute(
