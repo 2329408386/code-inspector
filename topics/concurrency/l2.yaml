@@ -1,4 +1,5 @@
-# L2 规则：写进 l2_scan.md 提示词的检查要点。L2 的目标是尽量不漏，规则覆盖面宽一些；误报由 L3 拦截。
+# L2 规则：写进 l2_scan.md 提示词的检查要点。L2 的目标是真实问题不漏，但只看本文件就能排除的不报；
+# 需要跨文件确认的交给 L3 复核。negative / hint 写清楚不该报的情况，减少明显误报。
 # ---------------------------------------------------------------- 多线程
 - id: L2-CHECK-THEN-ACT
   name: 先查后改
@@ -43,19 +44,20 @@
   name: 可见性
   category: visibility
   severity: high
-  description: 被一个线程写、另一个线程读的字段（停止标志、状态位、初始化完成标志、配置引用）既不是 volatile，也没有在同一把锁内读写，读线程可能一直看不到更新
+  description: 被一个线程写、另一个线程读的字段（停止标志、状态位、初始化完成标志、配置引用）既不是 volatile，也没有在同一把锁内读写，读线程可能一直看不到更新，并因此做出错误的控制决策
   positive: |
     private boolean running = true;               // 普通字段
     void stop() { running = false; }              // 管理线程调用
     public void run() { while (running) { ... } } // 工作线程循环读取
   negative: |
     private volatile boolean running = true;
+  hint: 不报：只在构造或启动前写入、之后只读的字段；读到旧值只影响状态查询、统计、诊断输出的字段；经 volatile 引用发布后不再修改的对象
 
 - id: L2-INCONSISTENT-LOCK
   name: 加锁不一致
   category: inconsistent-sync
   severity: high
-  description: 同一个共享字段，有的地方在锁内访问、有的地方不加锁；或只给写加锁、读（尤其是遍历、clone、size 后取值等多步读取）不加锁；或不同方法用了不同的锁保护同一字段；标注了 @GuardedBy 的字段在锁外访问
+  description: 同一个共享字段，有的地方在锁内访问、有的地方不加锁；或只给写加锁、读（尤其是遍历、clone、size 后取值等多步读取）不加锁；或不同方法用了不同的锁保护同一字段；标注了 @GuardedBy 的字段在锁外访问。锁外的读取必须参与业务逻辑，只用于 toString、日志、监控的不报
   positive: |
     synchronized void add(T t) { list.add(t); }
     List<T> snapshot() { return new ArrayList<>(list); }   // 没有加锁就复制 / 遍历
@@ -66,7 +68,7 @@
   name: 并发修改下的遍历
   category: iteration-race
   severity: high
-  description: 遍历共享的非并发集合（包括 Collections.synchronizedXxx 包装的集合、toString / stream / for-each）时，没有持有修改它的那把锁，可能抛出 ConcurrentModificationException 或读到不一致数据
+  description: 在业务逻辑中遍历共享的非并发集合（包括 Collections.synchronizedXxx 包装的集合、stream / for-each）时，没有持有修改它的那把锁，可能抛出 ConcurrentModificationException 或读到不一致数据
   positive: |
     private final List<Listener> listeners = Collections.synchronizedList(new ArrayList<>());
     void fire() { for (Listener l : listeners) l.on(); }   // 迭代时没有 synchronized (listeners)
@@ -98,13 +100,14 @@
   name: 死锁与锁使用错误
   category: deadlock
   severity: high
-  description: 多把锁的获取顺序不一致；持锁时调用外部回调、阻塞 IO、等待其他线程；Lock.lock() 之后没有在 finally 中 unlock；在非 final 字段、装箱类型、字符串常量、getClass() 上同步；读写锁升级
+  description: 代码中能看到多把锁以不一致的顺序获取；持锁等待的另一个线程（或回调）也需要同一把锁；Lock.lock() 之后没有在 finally 中 unlock；在非 final 字段、装箱类型、字符串常量、getClass() 上同步；读写锁升级
   positive: |
     void a() { synchronized (x) { synchronized (y) { ... } } }
     void b() { synchronized (y) { synchronized (x) { ... } } }
   negative: |
     lock.lock();
     try { ... } finally { lock.unlock(); }
+  hint: 不报：只是“持锁时调用了外部方法 / 回调，理论上可能死锁”，却找不到反向加锁的路径；带超时的等待（会自行解除）；只是持锁时间长影响性能
 
 - id: L2-WAIT-NOTIFY
   name: 等待、唤醒与中断
@@ -177,4 +180,4 @@
   name: 其它并发问题
   category: other-concurrency
   severity: medium
-  description: 上面的规则没有覆盖、但你认为在多线程或多进程并发下可能出错的写法
+  description: 上面的规则没有覆盖、但在多线程或多进程并发下会出错的写法。必须能写出具体的并发时序和实际后果（数据错误、状态损坏、异常、卡住、泄漏），只影响诊断信息、时间戳精度、处理顺序偏好的不报

@@ -17,7 +17,7 @@ engine/  业务逻辑：扫描流水线、L1 工具、任务执行与训练面
   tools.py     L1 工具适配器：Semgrep、PMD、SpotBugs，统一解析 SARIF 并还原文件路径；
                SpotBugs 的原文解析出字段，转成中文说明
   slicing.py   代码切片：一个文件一片（带行号），按主题的预筛关键字跳过无关文件
-  l2_scan.py   L2 LLM 直扫：切片 + 规则渲染提示词，并发调用模型（chat 或 codex / opencode Agent），尽量多发现
+  l2_scan.py   L2 LLM 直扫：切片 + 规则渲染提示词，并发调用模型（chat 或 codex / opencode Agent），不漏真实问题、不报本文件可排除的
   dedup.py     归一去重：指纹 = 主题 + 类别 + 文件 + 方法 + 指定 attrs；增量扫描标记上次全量已报出的存量问题
   l3_judge.py  L3 有效性判别：Agent 在只读 worktree 中逐条取证、拦截非问题；有效必须给出触发场景和严重程度；
                改写中文标题与说明（原文保留）；合并同一根因的问题
