@@ -60,7 +60,7 @@ const REPO_FIELDS = [
   { key: 'url', label: '仓库地址', required: true, placeholder: 'https://git.example.com/group/repo.git 或 git@...' },
   { key: 'default_branch', label: '默认分支', default: 'master' },
   { key: 'topics', label: '检查主题', type: 'checks', default: ['concurrency'], options: () => topicNames.map((t) => [t, t]) },
-  { key: 'build_command', label: '编译命令', placeholder: 'mvn -q -DskipTests compile', hint: 'SpotBugs、Infer 需要先编译；Infer 要求单条命令（不能有 && 或管道）。留空则跳过这两个工具。' },
+  { key: 'build_command', label: '编译命令', placeholder: 'mvn -q -DskipTests compile', hint: 'SpotBugs、Infer 需要先编译。留空则跳过这两个工具。' },
   { key: 'include', label: '扫描目录', type: 'lines', placeholder: '每行一个，如 order/', hint: '留空表示整仓。' },
   { key: 'exclude', label: '排除目录', type: 'lines', placeholder: '**/test/**', hint: '支持通配符。' },
   { key: 'browse_url', label: '代码浏览链接', placeholder: 'https://git.example.com/group/repo/blob/{commit}/{file}#L{line}', hint: '可选。填写后可以从问题直接跳到代码。' },

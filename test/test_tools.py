@@ -134,7 +134,9 @@ def test_spotbugs(project, tmp_path):
 
 def test_infer(project, tmp_path):
     maven_ready(project)
+    import subprocess
+
+    subprocess.run(["mvn", "-q", "-DskipTests", "compile"], cwd=project, check=True, timeout=600)
     found = run_tool("infer", project, tmp_path)
     assert found, "Infer 没有报出任何问题"
     assert all(r.file == FILE for r in found.values())
-    assert (project / "target/classes/demo/Demo.class").exists()   # 编译产物可供 SpotBugs 复用

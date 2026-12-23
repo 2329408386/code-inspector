@@ -1,7 +1,6 @@
-"""L1 工具扫描：按规则集把规则分发给各工具适配器，结果只保留文件适用的规则。
+"""L1 工具扫描：把任务所选主题中启用的规则分发给各工具适配器，结果只保留扫描范围内的文件。
 
-构建：接管构建的工具（Infer）先执行，它的编译产物供其它需要字节码的工具（SpotBugs）使用；
-没有这类工具时，若有工具需要字节码，先执行代码仓的编译命令。
+有工具需要编译产物（SpotBugs、Infer）时，先执行一次代码仓的编译命令，这些工具共用产物。
 """
 from __future__ import annotations
 
@@ -52,7 +51,6 @@ class L1Stage(Stage):
                 notes.append(f"{tool} 跳过 {len(rules)} 条规则：{reason}")
             else:
                 runnable.append((adapter, job, rules))
-        runnable.sort(key=lambda item: not item[0].builds_itself)
 
         built, found = False, 0
         for adapter, job, rules in runnable:
@@ -66,7 +64,7 @@ class L1Stage(Stage):
                 LOGGER.warning("L1 工具 %s 失败 task=%s: %s", adapter.name, ctx.task.id, exc)
                 notes.append(f"{adapter.name} 失败：{exc}"[:600])
                 continue
-            built = built or adapter.needs_build or adapter.builds_itself
+            built = built or adapter.needs_build
             count = 0
             for result in results:
                 if result.file not in in_scope or result.rule_id not in rules:

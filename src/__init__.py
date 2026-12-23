@@ -30,7 +30,7 @@ model/  数据：数据模型与持久化
 
 util/  公共实现：与具体业务无关，可单独使用
   settings.py  读取 config/config.json（端口、初始管理员）；把 tools/ 下的工具加入 PATH；时间与 id
-  install.py   下载 JDK、Maven、PMD、SpotBugs、Infer、codex、opencode 到 tools/（./run.sh 调用）
+  install.py   下载 JDK、Maven、PMD、SpotBugs、Infer 到 tools/（./run.sh 调用）；codex / opencode 用系统的
   git.py       镜像 clone、worktree、改动文件、合并基点；codegraph 索引（装了 codegraph 时 L3 使用）
   llm.py       模型池（并发槽位、失败切换、冷却）、OpenAI 兼容对话接口、JSON 输出解析、提示词渲染
   agent.py     codex / opencode 执行引擎：只读沙箱、流式解析事件与 token、超时与取消

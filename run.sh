@@ -2,10 +2,10 @@
 # code-inspector 启动脚本。所有依赖都放在项目目录内，整个目录可以拷到任何位置直接运行。
 #
 #   ./run.sh           下载缺少的依赖（首次较慢），然后启动服务；首次启动会生成 config/config.json
-#   ./run.sh setup     只下载依赖：tools/ 下的 uv、Python、JDK、Maven、PMD、SpotBugs、Infer、codex、opencode
+#   ./run.sh setup     只下载依赖：tools/ 下的 uv、Python、JDK、Maven、PMD、SpotBugs、Infer
 #   ./run.sh test ...  运行测试，参数传给 pytest
 #
-# 系统只需要 bash、curl、tar、git。
+# 系统只需要 bash、curl、tar、git；L2 / L3 的 Agent 用系统安装的 codex（或 opencode）。
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$PWD"

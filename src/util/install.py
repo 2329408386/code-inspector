@@ -2,6 +2,7 @@
 
 可重复执行，已下载的跳过；要升级某个工具，删掉 tools/<工具名> 后重新执行。
 uv、Python 由 run.sh 下载；Semgrep 是 Python 依赖，由 uv sync 装进 .venv。
+Agent CLI（codex、opencode）不在这里，直接用系统安装的版本及其登录配置。
 """
 from __future__ import annotations
 
@@ -18,15 +19,12 @@ from pathlib import Path
 from .settings import TOOLS_DIR, use_tools
 
 ARCH = {"x86_64": "x64", "amd64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}.get(platform.machine().lower(), "")
-TRIPLE = {"x64": "x86_64", "aarch64": "aarch64"}.get(ARCH, "")
 
 JDK_URL = f"https://api.adoptium.net/v3/binary/latest/17/ga/linux/{ARCH}/jdk/hotspot/normal/eclipse"
 MAVEN_VERSION = "3.9.11"
 PMD_VERSION = "7.30.0"
 SPOTBUGS_VERSION = "4.10.5"
 INFER_VERSION = "1.3.0"
-CODEX_VERSION = "0.179.0"
-OPENCODE_VERSION = "2.6.7"
 
 # 工具名 → (可执行文件, 下载地址；为空表示当前平台没有发布包)
 TOOLS: dict[str, tuple[str, str]] = {
@@ -39,10 +37,6 @@ TOOLS: dict[str, tuple[str, str]] = {
                              f"spotbugs-{SPOTBUGS_VERSION}.tgz"),
     "infer": ("infer", f"https://github.com/facebook/infer/releases/download/v{INFER_VERSION}/"
                        f"infer-linux-x86_64-v{INFER_VERSION}.tar.xz" if ARCH == "x64" else ""),
-    "codex": ("codex", f"https://github.com/openai/codex/releases/download/rust-v{CODEX_VERSION}/"
-                       f"codex-{TRIPLE}-unknown-linux-musl.tar.gz" if TRIPLE else ""),
-    "opencode": ("opencode", f"https://github.com/anomalyco/opencode/releases/download/v{OPENCODE_VERSION}/"
-                             f"opencode-linux-{'x64' if ARCH == 'x64' else 'arm64'}.tar.gz" if ARCH else ""),
 }
 VERSION_ARGS = {"jdk": ["-version"], "spotbugs": ["-textui", "-version"]}
 
@@ -85,14 +79,9 @@ def install(name: str) -> str:
     download(url, archive)
     unpacked = staging / "unpacked"
     extract(archive, unpacked)
-    entries = list(unpacked.iterdir())
+    [top] = list(unpacked.iterdir())                  # 发布包里是一个顶层目录：整体作为 tools/<name>
     shutil.rmtree(home, ignore_errors=True)
-    if len(entries) == 1 and entries[0].is_dir():
-        entries[0].rename(home)                       # 发布包里是一个顶层目录：整体作为 tools/<name>
-    else:
-        (home / "bin").mkdir(parents=True)            # 发布包里只有可执行文件（codex、opencode）
-        binary = next(p for p in entries if p.name.startswith(exe))
-        binary.rename(home / "bin" / exe)
+    top.rename(home)
     (home / "bin" / exe).chmod(0o755)
     shutil.rmtree(staging, ignore_errors=True)
     return "已安装"

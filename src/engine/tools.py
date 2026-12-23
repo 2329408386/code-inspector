@@ -6,7 +6,6 @@ L1 阶段（l1_scan.py）按规则的 tool 字段找到适配器。工具从 PAT
 from __future__ import annotations
 
 import json
-import shlex
 import shutil
 import subprocess
 from abc import ABC, abstractmethod
@@ -40,14 +39,13 @@ class ToolAdapter(ABC):
     name: str
     command: str = ""
     needs_build: bool = False      # 需要编译产物（扫描前必须先构建）
-    builds_itself: bool = False    # 自己接管构建（如 Infer），构建产物可供其它工具复用
     timeout: int = 3600
 
     def unavailable_reason(self, job: ToolJob) -> str | None:
         """工具不可用时返回原因（如未安装），可用时返回 None。"""
         if self.command and shutil.which(self.command) is None:
             return f"未安装 {self.command}"
-        if (self.needs_build or self.builds_itself) and not job.build_command:
+        if self.needs_build and not job.build_command:
             return "代码仓未配置编译命令（build_command）"
         return None
 
@@ -245,28 +243,44 @@ class SpotBugsAdapter(ToolAdapter):
 
 
 # ---------------------------------------------------------------- infer
-# Infer：接管编译过程（infer run -- <编译命令>），只开启 RacerD（竞争）和 starvation（死锁）检查。
+# Infer：只开启 RacerD（竞争）和 starvation（死锁）检查。规则引用为 bug_type，如 THREAD_SAFETY_VIOLATION。
 #
-# 规则引用为 bug_type，如 THREAD_SAFETY_VIOLATION、LOCK_CONSISTENCY_VIOLATION、DEADLOCK。
-# 编译命令必须是 Infer 能识别的单条命令（mvn、gradle、./gradlew、javac、ant），不能带 && 或管道；
-# Maven 不能用离线模式（-o）：Infer 会追加 -P infer-capture，需要下载对应插件。
-# Infer 会真正执行一次编译，产物（target/classes 等）可直接给 SpotBugs 使用。
+# 不让 Infer 接管代码仓的编译命令（它对 Maven 的改写在新项目上经常失败，而且吞掉错误输出），
+# 而是在代码仓正常编译之后，用 `infer run -- javac` 只重新编译扫描范围内的源文件：
+# classpath = 编译产物目录 + Maven 依赖（mvn dependency:build-classpath，非 Maven 项目只用编译产物）。
 
-SHELL_SYNTAX = ("&&", "||", "|", ";", ">", "<", "$(", "`")
+MAVEN_CLASSPATH_FILE = "target/code-inspector-classpath.txt"
+
+
+def _classpath(job: ToolJob) -> list[str]:
+    entries = [str(p) for p in _find_dirs(job.workdir, CLASS_DIRS)]
+    if (job.workdir / "pom.xml").exists() and shutil.which("mvn"):
+        # 相对路径：多模块时每个模块各写一份到自己的 target/ 下
+        subprocess.run(["mvn", "-q", "dependency:build-classpath", f"-Dmdep.outputFile={MAVEN_CLASSPATH_FILE}"],
+                       cwd=job.workdir, capture_output=True, text=True, timeout=1800)
+        for found in job.workdir.glob(f"**/{MAVEN_CLASSPATH_FILE}"):
+            entries += [e for e in found.read_text(encoding="utf-8").strip().split(":") if e]
+    return list(dict.fromkeys(entries))
 
 
 @register
 class InferAdapter(ToolAdapter):
     name = "infer"
     command = "infer"
-    builds_itself = True
+    needs_build = True
 
     def run(self, job: ToolJob) -> list[ToolResult]:
-        if any(token in job.build_command for token in SHELL_SYNTAX):
-            raise RuntimeError("Infer 需要单条编译命令，不能包含 && | ; 等 shell 语法")
+        sources = [f for f in job.files if f.endswith(".java")]
+        if not sources:
+            return []
+        job.out_dir.mkdir(parents=True, exist_ok=True)
+        source_list = job.out_dir / "sources.txt"
+        source_list.write_text("\n".join(sources) + "\n", encoding="utf-8")
         results_dir = job.out_dir / "infer-out"
+        javac = ["javac", "-nowarn", "-encoding", "UTF-8", "-d", str(job.out_dir / "classes"),
+                 "-cp", ":".join(_classpath(job)), f"@{source_list}"]
         self.exec([self.command, "run", "--results-dir", str(results_dir), "--no-default-checkers", "--racerd",
-                   "--starvation", "--keep-going", "--", *shlex.split(job.build_command)], job.workdir)
+                   "--starvation", "--keep-going", "--", *javac], job.workdir)
 
         wanted = {rule.ref: rule.id for rule in job.rules}
         resolve = PathResolver(job.workdir, job.files)
