@@ -35,11 +35,18 @@ def create_eval(body: EvalCreate, admin: AdminUser, runtime: RuntimeDep) -> dict
             commit = git.ls_remote(runtime.configs.snapshot(revision).repo(request.repo).url, request.branch)
         except git.GitError as exc:
             raise HTTPException(422, f"无法解析分支 {request.branch}：{exc}") from exc
+    dependencies = []
+    for dep in request.dependencies:          # 依赖仓也固定到 commit，各轮编译同一份代码
+        try:
+            dependencies.append(dep | {"commit": git.ls_remote(dep["url"], dep["branch"])})
+        except git.GitError as exc:
+            raise HTTPException(422, f"无法解析依赖仓 {dep['path']} 的分支 {dep['branch']}：{exc}") from exc
     batch, created_at, scheduled = new_id(), now_iso(), schedule_time(body.scheduled_at)
     for index in range(1, body.rounds + 1):
         runtime.tasks.create(Task(
             id=new_id(), repo=request.repo, branch=request.branch, commit_sha=commit, include=request.include,
-            exclude=request.exclude, topics=request.topics, config_revision=revision, eval_batch=batch,
+            exclude=request.exclude, topics=request.topics, dependencies=dependencies, config_revision=revision,
+            eval_batch=batch,
             round=index, created_by=admin["username"], created_at=created_at, scheduled_at=scheduled,
         ))
     return {"batch": batch}

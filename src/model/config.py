@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import re
+from itertools import dropwhile
+from pathlib import PurePosixPath
 from dataclasses import dataclass
 from typing import Literal
 
@@ -13,6 +15,28 @@ from pydantic import BaseModel, Field, model_validator
 from .topic import L1Rule, L2Rule, Topic
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+class RepoDependency(BaseModel):
+    """源码依赖的另一个代码仓：编译前检出到指定目录（相对项目根目录，可以是子目录或 ../ 同级目录）。
+    只用于编译和 L3 查阅，不在扫描范围内。"""
+
+    url: str = Field(min_length=1)
+    branch: str = Field(min_length=1)
+    path: str = Field(min_length=1)          # 如 common-lib、libs/common、../common-lib
+
+    @model_validator(mode="after")
+    def _check_path(self) -> RepoDependency:
+        path = PurePosixPath(self.path.strip())
+        if path.is_absolute():
+            raise ValueError(f"依赖仓的放置目录不能是绝对路径：{self.path}")
+        parts = path.parts
+        ups = len(parts) - len(list(dropwhile(lambda p: p == "..", parts)))
+        if ups > 1 or ".." in parts[ups:] or not parts[ups:] or parts == (".",):
+            raise ValueError(f"依赖仓的放置目录只能是项目根目录下的子目录，或 ../名称 这样的同级目录：{self.path}")
+        self.path = str(path)
+        self.branch = self.branch.strip()
+        return self
 
 
 class Repo(BaseModel):
@@ -27,6 +51,16 @@ class Repo(BaseModel):
     exclude: list[str] = Field(default_factory=list)    # 排除目录，支持通配符，如 **/test/**
     # 代码浏览链接模板，用于从问题跳转到代码，如 https://git.example.com/g/r/blob/{commit}/{file}#L{line}
     browse_url: str = ""
+    dependencies: list[RepoDependency] = Field(default_factory=list)   # 源码依赖的代码仓，编译前检出
+
+    @model_validator(mode="after")
+    def _check_dependencies(self) -> Repo:
+        paths = [PurePosixPath(d.path) for d in self.dependencies]
+        for i, a in enumerate(paths):
+            for b in paths[i + 1:]:
+                if a == b or a in b.parents or b in a.parents:
+                    raise ValueError(f"依赖仓的放置目录不能重复或互相嵌套：{a}、{b}")
+        return self
 
 
 class ModelKey(BaseModel):

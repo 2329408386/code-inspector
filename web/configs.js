@@ -1,5 +1,5 @@
 // 配置中心：代码仓、检查主题、模型，都用表单编辑。登录用户只读，管理员可新建、保存、删除。
-import { api, h, isAdmin, lines, pageHead, toast } from './lib.js';
+import { api, h, isAdmin, lines, modal, pageHead, toast } from './lib.js';
 
 let currentKind = 'repo';
 
@@ -29,6 +29,8 @@ function field(def, value, readonly) {
     input = h('select', { disabled: readonly }, options.map(([v, text]) => h('option', { value: v }, text)));
     input.value = value ?? options[0]?.[0];
     read = () => (typeof options[0]?.[0] === 'number' ? Number(input.value) : input.value);
+  } else if (def.type === 'deps') {
+    ({ el: input, read } = depsEditor(value || [], readonly));
   } else if (def.type === 'keys') {
     ({ el: input, read } = keysEditor(value || [], readonly));
   } else if (def.type === 'lines' || def.type === 'textarea') {
@@ -65,6 +67,7 @@ const REPO_FIELDS = [
   { key: 'build_command', label: '编译命令', placeholder: 'mvn -q -DskipTests compile', hint: 'SpotBugs、Infer 需要先编译。留空则跳过这两个工具。' },
   { key: 'include', label: '扫描目录', type: 'lines', placeholder: '每行一个，如 order/', hint: '留空表示整仓。' },
   { key: 'exclude', label: '排除目录', type: 'lines', placeholder: '**/test/**', hint: '支持通配符。' },
+  { key: 'dependencies', label: '依赖代码仓', type: 'deps', hint: '以源码形式依赖的其它代码仓：编译前按指定分支检出到指定目录（相对项目根目录，如 common-lib、libs/common，或同级目录 ../common-lib）。只用于编译和 L3 查阅，不会被扫描。新建扫描时可临时换分支。' },
   { key: 'browse_url', label: '代码浏览链接', placeholder: 'https://git.example.com/group/repo/blob/{commit}/{file}#L{line}', hint: '可选。填写后可以从问题直接跳到代码。' },
 ];
 
@@ -77,6 +80,30 @@ const MODEL_FIELDS = [
   { key: 'priority', label: '优先级', type: 'select', default: 1, options: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n === 1 ? '1（最高）' : String(n)]), hint: '数字小的先用，满了才用下一级。想让几个模型一起分担，设成同一优先级。' },
   { key: 'reasoning_effort', label: '推理强度', type: 'select', default: 'medium', options: [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高']] },
 ];
+
+// 代码仓的依赖仓列表：地址、分支、放置目录
+function depsEditor(value, readonly) {
+  const rows = value.map((d) => ({ ...d }));
+  const body = h('tbody');
+  const input = (row, key, placeholder, style) => {
+    const el = h('input', { value: row[key] || '', readonly, placeholder, style });
+    el.addEventListener('input', () => { row[key] = el.value.trim(); });
+    return el;
+  };
+  const draw = () => body.replaceChildren(...(rows.length ? rows.map((row, i) => h('tr', {},
+    h('td', {}, input(row, 'url', 'git@git.example.com:group/common.git', 'width:100%')),
+    h('td', {}, input(row, 'branch', '如 master', 'width:130px')),
+    h('td', {}, input(row, 'path', '如 common-lib 或 ../common-lib', 'width:190px')),
+    h('td', {}, !readonly && h('button', { type: 'button', class: 'link danger', onclick: () => { rows.splice(i, 1); draw(); } }, '删除'))))
+    : [h('tr', {}, h('td', { colspan: 4, class: 'muted small' }, '没有依赖仓'))]));
+  draw();
+  return {
+    el: h('div', {},
+      h('table', { class: 'keys' }, h('thead', {}, h('tr', {}, ['仓库地址', '分支', '放置目录', ''].map((t) => h('th', {}, t)))), body),
+      !readonly && h('button', { type: 'button', class: 'small-btn', style: 'margin-top:8px', onclick: () => { rows.push({ url: '', branch: 'master', path: '' }); draw(); } }, '+ 添加依赖仓')),
+    read: () => rows.filter((r) => r.url || r.path),
+  };
+}
 
 // 模型的 key 列表：名称、密钥、并发数、启用；改名时带上 saved_as，服务端据此沿用已保存的密钥
 function keysEditor(value, readonly) {
@@ -143,32 +170,55 @@ const L2_FIELDS = [
   { key: 'hint', label: '提示', type: 'textarea', rows: 2 },
 ];
 
-// 规则表：每行一条，勾选启用，点“编辑”展开表单
+// 规则表：每行一条，勾选启用；添加、编辑在弹窗中进行（新规则放在最前面并高亮）；可按 id / 名称搜索
 function ruleTable(title, rules, defs, columns, readonly) {
   const wrap = h('div', { class: 'rules' });
-  let editing = -1;
-  let editor = null;
-  const commit = () => { if (editor && editing >= 0) Object.assign(rules[editing], editor.read()); };
-  const draw = () => {
-    wrap.replaceChildren(
-      h('div', { class: 'row' }, h('h3', { class: 'grow' }, `${title}（${rules.filter((r) => r.enabled !== false).length} / ${rules.length} 启用）`),
-        !readonly && h('button', { type: 'button', onclick: () => { commit(); rules.push({ enabled: true }); editing = rules.length - 1; draw(); } }, '+ 添加规则')),
-      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, '启用'), columns.map(([t]) => h('th', {}, t)), h('th', {}, ''))),
-        h('tbody', {}, rules.flatMap((rule, index) => {
-          const box = h('input', { type: 'checkbox', disabled: readonly, onchange: () => { rule.enabled = box.checked; draw(); } });
-          box.checked = rule.enabled !== false;
-          const row = h('tr', { class: rule.enabled === false ? 'disabled' : '' }, h('td', {}, box), columns.map(([, f]) => h('td', {}, f(rule))),
-            h('td', { class: 'nowrap' },
-              h('button', { type: 'button', class: 'link', onclick: () => { commit(); editing = editing === index ? -1 : index; draw(); } }, editing === index ? '收起' : (readonly ? '查看' : '编辑')),
-              !readonly && h('button', { type: 'button', class: 'link danger', onclick: () => { if (confirm(`删除规则 ${rule.id || ''}？`)) { commit(); rules.splice(index, 1); editing = -1; draw(); } } }, '删除')));
-          if (index !== editing) return [row];
-          editor = form(defs, rule, readonly);
-          return [row, h('tr', { class: 'editing' }, h('td', { colspan: columns.length + 2 }, editor.el))];
-        }))));
-    if (editing < 0) editor = null;
+  const search = h('input', { type: 'search', placeholder: '搜索规则 id、名称…' });
+  let fresh = null;
+  const required = defs.filter((d) => d.required).map((d) => d.key);
+
+  const edit = (index) => {
+    const isNew = index < 0;
+    const editor = form(defs, isNew ? { enabled: true } : rules[index], readonly);
+    modal(isNew ? `添加${title}` : `${readonly ? '查看' : '编辑'}规则 ${rules[index].id || ''}`, editor.el, readonly ? [['关闭', (close) => close()]] : [
+      ['取消', (close) => close()],
+      [isNew ? '添加' : '确定', (close) => {
+        const value = editor.read();
+        const missing = required.filter((k) => !String(value[k] ?? '').trim());
+        if (missing.length) { toast(`请填写：${missing.map((k) => defs.find((d) => d.key === k).label).join('、')}`, true); return; }
+        if (rules.some((r, i) => i !== index && r.id === value.id)) { toast(`规则 id 重复：${value.id}`, true); return; }
+        if (isNew) { rules.unshift({ enabled: true, ...value }); fresh = rules[0]; } else Object.assign(rules[index], value);
+        close();
+        draw();
+        toast('已更新，保存主题后生效');
+      }, 'primary'],
+    ]);
   };
+
+  const body = h('tbody');
+  const head = h('h3', {});
+  const draw = () => {
+    head.textContent = `${title}（${rules.filter((r) => r.enabled !== false).length} / ${rules.length} 启用）`;
+    const q = search.value.trim().toLowerCase();
+    const shown = rules.map((rule, index) => [rule, index])
+      .filter(([rule]) => !q || [rule.id, rule.name, rule.title, rule.category].some((v) => String(v || '').toLowerCase().includes(q)));
+    body.replaceChildren(...(shown.length ? shown.map(([rule, index]) => {
+      const box = h('input', { type: 'checkbox', disabled: readonly, onchange: () => { rule.enabled = box.checked; draw(); } });
+      box.checked = rule.enabled !== false;
+      return h('tr', { class: [rule.enabled === false ? 'disabled' : '', rule === fresh ? 'fresh' : ''].join(' ') },
+        h('td', {}, box), columns.map(([, f]) => h('td', {}, f(rule))),
+        h('td', { class: 'nowrap' },
+          h('button', { type: 'button', class: 'link', onclick: () => edit(index) }, readonly ? '查看' : '编辑'),
+          !readonly && h('button', { type: 'button', class: 'link danger', onclick: () => { if (confirm(`删除规则 ${rule.id || ''}？`)) { rules.splice(index, 1); draw(); } } }, '删除')));
+    }) : [h('tr', {}, h('td', { colspan: columns.length + 2, class: 'muted' }, q ? '没有匹配的规则' : '暂无规则'))]));
+    if (fresh) setTimeout(() => { fresh = null; body.querySelector('tr.fresh')?.classList.remove('fresh'); }, 2500);
+  };
+  search.addEventListener('input', draw);
+  wrap.append(
+    h('div', { class: 'rules-head' }, head, search, !readonly && h('button', { type: 'button', class: 'primary small-btn', onclick: () => edit(-1) }, '+ 添加规则')),
+    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, '启用'), columns.map(([t]) => h('th', {}, t)), h('th', {}, ''))), body));
   draw();
-  return { el: wrap, commit };
+  return { el: wrap, commit: () => {} };   // 修改在弹窗“确定”时已写入 rules
 }
 
 function topicForm(body, readonly) {
@@ -218,7 +268,7 @@ function topicForm(body, readonly) {
 
 function summary(kind, d) {
   const b = d.body;
-  if (kind === 'repo') return `${(b.topics || []).join('、') || '未选主题'} · ${b.include?.length ? b.include.join(', ') : '整仓'}`;
+  if (kind === 'repo') return `${(b.topics || []).join('、') || '未选主题'} · ${b.include?.length ? b.include.join(', ') : '整仓'}${b.dependencies?.length ? ` · 依赖 ${b.dependencies.length} 个仓` : ''}`;
   if (kind === 'model') {
     const on = (b.keys || []).filter((k) => k.enabled !== false);
     return `${b.use_for.map((x) => x.toUpperCase()).join(' + ')} · 优先级 ${b.priority} · ${b.engine}${b.model ? ` · ${b.model}` : ''} · ${on.length} 个 key，并发 ${on.reduce((n, k) => n + k.concurrency, 0)}`;

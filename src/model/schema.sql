@@ -152,3 +152,7 @@ ALTER TABLE issues ADD COLUMN duplicates TEXT NOT NULL DEFAULT '[]';
 -- @migration 005_schedule
 -- 定时扫描：到了这个时间（UTC）才开始执行；为空表示立即执行
 ALTER TABLE tasks ADD COLUMN scheduled_at TEXT;
+
+-- @migration 006_dependencies
+-- 源码依赖仓：本次任务用的地址、分支、放置目录与实际 commit
+ALTER TABLE tasks ADD COLUMN dependencies TEXT NOT NULL DEFAULT '[]';

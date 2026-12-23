@@ -102,3 +102,17 @@ export const costTable = (calls) => table([
   ['输入 tokens', (c) => c.input_tokens.toLocaleString()], ['输出 tokens', (c) => c.output_tokens.toLocaleString()],
   ['累计耗时', (c) => `${Math.round(c.duration).toLocaleString()}s`],
 ], calls, '没有模型调用记录');
+
+// 弹窗：modal(标题, 内容, [[按钮文字, onClick(close) , class], ...])；点遮罩、右上角 × 或按 Esc 关闭
+export function modal(title, body, actions = []) {
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const overlay = h('div', { class: 'modal-overlay', onclick: (e) => { if (e.target === overlay) close(); } },
+    h('div', { class: 'modal', role: 'dialog' },
+      h('div', { class: 'modal-head' }, h('h3', {}, title), h('button', { type: 'button', class: 'link', onclick: close, title: '关闭' }, '✕')),
+      h('div', { class: 'modal-body' }, body),
+      actions.length ? h('div', { class: 'modal-foot' }, actions.map(([text, fn, cls]) => h('button', { type: 'button', class: cls || '', onclick: () => fn(close) }, text))) : ''));
+  document.addEventListener('keydown', onKey);
+  document.body.append(overlay);
+  return close;
+}

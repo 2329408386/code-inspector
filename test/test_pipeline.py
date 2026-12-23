@@ -342,3 +342,73 @@ def test_recover_clears_interrupted_run(runtime):
     assert runtime.tasks.claim_next().id == "t1"
     runtime.tasks.cancel("t1")
     assert runtime.tasks.recover() == 0 and runtime.tasks.get("t1").status == "cancelled"
+
+
+def _dep_repo(path, files):
+    path.mkdir(parents=True)
+    for name, text in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "master", str(path)], check=True)
+    _commit(path, "init")
+    subprocess.run(["git", "-C", str(path), "checkout", "-qb", "release"], check=True)
+    (path / "VERSION").write_text("release\n", encoding="utf-8")
+    _commit(path, "release")
+    return path
+
+
+def test_source_dependencies(client, git_repo, tmp_path):
+    """依赖仓按指定分支检出到指定目录（根目录下或同级），不进入扫描范围；分支可按任务修改；目录冲突时报错；结束后清理。"""
+    admin = login(client)
+    runtime = client.app.state.runtime
+    lib = _dep_repo(tmp_path / "common-lib", {"src/Util.java": "class Util {}\n"})
+    base = _dep_repo(tmp_path / "base-lib", {"pom.xml": "<project/>\n"})
+    deps = [{"url": str(lib), "branch": "master", "path": "libs/common"},
+            {"url": str(base), "branch": "release", "path": "../base-lib"}]
+    res = client.put("/api/configs/repo/demo", headers=admin, json={"body": {"url": str(git_repo), "dependencies": deps}})
+    assert res.status_code == 200, res.text
+    # 放置目录校验
+    for bad in ("/abs", "../../x", "a/../b", "."):
+        assert client.put("/api/configs/repo/bad", headers=admin, json={"body": {
+            "url": "x", "dependencies": [{"url": "y", "branch": "m", "path": bad}]}}).status_code == 422
+    assert client.put("/api/configs/repo/bad", headers=admin, json={"body": {"url": "x", "dependencies": [
+        {"url": "y", "branch": "m", "path": "libs"}, {"url": "z", "branch": "m", "path": "libs/a"}]}}).status_code == 422
+
+    # 新建任务：依赖仓的分支可按放置目录临时修改；不存在的目录报错
+    assert client.post("/api/tasks", headers=admin, json={
+        "repo": "demo", "dependency_branches": {"nope": "x"}, "scheduled_at": "2099-01-01T00:00:00Z"}).status_code == 422
+    task = client.post("/api/tasks", headers=admin, json={
+        "repo": "demo", "dependency_branches": {"libs/common": "release"}, "scheduled_at": "2099-01-01T00:00:00Z"}).json()
+    assert [(d["path"], d["branch"]) for d in task["dependencies"]] == [("libs/common", "release"), ("../base-lib", "release")]
+    client.post(f"/api/tasks/{task['id']}/cancel", headers=admin)
+
+    def prepare(task_id, dependencies):
+        t = Task(id=task_id, repo="demo", branch="master", dependencies=dependencies,
+                 config_revision=runtime.configs.revision(), created_by="t", created_at="2026-01-01")
+        ctx = Context(task=t, config=runtime.configs.snapshot(), settings=runtime.settings,
+                      work_root=runtime.settings.data_dir / "runs" / task_id, pool=runtime.pool)
+        return ctx
+
+    ctx = prepare("d1", [dict(d) for d in deps])
+    try:
+        message = PrepareStage().run(ctx)
+        root = ctx.workdir
+        assert root.name == "demo" and (root / "order" / "OrderCache.java").exists()
+        assert (root / "libs" / "common" / "src" / "Util.java").exists()                       # 根目录下
+        assert (root.parent / "base-lib" / "VERSION").read_text() == "release\n"               # 同级目录、指定分支
+        assert not (root / "libs" / "common" / "VERSION").exists()                             # master 分支没有 VERSION
+        assert all(not f.startswith("libs/") for f in ctx.files)                               # 不进入扫描范围
+        assert all(len(d["commit"]) == 40 for d in ctx.task.dependencies) and "依赖仓" in message
+    finally:
+        for cleanup in reversed(ctx.cleanups):
+            cleanup()
+    assert not (runtime.settings.data_dir / "worktrees" / "d1").exists()
+
+    # 放置目录与主仓已有目录冲突
+    ctx = prepare("d2", [{"url": str(lib), "branch": "master", "path": "order"}])
+    try:
+        with pytest.raises(RuntimeError, match="已存在"):
+            PrepareStage().run(ctx)
+    finally:
+        for cleanup in reversed(ctx.cleanups):
+            cleanup()

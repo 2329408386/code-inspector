@@ -47,6 +47,9 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const topicBoxes = topics.map((t) => [t.name, h('input', { type: 'checkbox' })]);
   const rounds = h('input', { type: 'number', min: 2, max: 10, value: 3 });
   const schedule = scheduleBox();
+  // 依赖仓：显示代码仓配置的依赖，分支可临时修改（只对这次任务生效）
+  let depInputs = [];
+  const deps = h('div', { class: 'span-4' });
   const button = h('button', { class: 'primary', type: 'submit' }, withRounds ? '开始评测' : '开始扫描');
 
   const fill = () => {
@@ -55,6 +58,10 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     include.value = (r.include || []).join('\n');
     exclude.value = (r.exclude || []).join('\n');
     topicBoxes.forEach(([name, box]) => { box.checked = (r.topics || []).includes(name); });
+    depInputs = (r.dependencies || []).map((d) => [d.path, h('input', { value: d.branch, placeholder: d.branch })]);
+    deps.replaceChildren(depInputs.length ? h('label', {}, '依赖代码仓的分支（源码依赖，编译前检出；可临时修改）',
+      h('div', { class: 'deps' }, (r.dependencies || []).map((d, i) => h('div', { class: 'dep' },
+        h('span', {}, h('b', {}, d.path), h('span', { class: 'muted small' }, ` ← ${d.url}`)), depInputs[i][1])))) : '');
   };
   repo.addEventListener('change', fill);
   kind.addEventListener('change', () => { baseLabel.hidden = kind.value !== 'incremental'; });
@@ -69,6 +76,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
           kind: withRounds ? 'full' : kind.value, repo: repo.value, branch: branch.value.trim(), commit_sha: commit.value.trim(),
           base_branch: base.value.trim(), include: lines(include.value), exclude: lines(exclude.value),
           topics: topicBoxes.filter(([, box]) => box.checked).map(([name]) => name), scheduled_at: schedule.value(),
+          dependency_branches: Object.fromEntries(depInputs.map(([path, el]) => [path, el.value.trim()]).filter(([, b]) => b)),
           ...(withRounds ? { rounds: Number(rounds.value) } : {}),
         });
       } catch (err) {
@@ -86,6 +94,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     h('label', { class: 'span-2' }, '扫描目录', include), h('label', { class: 'span-2' }, '排除目录', exclude),
     !withRounds && h('label', {}, 'commit', commit),
     h('label', { class: withRounds ? 'span-4' : 'span-2' }, '检查主题', h('div', { class: 'checks' }, topicBoxes.map(([name, box]) => h('label', { class: 'check' }, box, name)))),
+    deps,
     h('div', { class: 'span-4' }, schedule.el)),
   h('div', { class: 'form-foot' }, button, h('span', { class: 'muted small' }, '未填写的项使用代码仓的默认配置')));
 }
@@ -338,6 +347,8 @@ function infoCard(task) {
     item('扫描范围', h('span', { class: 'small' }, [task.include.join(', ') || '整仓', task.exclude.length ? `排除 ${task.exclude.join(', ')}` : ''].filter(Boolean).join('；'))),
     item('创建', `${task.created_by} · ${fmtTime(task.created_at)}`),
     task.scheduled_at && item('定时开始', fmtTime(task.scheduled_at)),
+    task.dependencies?.length && item('依赖代码仓', h('div', { class: 'small' }, task.dependencies.map((d) =>
+      h('div', {}, h('b', {}, d.path), ` @ ${d.branch}`, d.commit ? h('code', { class: 'muted' }, ` ${d.commit.slice(0, 8)}`) : '')))),
     item('耗时', seconds != null ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
       : task.started_at ? '执行中' : RUNNING.includes(task.status) ? '排队中' : '未开始'),
     item('配置版本', `#${task.config_revision}`));

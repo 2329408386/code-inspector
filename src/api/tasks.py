@@ -27,6 +27,9 @@ class TaskCreate(BaseModel):
     exclude: list[str] | None = None
     topics: list[str] | None = None
     scheduled_at: datetime | None = None   # 定时扫描的开始时间（带时区）；为空或已过去则立即执行
+    # 依赖仓的分支，按放置目录指定，只对这次任务生效；不传的用代码仓配置的分支
+    dependency_branches: dict[str, str] = Field(default_factory=dict)
+    dependencies: list[dict[str, str]] = Field(default_factory=list, exclude=True)   # 补全后填入，不接受外部传入
 
 
 def schedule_time(value: datetime | None) -> str | None:
@@ -48,7 +51,13 @@ def resolve_request(body: TaskCreate, runtime: Runtime) -> tuple[TaskCreate, int
         raise HTTPException(404, str(exc)) from exc
     if body.kind == "incremental" and not body.base_branch:
         raise HTTPException(422, "增量扫描需要填写目标分支")
+    unknown_deps = set(body.dependency_branches) - {d.path for d in repo.dependencies}
+    if unknown_deps:
+        raise HTTPException(422, f"代码仓没有这些依赖目录：{', '.join(sorted(unknown_deps))}")
     body = body.model_copy(update={
+        "dependencies": [{"url": d.url, "path": d.path,
+                          "branch": (body.dependency_branches.get(d.path) or "").strip() or d.branch}
+                         for d in repo.dependencies],
         "branch": body.branch or repo.default_branch,
         "include": repo.include if body.include is None else body.include,
         "exclude": repo.exclude if body.exclude is None else body.exclude,
@@ -78,7 +87,7 @@ def create_task(body: TaskCreate, admin: AdminUser, runtime: RuntimeDep) -> Task
     task = Task(
         id=new_id(), kind=body.kind, repo=body.repo, branch=body.branch, commit_sha=body.commit_sha,
         base_branch=body.base_branch, include=body.include, exclude=body.exclude, topics=body.topics,
-        config_revision=revision, created_by=admin["username"], created_at=now_iso(),
+        dependencies=body.dependencies, config_revision=revision, created_by=admin["username"], created_at=now_iso(),
         scheduled_at=schedule_time(body.scheduled_at),
     )
     return runtime.tasks.create(task)

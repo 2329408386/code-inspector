@@ -273,6 +273,7 @@ def _task(row) -> Task:
     data["include"] = json.loads(data.pop("include_paths"))
     data["exclude"] = json.loads(data.pop("exclude_paths"))
     data["topics"] = json.loads(data["topics"])
+    data["dependencies"] = json.loads(data.get("dependencies") or "[]")
     data.pop("cancel_requested", None)
     return Task.model_validate(data)
 
@@ -286,12 +287,12 @@ class TaskStore:
             conn.execute(
                 """INSERT INTO tasks (id, kind, repo, branch, commit_sha, base_branch, base_sha, include_paths,
                    exclude_paths, topics, config_revision, eval_batch, round, status, created_by, created_at,
-                   scheduled_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)""",
+                   scheduled_at, dependencies)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)""",
                 (task.id, task.kind, task.repo, task.branch, task.commit_sha, task.base_branch, task.base_sha,
                  json.dumps(task.include), json.dumps(task.exclude), json.dumps(task.topics),
                  task.config_revision, task.eval_batch, task.round, task.created_by, task.created_at,
-                 task.scheduled_at),
+                 task.scheduled_at, json.dumps(task.dependencies)),
             )
         return task
 
@@ -377,9 +378,11 @@ class TaskStore:
                 (status, error[:4000], now_iso(), task_id),
             )
 
-    def set_commit(self, task_id: str, sha: str, base_sha: str = "") -> None:
+    def set_commit(self, task_id: str, sha: str, base_sha: str = "", dependencies: list[dict] | None = None) -> None:
+        """记录准备代码时解析出的 commit（主仓、增量基点、各依赖仓）。"""
         with self.db.connect() as conn:
-            conn.execute("UPDATE tasks SET commit_sha = ?, base_sha = ? WHERE id = ?", (sha, base_sha, task_id))
+            conn.execute("UPDATE tasks SET commit_sha = ?, base_sha = ?, dependencies = ? WHERE id = ?",
+                         (sha, base_sha, json.dumps(dependencies or []), task_id))
 
     def latest_full(self, repo: str, branch: str, before: str) -> Task | None:
         """增量扫描的基线：同一代码仓最近一次成功的全量扫描，优先同一分支。"""

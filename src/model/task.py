@@ -29,6 +29,8 @@ class Task(BaseModel):
     error: str = ""
     created_by: str
     created_at: str
+    # 源码依赖仓：[{url, branch, path, commit}]，新建时按代码仓配置（分支可临时修改），准备代码时填入实际 commit
+    dependencies: list[dict[str, str]] = Field(default_factory=list)
     scheduled_at: str | None = None   # 定时扫描：到这个时间（UTC，ISO 格式）才开始执行
     started_at: str | None = None
     finished_at: str | None = None
