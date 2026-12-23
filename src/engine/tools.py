@@ -6,10 +6,11 @@ L1 阶段（l1_scan.py）按规则的 tool 字段找到适配器。工具从 PAT
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 from xml.sax.saxutils import quoteattr
@@ -23,7 +24,9 @@ class ToolResult:
     rule_id: str                   # 对应的 L1Rule.id
     file: str                      # 相对代码仓根目录的路径
     line: int
-    message: str
+    message: str                   # 说明；能解析的工具输出转成中文，否则为工具原文
+    title: str = ""                # 解析出的标题（如“index 读写竞争：…”），为空时用规则标题
+    field: str = ""                # 涉及的字段名，能解析时填写
 
 
 @dataclass
@@ -102,24 +105,96 @@ class SarifResult:
     file: str                      # 工具报告的原始路径
     line: int
     message: str
+    arguments: list[str] = field(default_factory=list)   # 消息参数（SpotBugs：字段、方法、比例等）
+    template: str = ""             # 规则的消息模板，{0} {1} 对应 arguments
+    member: str = ""               # 逻辑位置中的成员（字段）全名
 
 
 def parse_sarif(doc: dict) -> list[SarifResult]:
     results = []
     for run in doc.get("runs", []):
+        rules = run.get("tool", {}).get("driver", {}).get("rules") or []
         for item in run.get("results", []):
+            message = item.get("message", {})
+            index = item.get("ruleIndex")
+            rule = rules[index] if isinstance(index, int) and 0 <= index < len(rules) else {}
+            template = rule.get("messageStrings", {}).get(message.get("id", ""), {}).get("text", "")
             for location in item.get("locations") or []:
                 physical = location.get("physicalLocation", {})
                 uri = physical.get("artifactLocation", {}).get("uri", "")
                 if uri:
+                    member = next((l.get("fullyQualifiedName", "") for l in location.get("logicalLocations") or []
+                                   if l.get("kind") == "member"), "")
                     results.append(SarifResult(
                         rule=item.get("ruleId", ""),
                         file=unquote(uri),
                         line=int(physical.get("region", {}).get("startLine", 1)),
-                        message=item.get("message", {}).get("text", ""),
+                        message=message.get("text", ""),
+                        arguments=[str(a) for a in message.get("arguments") or []],
+                        template=template,
+                        member=member,
                     ))
                     break
     return results
+
+
+# ---------------------------------------------------------------- 工具原文 → 可读说明
+
+def short_name(name: str) -> str:
+    """org.x.A$B.m(...) → B.m(...)；this.f、pkg.A.f → 去掉包名，只保留类名.成员。"""
+    name = name.strip("`").removeprefix("this.")
+    head, paren, rest = name.partition("(")
+    parts = head.replace("$", ".").split(".")
+    return ".".join(parts[-2:]) + paren + rest
+
+
+def field_name(name: str) -> str:
+    return name.strip("`").split("(")[0].split(".")[-1]
+
+
+_INFER_BASIS = {
+    "another access to the same memory occurs on a background thread": "同一字段的另一处访问发生在后台线程",
+    "this access may occur on a background thread": "这处访问可能发生在后台线程",
+    "the current class is annotated": "类标注了 @ThreadSafe",
+}
+_INFER_READ = re.compile(r"Read/Write race\. Non-private method `([^`]+)` (indirectly )?reads (with|without) "
+                         r"synchronization from `([^`]+)`.*?write in method `([^`]+)`", re.S)
+_INFER_WRITE = re.compile(r"Unprotected write\. Non-private method `([^`]+)` (indirectly )?writes to field `([^`]+)` "
+                          r"outside of synchronization", re.S)
+
+
+def describe_infer(qualifier: str) -> tuple[str, str, str]:
+    """把 Infer RacerD 的报告转成 (标题, 中文说明, 字段)；无法识别的格式返回 ("", 原文, "")。"""
+    basis = next((zh for en, zh in _INFER_BASIS.items() if en in qualifier), "")
+    basis = f"（工具依据：{basis}）" if basis else ""
+    if m := _INFER_READ.search(qualifier):
+        reader, indirect, sync, target, writer = m.groups()
+        name = field_name(target)
+        how = "加锁读取" if sync == "with" else "未加锁读取"
+        return (f"{name} 读写竞争：{short_name(reader)} 读，{short_name(writer)} 写",
+                f"{short_name(reader)} {'间接' if indirect else ''}{how}字段 {name}，与 {short_name(writer)} "
+                f"中未同步的写入竞争。{basis}", name)
+    if m := _INFER_WRITE.search(qualifier):
+        writer, indirect, target = m.groups()
+        name = field_name(target)
+        return (f"{name} 无保护写入：{short_name(writer)}",
+                f"{short_name(writer)} {'间接' if indirect else ''}在锁外写入字段 {name}，"
+                f"而该字段在别处有加锁访问。{basis}", name)
+    return "", qualifier, ""
+
+
+def describe_spotbugs(item: SarifResult) -> tuple[str, str]:
+    """SpotBugs 结果转成 (说明, 字段)：常见并发模式给中文说明，其余用规则模板填入参数。"""
+    args = [short_name(a) if "." in a else a for a in item.arguments]
+    name = field_name(item.member) if item.member else ""
+    if item.rule == "IS2_INCONSISTENT_SYNC" and len(args) >= 2:
+        return f"字段 {name or args[0]} 的访问约 {args[1]}% 在锁内，其余未加锁，可能读到不一致的值。", name
+    if item.rule == "VO_VOLATILE_INCREMENT" and len(args) >= 2:
+        return f"{args[1]} 中对 volatile 字段 {args[0]} 做自增 / 自减，不是原子操作，并发时会丢失更新。", name
+    if item.template:
+        text = re.sub(r"\{(\d+)\}", lambda m: args[int(m[1])] if int(m[1]) < len(args) else m[0], item.template)
+        return text, name
+    return item.message, name
 
 
 # ---------------------------------------------------------------- semgrep
@@ -238,7 +313,8 @@ class SpotBugsAdapter(ToolAdapter):
         for item in parse_sarif(json.loads(output.read_text(encoding="utf-8"))):
             rule_id, file = by_pattern.get(item.rule), resolve(item.file)
             if rule_id and file:
-                results.append(ToolResult(rule_id, file, item.line, item.message))
+                message, name = describe_spotbugs(item)
+                results.append(ToolResult(rule_id, file, item.line, message, field=name))
         return results
 
 
@@ -288,8 +364,6 @@ class InferAdapter(ToolAdapter):
         for item in json.loads((results_dir / "report.json").read_text(encoding="utf-8")):
             rule_id, file = wanted.get(item.get("bug_type", "")), resolve(item.get("file", ""))
             if rule_id and file:
-                message = item.get("qualifier", "")
-                if item.get("procedure"):
-                    message = f"{message}（{item['procedure']}）"
-                results.append(ToolResult(rule_id, file, int(item.get("line") or 1), message))
+                title, message, name = describe_infer(item.get("qualifier", ""))
+                results.append(ToolResult(rule_id, file, int(item.get("line") or 1), message, title, name))
         return results

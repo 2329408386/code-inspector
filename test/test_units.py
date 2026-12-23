@@ -3,11 +3,11 @@ import pytest
 
 from src.engine.dedup import merge
 from src.engine.evaluation import Round, analyze, consistency, funnel, l3_accuracy, rule_stats
-from src.engine.l3_judge import parse_verdicts
+from src.engine.l3_judge import merge_same_cause, parse_verdicts
 from src.engine.prepare import in_scope
-from src.engine.tools import PathResolver, parse_sarif
+from src.engine.tools import PathResolver, SarifResult, describe_infer, describe_spotbugs, parse_sarif
 from src.model.config import ModelRoute
-from src.model.task import Candidate
+from src.model.task import Candidate, Issue
 from src.util import lang, llm
 from src.util.lang import JavaSlicer, for_file, parse
 from src.util.llm import ModelPool, ModelUnavailable, extract_json
@@ -275,3 +275,50 @@ def test_funnel_and_rule_stats():
     assert by_rule["R1"] == {"rule_id": "R1", "hits": 2, "shown": 2, "uncertain": 0, "intercepted": 0,
                             "confirmed": 1, "rejected": 1, "precision": 0.5}
     assert by_rule["R2"]["hits"] == 4 and by_rule["R2"]["intercepted"] == 2
+
+
+def test_describe_infer():
+    title, text, field = describe_infer(
+        "Read/Write race. Non-private method `BaseGenericObjectPool$StatsStore.toString()` reads without "
+        "synchronization from `this.index`, which races with the write in method `BaseGenericObjectPool$StatsStore.add(...)`."
+        "\n Reporting because another access to the same memory occurs on a background thread, although this access may not.")
+    assert field == "index" and title == "index 读写竞争：StatsStore.toString() 读，StatsStore.add(...) 写"
+    assert "未加锁读取字段 index" in text and "后台线程" in text and "Reporting" not in text
+    title, text, field = describe_infer("Unprotected write. Non-private method `LinkedBlockingDeque$AbstractItr.next()` "
+                                        "writes to field `this.lastRet` outside of synchronization.")
+    assert field == "lastRet" and title == "lastRet 无保护写入：AbstractItr.next()"
+    assert describe_infer("Deadlock between ...") == ("", "Deadlock between ...", "")
+
+
+def test_describe_spotbugs():
+    item = SarifResult("IS2_INCONSISTENT_SYNC", "A.java", 1, "Inconsistent synchronization",
+                       ["org.x.SoftReferenceObjectPool.createCount", "80"], member="org.x.SoftReferenceObjectPool.createCount")
+    assert describe_spotbugs(item) == ("字段 createCount 的访问约 80% 在锁内，其余未加锁，可能读到不一致的值。", "createCount")
+    item = SarifResult("XX", "A.java", 1, "short", ["org.x.A.f", "org.x.A.m()"], template="Bad {0} in {1}.")
+    assert describe_spotbugs(item) == ("Bad A.f in A.m().", "")
+
+
+def test_parse_verdicts_rewrite_and_severity():
+    text = ('{"verdicts": [{"fingerprint": "aa", "verdict": "valid", "scenario": "s", "severity": "HIGH", '
+            '"title": "标题", "description": "说明", "same_as": "bb"}, '
+            '{"fingerprint": "bb", "verdict": "valid", "scenario": "s", "same_as": "zz"}, '
+            '{"fingerprint": "cc", "verdict": "invalid", "severity": "high", "same_as": "cc"}]}')
+    r = parse_verdicts(text, {"aa", "bb", "cc"})
+    assert (r["aa"]["severity"], r["aa"]["title"], r["aa"]["same_as"]) == ("high", "标题", "bb")
+    assert r["bb"]["severity"] == "medium" and r["bb"]["same_as"] == ""      # 缺省 medium；指向本批之外的忽略
+    assert r["cc"]["severity"] is None and r["cc"]["same_as"] == ""        # 无效的不带严重程度；不能指向自己
+
+
+def test_merge_same_cause():
+    def issue(fp, verdict, severity=None, line=1):
+        return Issue(fingerprint=fp, topic="t", category="c", file="A.java", line=line, method=f"m{fp}", title=fp,
+                     rule_ids=[f"R{fp}"], sources=[f"l2:{fp}"], verdict=verdict, severity=severity)
+
+    issues = [issue("b", "valid", "high", 5), issue("a", "uncertain", line=9), issue("c", "invalid")]
+    assert merge_same_cause(issues, {"b": "a"}) == 1
+    assert [i.fingerprint for i in issues] == ["a", "c"]                   # 保留指纹最小的
+    keep = issues[0]
+    assert (keep.verdict, keep.severity) == ("valid", "high")               # 结论取最严重的
+    assert keep.duplicates == [{"fingerprint": "b", "file": "A.java", "line": 5, "method": "mb", "title": "b"}]
+    assert keep.rule_ids == ["Ra", "Rb"] and keep.sources == ["l2:a", "l2:b"]
+    assert merge_same_cause(issues, {}) == 0

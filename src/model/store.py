@@ -408,7 +408,7 @@ class TaskStore:
 
 # ---------------------------------------------------------------- 候选问题、问题、人工结论、模型调用记录
 
-_JSON_FIELDS = ("rule_ids", "sources", "attrs", "evidence")
+_JSON_FIELDS = ("rule_ids", "sources", "attrs", "evidence", "original", "duplicates")
 
 
 def group(issue: dict) -> str:
@@ -441,12 +441,14 @@ class FindingStore:
             )
             conn.executemany(
                 """INSERT INTO issues (task_id, fingerprint, topic, category, file, line, method, title, reason,
-                   rule_ids, sources, attrs, verdict, verdict_reason, evidence, scenario, fix, verdict_model, existing)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   rule_ids, sources, attrs, verdict, verdict_reason, evidence, scenario, fix, verdict_model, severity,
+                   original, duplicates, existing)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [(task_id, i.fingerprint, i.topic, i.category, i.file, i.line, i.method, i.title, i.reason,
                   json.dumps(i.rule_ids), json.dumps(i.sources), json.dumps(i.attrs, ensure_ascii=False),
                   i.verdict, i.verdict_reason, json.dumps(i.evidence, ensure_ascii=False), i.scenario, i.fix,
-                  i.verdict_model, int(i.existing)) for i in issues],
+                  i.verdict_model, i.severity, json.dumps(i.original, ensure_ascii=False),
+                  json.dumps(i.duplicates, ensure_ascii=False), int(i.existing)) for i in issues],
             )
 
     def issues(self, task_id: str) -> list[dict]:

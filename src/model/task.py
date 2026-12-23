@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 Verdict = Literal["valid", "uncertain", "invalid"]
+Severity = Literal["high", "medium", "low"]
 
 TaskStatus = Literal["pending", "running", "success", "failed", "cancelled"]
 
@@ -69,4 +70,9 @@ class Issue(BaseModel):
     scenario: str = ""                # L3 给出的触发场景与后果（判为有效时必填）
     fix: str = ""
     verdict_model: str = ""
+    severity: Severity | None = None  # L3 判为有效时给出的严重程度
+    # L3 改写标题和说明后，保留 L1 / L2 的原始标题和说明：{"title": ..., "reason": ...}
+    original: dict[str, str] = Field(default_factory=dict)
+    # L3 认定为同一根因、合并进来的其它问题：[{fingerprint, file, line, method, title}]
+    duplicates: list[dict[str, Any]] = Field(default_factory=list)
     existing: bool = False         # 增量扫描中，上次全量已报出（存量）

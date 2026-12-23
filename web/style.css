@@ -126,3 +126,8 @@ details.evidence ul { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; }
 button.ok { color: var(--ok); border-color: #bfe8d6; }
 .ok-text { color: var(--ok); }
 .bad-text { color: var(--bad); }
+.badge.high { background: #fde8e8; color: var(--bad); }
+.badge.medium { background: #fff4dc; color: var(--warn); }
+.badge.low { background: #eef1f6; color: var(--muted); }
+.duplicates { font-size: 13px; margin-top: 6px; color: var(--muted); }
+.duplicates code { margin-right: 4px; }

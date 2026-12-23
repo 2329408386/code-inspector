@@ -48,7 +48,8 @@ class FakeAgent:
         return Reply(json.dumps({"verdicts": [
             {"fingerprint": fp, "verdict": self.verdict, "reason": "单例 Bean 被多个请求线程调用",
              "evidence": [{"file": "order/OrderCache.java", "line": "8", "note": "HashMap 成员"}],
-             "scenario": self.scenario, "fix": "改用 computeIfAbsent"}
+             "scenario": self.scenario, "fix": "改用 computeIfAbsent", "severity": "high",
+             "title": "cache 先查后改", "description": "get 中 containsKey 与 put 之间没有加锁"}
             for fp in fingerprints]}), 50, 10)
 
 
@@ -105,6 +106,8 @@ def test_full_scan(client, git_repo):
     assert issue["verdict"] == "valid" and issue["fix"] == "改用 computeIfAbsent"
     assert issue["evidence"] == [{"file": "order/OrderCache.java", "line": 8, "note": "HashMap 成员"}]
     assert issue["scenario"].startswith("两个请求线程") and issue["group"] == "shown" and not issue["existing"]
+    assert issue["severity"] == "high" and issue["reason"] == "get 中 containsKey 与 put 之间没有加锁"
+    assert issue["original"]["reason"] == "两步非原子" and issue["duplicates"] == []
 
     stats = detail["stats"]
     assert stats["l2"]["candidates"] == 1 and stats["l2"]["issues"] == 1

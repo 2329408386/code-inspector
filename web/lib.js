@@ -52,6 +52,7 @@ export const lines = (text) => text.split(/[\n,，]/).map((s) => s.trim()).filte
 export const STATUS = {
   pending: '排队中', running: '执行中', success: '成功', failed: '失败', cancelled: '已取消', skipped: '跳过',
   confirmed: '已确认', rejected: '已驳回', valid: '有效', uncertain: '存疑', invalid: '无效',
+  high: '严重', medium: '中等', low: '轻微',
 };
 export const badge = (status) => h('span', { class: `badge ${status}` }, STATUS[status] || status);
 

@@ -165,12 +165,16 @@ function reviewBox(issue, onDone) {
     h('button', { class: 'small-btn danger', onclick: submit('rejected') }, '驳回'));
 }
 
+// 标题和说明优先显示 L3 读过代码后改写的中文版本；L1 / L2 的原文折叠在“原始报告”里
 function issueCard(issue, link, onReviewed) {
   const evidence = issue.evidence || [];
+  const original = issue.original || {};
+  const duplicates = issue.duplicates || [];
   return h('div', { class: 'issue' },
     h('div', { class: 'issue-head' },
       h('div', { class: 'issue-title' },
         issue.verdict ? badge(issue.verdict) : h('span', { class: 'badge' }, issue.existing ? '存量' : '未判别'),
+        issue.severity && badge(issue.severity),
         issue.audit && h('span', { class: 'badge info' }, '抽查'),
         h('b', {}, issue.title)),
       reviewBox(issue, onReviewed)),
@@ -178,6 +182,10 @@ function issueCard(issue, link, onReviewed) {
       link(issue.file, issue.line), issue.method && h('span', {}, issue.method),
       h('span', { class: 'muted' }, issue.sources.join(' + ')), h('span', { class: 'muted' }, issue.rule_ids.join(', '))),
     issue.reason && h('div', { class: 'issue-reason' }, issue.reason),
+    duplicates.length > 0 && h('div', { class: 'duplicates' }, '同一根因，也出现在：',
+      duplicates.map((d) => h('span', {}, link(d.file, d.line), d.method ? `${d.method} ` : ''))),
+    original.title && h('details', { class: 'evidence' }, h('summary', {}, '原始报告（L1 / L2）'),
+      h('div', { class: 'small' }, h('b', {}, original.title)), h('div', { class: 'small muted' }, original.reason)),
     issue.verdict && h('div', { class: 'l3' },
       h('div', {}, h('span', { class: 'label' }, 'L3 结论'), issue.verdict_reason),
       issue.scenario && h('div', { class: 'scenario' }, h('span', { class: 'label' }, '触发场景'), issue.scenario),
@@ -194,13 +202,14 @@ const FILTERS = [
   ['all', '全部', () => true],
 ];
 const FILTER_HELP = {
-  shown: 'L3 确认有效、能说清触发场景的问题，请逐个确认或驳回。',
+  shown: 'L3 确认有效、能说清触发场景的问题，按严重程度排序，请逐个确认或驳回。',
   uncertain: 'L3 查过仍无法确认（或判别失败）的问题，可按需查看。',
   intercepted: 'L3 判为无效、已拦截的问题。标“抽查”的约占 10%，请复核，用来统计误拦截。',
   existing: '增量扫描中，上次全量扫描已报出的问题，不再提示。',
   all: '',
 };
 let currentFilter = 'shown';
+const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };   // 问题按严重程度排序，同级保持文件、行号顺序
 
 function infoCard(task) {
   const item = (k, v) => v && h('div', {}, h('div', { class: 'small muted' }, k), h('div', {}, v));
@@ -288,7 +297,7 @@ export async function renderDetail(view, id) {
       class: key === currentFilter ? 'active' : '', onclick: () => { currentFilter = key; show(); },
     }, `${title}（${issues.filter(f).length}）`)));
     help.textContent = FILTER_HELP[currentFilter];
-    const rows = issues.filter(match);
+    const rows = issues.filter(match).sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 3) - (SEVERITY_ORDER[b.severity] ?? 3));
     list.replaceChildren(...(rows.length ? rows.map((i) => issueCard(i, link, onReviewed)) : [h('div', { class: 'card muted' }, '没有问题')]));
   };
   show();

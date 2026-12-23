@@ -142,3 +142,9 @@ CREATE INDEX idx_model_calls_task ON model_calls (task_id);
 ALTER TABLE tasks RENAME COLUMN rulesets TO topics;
 -- L3 判为有效时给出的触发场景与后果
 ALTER TABLE issues ADD COLUMN scenario TEXT NOT NULL DEFAULT '';
+
+-- @migration 004_issue_readability
+-- L3 给出的严重程度；被 L3 改写前的原始标题与说明；合并进来的同一根因问题
+ALTER TABLE issues ADD COLUMN severity TEXT CHECK (severity IN ('high', 'medium', 'low'));
+ALTER TABLE issues ADD COLUMN original TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE issues ADD COLUMN duplicates TEXT NOT NULL DEFAULT '[]';

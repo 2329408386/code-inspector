@@ -1,7 +1,10 @@
 """L3 有效性判别：Agent 在只读 worktree 中针对每个问题取证、尝试反驳，目标是拦截非问题，只把真正有意义的交给用户。
 
 结论：有效（交给用户）/ 存疑（单独列出）/ 无效（拦截，按指纹抽查约 10% 统计误拦截）。
-判为有效必须给出具体的触发场景与后果（scenario），给不出的降为存疑。
+判为有效必须给出具体的触发场景与后果（scenario），给不出的降为存疑；有效的问题同时给出严重程度。
+L3 读过代码后，为每个问题重写中文标题和问题说明（L1 工具的原文难读），原文保留在 original。
+同一批中 L3 认定为同一根因的问题（如调用方与被调用方、读写同一标志的两个方法）合并为一个，
+保留指纹最小的那个，其余记在 duplicates，结论取其中最严重的。
 同一文件的问题在一次会话中判别（每次最多 L3_BATCH_SIZE 个）。输出格式由平台固定；
 格式不合法时在同一模型上追加提示重试一次，仍不合法则这批问题不带结论、列为存疑。
 装了 codegraph 时先在 worktree 中建索引，供 Agent 检索调用关系。
@@ -26,15 +29,23 @@ L3_BATCH_SIZE = 8
 L3_CONCURRENCY = 8             # 线程数上限；实际并发由各模型的并发度决定
 CALL_TIMEOUT = 1800            # 单次会话最长秒数
 VERDICTS = ("valid", "uncertain", "invalid")
+SEVERITIES = ("high", "medium", "low")
+RANK = {"valid": 0, "uncertain": 1, "invalid": 2, None: 3}   # 合并同一根因时取最严重的结论
 
 OUTPUT_FORMAT = (
     "最后只输出一个 JSON 对象（不要 Markdown 围栏），对每个问题给出结论：\n"
     '{"verdicts": [{"fingerprint": "问题方括号中的指纹", "verdict": "valid | uncertain | invalid", '
+    '"title": "中文标题，一句话点明哪个字段 / 方法有什么问题，不超过 30 字", '
+    '"description": "中文问题说明：涉及哪个共享状态、哪些方法怎样访问、为什么会冲突；写问题本身，不写结论", '
     '"reason": "一句话结论", "evidence": [{"file": "相对路径", "line": 行号, "note": "这一处说明了什么"}], '
     '"scenario": "valid 时必填：具体怎样触发（哪些线程 / 入口同时执行到哪里）、造成什么后果", '
+    '"severity": "valid 时必填：high | medium | low", '
+    '"same_as": "与本次另一个问题是同一根因（改一处就都修好）时，填那个问题的指纹；否则留空", '
     '"fix": "建议改法，没有可留空"}]}\n'
     "valid = 能说清触发场景且后果真实存在；invalid = 找到了不成立的依据（evidence 写明位置）；"
-    "uncertain = 查过仍无法确认。只有 valid 会交给用户，宁可判 invalid / uncertain 也不要让非问题流到用户面前。"
+    "uncertain = 查过仍无法确认。只有 valid 会交给用户，宁可判 invalid / uncertain 也不要让非问题流到用户面前。\n"
+    "severity：high = 数据错误或丢失、资源泄漏、抛出异常、死锁、线程无法停止；"
+    "medium = 需要特定时序或配置才出现、影响有限但需要修；low = 只是软上限略超、统计值不准等轻微影响。"
 )
 RETRY_HINT = "\n\n上一次输出不是合法的 JSON 或缺少字段。请从头重试，严格只输出上面要求的 JSON 对象。"
 
@@ -59,8 +70,16 @@ def parse_verdicts(text: str, fingerprints: set[str]) -> dict[str, dict]:
         scenario = str(item.get("scenario") or "").strip()
         if verdict == "valid" and not scenario:
             verdict = "uncertain"          # 说不清怎么触发的不交给用户
-        result[item["fingerprint"]] = {"verdict": verdict, "reason": str(item.get("reason", "")),
-                                       "evidence": evidence, "scenario": scenario, "fix": str(item.get("fix") or "")}
+        severity = str(item.get("severity") or "").strip().lower()
+        same_as = str(item.get("same_as") or "").strip()
+        result[item["fingerprint"]] = {
+            "verdict": verdict, "reason": str(item.get("reason", "")), "evidence": evidence, "scenario": scenario,
+            "fix": str(item.get("fix") or ""), "title": str(item.get("title") or "").strip(),
+            "description": str(item.get("description") or "").strip(),
+            # 有效的问题必须有严重程度，没给或不合法按 medium
+            "severity": (severity if severity in SEVERITIES else "medium") if verdict == "valid" else None,
+            "same_as": same_as if same_as in fingerprints and same_as != item["fingerprint"] else "",
+        }
     if not result:
         raise ValueError("没有任何有效结论")
     return result
@@ -89,21 +108,26 @@ class L3Stage(Stage):
             by_file.setdefault(issue.file, []).append(issue)
         batches = [items[i:i + L3_BATCH_SIZE] for items in by_file.values()
                    for i in range(0, len(items), L3_BATCH_SIZE)]
+        same_as: dict[str, str] = {}           # 各批次认定的同一根因：指纹 → 同根因的另一个指纹
         with ThreadPoolExecutor(L3_CONCURRENCY) as pool:
-            outcomes = list(pool.map(lambda pair: self._judge(ctx, pair[0], pair[1], indexed),
+            outcomes = list(pool.map(lambda pair: self._judge(ctx, pair[0], pair[1], indexed, same_as),
                                      enumerate(batches)))
         if ctx.cancelled() or "cancelled" in outcomes:
             raise Cancelled
         judged = sum(i.verdict is not None for i in todo)
         if judged == 0 and batches:
             raise RuntimeError(f"L3 全部 {len(batches)} 次会话失败：{next(o for o in outcomes if o)}")
+        merged = merge_same_cause(ctx.issues, same_as)
+        todo = [i for i in ctx.issues if not i.existing]
         counts = {v: sum(i.verdict == v for i in todo) for v in VERDICTS}
-        notes.insert(0, f"{len(batches)} 次会话，判别 {judged}/{len(todo)} 个问题：有效 {counts['valid']}（交给用户），"
-                        f"存疑 {counts['uncertain']}，拦截 {counts['invalid']}")
+        notes.insert(0, f"{len(batches)} 次会话，判别 {judged} 个问题"
+                        + (f"，其中 {merged} 个与其它问题同一根因、已合并" if merged else "")
+                        + f"：有效 {counts['valid']}（交给用户），存疑 {counts['uncertain']}，拦截 {counts['invalid']}")
         return "；".join(notes)
 
-    def _judge(self, ctx: Context, index: int, issues: list[Issue], indexed: bool) -> str | None:
-        """判别一批问题，结论写回 Issue。返回失败原因；取消时返回 "cancelled"。"""
+    def _judge(self, ctx: Context, index: int, issues: list[Issue], indexed: bool,
+               same_as: dict[str, str]) -> str | None:
+        """判别一批问题，结论写回 Issue，同一根因记入 same_as。返回失败原因；取消时返回 "cancelled"。"""
         if ctx.cancelled():
             return "cancelled"
         topic = ctx.config.topics[issues[0].topic]
@@ -126,7 +150,55 @@ class L3Stage(Stage):
             return "Agent 输出两次都不合法"
         for issue in issues:
             if v := verdicts.get(issue.fingerprint):
-                issue.verdict, issue.verdict_reason = v["verdict"], v["reason"]
-                issue.evidence, issue.scenario, issue.fix = v["evidence"], v["scenario"], v["fix"]
-                issue.verdict_model = route.model or route.name
+                apply_verdict(issue, v, route.model or route.name)
+        same_as.update({fp: v["same_as"] for fp, v in verdicts.items() if v["same_as"]})
         return None
+
+
+def apply_verdict(issue: Issue, v: dict, model: str) -> None:
+    issue.verdict, issue.verdict_reason, issue.severity = v["verdict"], v["reason"], v["severity"]
+    issue.evidence, issue.scenario, issue.fix, issue.verdict_model = v["evidence"], v["scenario"], v["fix"], model
+    if v["title"] or v["description"]:
+        issue.original = {"title": issue.title, "reason": issue.reason}
+        issue.title = v["title"] or issue.title
+        issue.reason = v["description"] or issue.reason
+
+
+def merge_same_cause(issues: list[Issue], same_as: dict[str, str]) -> int:
+    """把 L3 认定为同一根因的问题合并：保留指纹最小的（各轮一致），结论取最严重的，其余记入 duplicates 并移出问题列表。
+    issues 会被原地修改；返回被合并掉的问题数。"""
+    if not same_as:
+        return 0
+    parent = {i.fingerprint: i.fingerprint for i in issues}
+
+    def root(fp: str) -> str:
+        while parent[fp] != fp:
+            fp = parent[fp]
+        return fp
+
+    for a, b in same_as.items():
+        ra, rb = root(a), root(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    groups: dict[str, list[Issue]] = {}
+    for issue in issues:
+        groups.setdefault(root(issue.fingerprint), []).append(issue)
+    merged = 0
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        keep = min(members, key=lambda i: i.fingerprint)
+        best = min(members, key=lambda i: (RANK[i.verdict], SEVERITIES.index(i.severity) if i.severity else 3))
+        if best is not keep:
+            for name in ("verdict", "verdict_reason", "severity", "evidence", "scenario", "fix", "verdict_model"):
+                setattr(keep, name, getattr(best, name))
+        for other in members:
+            if other is keep:
+                continue
+            keep.duplicates.append({"fingerprint": other.fingerprint, "file": other.file, "line": other.line,
+                                    "method": other.method, "title": other.title})
+            keep.rule_ids = sorted(set(keep.rule_ids) | set(other.rule_ids))
+            keep.sources = sorted(set(keep.sources) | set(other.sources))
+            issues.remove(other)
+            merged += 1
+    return merged

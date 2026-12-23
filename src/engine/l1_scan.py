@@ -27,6 +27,11 @@ def build(ctx: Context) -> None:
         raise RuntimeError(f"编译失败：{(proc.stderr or proc.stdout).strip()[-1500:]}")
 
 
+def field_attr(ctx: Context, topic: str, name: str) -> dict:
+    """工具解析出的字段名填到主题声明的 field 属性里；主题没有声明 field 时不填。"""
+    return {"field": name} if name and "field" in ctx.config.topics[topic].attrs else {}
+
+
 class L1Stage(Stage):
     name = "l1"
     title = "L1 工具扫描"
@@ -70,10 +75,13 @@ class L1Stage(Stage):
                 if result.file not in in_scope or result.rule_id not in rules:
                     continue
                 rule, topic = rules[result.rule_id]
+                title = result.title or rule.title or result.message[:80]
+                if result.field and not result.title:
+                    title = f"{title}：{result.field}"
                 ctx.candidates.append(Candidate(
                     layer="l1", source=adapter.name, topic=topic, rule_id=rule.id, category=rule.category,
-                    file=result.file, line=result.line, title=rule.title or result.message[:80],
-                    reason=result.message,
+                    file=result.file, line=result.line, title=title, reason=result.message,
+                    attrs=field_attr(ctx, topic, result.field),
                 ))
                 count += 1
             notes.append(f"{adapter.name} 发现 {count} 条")
