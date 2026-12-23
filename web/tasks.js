@@ -348,7 +348,7 @@ function infoCard(task) {
     item('扫描范围', h('span', { class: 'small' }, [task.include.join(', ') || '整仓', task.exclude.length ? `排除 ${task.exclude.join(', ')}` : ''].filter(Boolean).join('；'))),
     item('创建', `${task.created_by} · ${fmtTime(task.created_at)}`),
     task.scheduled_at && item('定时开始', fmtTime(task.scheduled_at)),
-    task.dependencies?.length && item('依赖代码仓', h('div', { class: 'small' }, task.dependencies.map((d) =>
+    task.dependencies?.length > 0 && item('依赖代码仓', h('div', { class: 'small' }, task.dependencies.map((d) =>
       h('div', {}, h('b', {}, d.path), ` @ ${d.branch}`, d.commit ? h('code', { class: 'muted' }, ` ${d.commit.slice(0, 8)}`) : '')))),
     item('耗时', seconds != null ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
       : task.started_at ? '执行中' : RUNNING.includes(task.status) ? '排队中' : '未开始'),
