@@ -320,3 +320,21 @@ def test_l2_with_agent(client, git_repo):
     assert detail["task"]["status"] == "success", detail
     assert prompts and "只输出要求的 JSON" in prompts[0]
     assert detail["stats"]["l2"]["candidates"] == 1
+
+
+def test_recover_clears_interrupted_run(runtime):
+    """服务重启时，执行中的任务重新排队，中断那次的执行记录清掉。"""
+    runtime.configs.save("repo", "demo", {"url": "/x"}, "t")
+    task = Task(id="t1", repo="demo", branch="master", config_revision=runtime.configs.revision(),
+                created_by="t", created_at="2026-01-01")
+    runtime.tasks.create(task)
+    assert runtime.tasks.claim_next().id == "t1"
+    runtime.tasks.add_event("t1", "l1", "success", "旧记录")
+    runtime.findings.record_call("t1", layer="l2", label="x", route="r", engine="codex", model="", ok=True)
+    assert runtime.tasks.recover() == 1
+    assert runtime.tasks.get("t1").status == "pending" and runtime.tasks.events("t1") == []
+    assert runtime.findings.call_stats(["t1"]) == []
+    # 已请求停止的任务重启后直接取消，不再排队
+    assert runtime.tasks.claim_next().id == "t1"
+    runtime.tasks.cancel("t1")
+    assert runtime.tasks.recover() == 0 and runtime.tasks.get("t1").status == "cancelled"

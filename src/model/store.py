@@ -384,11 +384,17 @@ class TaskStore:
         return bool(row and row[0])
 
     def recover(self) -> int:
-        """服务重启后，把中断的执行中任务放回队列。"""
-        with self.db.connect() as conn:
-            return conn.execute(
-                "UPDATE tasks SET status = 'pending', started_at = NULL WHERE status = 'running'"
-            ).rowcount
+        """服务重启后，把中断的执行中任务放回队列，并清掉中断那次的执行记录（重新执行时从头记录）。
+        已请求停止的直接标记为已取消。"""
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE tasks SET status = 'cancelled', finished_at = ? "
+                         "WHERE status = 'running' AND cancel_requested = 1", (now_iso(),))
+            ids = [r[0] for r in conn.execute("SELECT id FROM tasks WHERE status = 'running'")]
+            for table in ("task_events", "candidates", "issues", "model_calls"):
+                conn.executemany(f"DELETE FROM {table} WHERE task_id = ?", [(i,) for i in ids])
+            conn.executemany("UPDATE tasks SET status = 'pending', started_at = NULL, cancel_requested = 0 "
+                             "WHERE id = ?", [(i,) for i in ids])
+            return len(ids)
 
     def add_event(self, task_id: str, stage: str, status: str, message: str = "",
                   duration: float | None = None) -> None:
