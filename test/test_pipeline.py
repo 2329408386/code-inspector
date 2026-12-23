@@ -11,8 +11,7 @@ from src.engine.l3_judge import L3Stage
 from src.engine.prepare import PrepareStage
 from src.engine.runtime import default_stages
 from src.model.task import Task
-from src.util.agent import AgentResult
-from src.util.llm import ChatResult, ModelUnavailable
+from src.util.llm import ModelUnavailable, Reply
 
 from .conftest import login
 
@@ -21,11 +20,11 @@ class FakeChat:
     def __init__(self):
         self.prompts = []
 
-    def __call__(self, gateway, model, system, user, timeout):
-        self.prompts.append(user)
-        if "OrderCache.java" not in user:
-            return ChatResult('{"findings": []}')
-        return ChatResult("结果如下：" + json.dumps({"findings": [
+    def __call__(self, route, gateway, prompt, **_):
+        self.prompts.append(prompt)
+        if "OrderCache.java" not in prompt:
+            return Reply('{"findings": []}')
+        return Reply("结果如下：" + json.dumps({"findings": [
             {"rule_id": "L2-CHECK-THEN-ACT", "line": 11, "title": "cache 先查后改", "reason": "两步非原子",
              "attrs": {"field": "cache"}},
             {"rule_id": "NOT-A-RULE", "line": 1, "title": "忽略"},
@@ -40,24 +39,25 @@ class FakeAgent:
         self.scenario = scenario
         self.prompts = []
 
-    def __call__(self, route, gateway, worktree, prompt, log_prefix, cancelled, timeout):
+    def __call__(self, route, gateway, prompt, *, workdir, **_):
         self.prompts.append(prompt)
-        assert (worktree / "order" / "OrderCache.java").exists()
+        assert (workdir / "order" / "OrderCache.java").exists()
         if len(self.prompts) % 2 == 1:
-            return AgentResult("我看完了，没有 JSON", 10, 1, 0.1)
+            return Reply("我看完了，没有 JSON", 10, 1)
         fingerprints = re.findall(r"\[([0-9a-f]{16})\]", prompt)
-        return AgentResult(json.dumps({"verdicts": [
+        return Reply(json.dumps({"verdicts": [
             {"fingerprint": fp, "verdict": self.verdict, "reason": "单例 Bean 被多个请求线程调用",
              "evidence": [{"file": "order/OrderCache.java", "line": "8", "note": "HashMap 成员"}],
              "scenario": self.scenario, "fix": "改用 computeIfAbsent"}
-            for fp in fingerprints]}), 50, 10, 0.2)
+            for fp in fingerprints]}), 50, 10)
 
 
-def setup_stages(runtime, chat=None, agent=None, l2_agent=None):
+def setup_stages(runtime, chat=None, agent=None):
+    """把 L2、L3 的模型调用换成假的（参数同 context.invoke）。"""
     stages = []
     for stage in default_stages():
         if stage.name == "l2":
-            stage = L2Stage(chat or FakeChat(), *([l2_agent] if l2_agent else []))
+            stage = L2Stage(chat or FakeChat())
         elif stage.name == "l3":
             stage = L3Stage(agent or FakeAgent())
         stages.append(stage)
@@ -138,11 +138,11 @@ def test_l2_failover_and_all_failed(client, git_repo):
         "use_for": ["l2"], "engine": "chat", "model": "other", "base_url": "http://b.local/v1"}})
     used = []
 
-    def flaky(gateway, model, system, user, timeout):
-        used.append(model)
-        if model == "fake":
+    def flaky(route, gateway, prompt, **_):
+        used.append(route.model)
+        if route.model == "fake":
             raise ModelUnavailable("网关 502")
-        return ChatResult('{"findings": []}')
+        return Reply('{"findings": []}')
 
     setup_stages(runtime, chat=flaky)
     task_id = client.post("/api/tasks", headers=admin, json={"repo": "demo"}).json()["id"]
@@ -151,7 +151,7 @@ def test_l2_failover_and_all_failed(client, git_repo):
     events = {e["stage"]: e for e in client.get(f"/api/tasks/{task_id}", headers=admin).json()["events"]}
     assert "失败 0 次" in events["l2"]["message"]
 
-    def broken(*_):
+    def broken(*_, **__):
         raise ModelUnavailable("down")
 
     setup_stages(runtime, chat=broken)
@@ -304,16 +304,13 @@ def test_l2_with_agent(client, git_repo):
     assert client.put("/api/configs/model/codex", headers=admin, json={"body": {"use_for": ["l2"]}}).status_code == 200
     prompts = []
 
-    def l2_agent(route, gateway, worktree, prompt, log_prefix, cancelled, timeout):
-        prompts.append(prompt)
-        assert route.name == "codex" and (worktree / "order").is_dir()
-        return AgentResult(json.dumps({"findings": [{"rule_id": "L2-CHECK-THEN-ACT", "line": 11, "title": "t"}]}
-                                      if "OrderCache.java" in prompt else {"findings": []}), 5, 1, 0.1)
+    def l2_agent(route, gateway, prompt, *, system, workdir, **_):
+        prompts.append(system)
+        assert route.name == "codex" and route.engine == "codex" and (workdir / "order").is_dir()
+        return Reply(json.dumps({"findings": [{"rule_id": "L2-CHECK-THEN-ACT", "line": 11, "title": "t"}]}
+                                if "OrderCache.java" in prompt else {"findings": []}), 5, 1)
 
-    def no_chat(*_):
-        raise AssertionError("不应调用 chat")
-
-    setup_stages(runtime, chat=no_chat, l2_agent=l2_agent)
+    setup_stages(runtime, chat=l2_agent)
     task_id = client.post("/api/tasks", headers=admin, json={"repo": "demo"}).json()["id"]
     runtime.execute(task_id)
     detail = client.get(f"/api/tasks/{task_id}", headers=admin).json()

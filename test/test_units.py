@@ -2,7 +2,7 @@
 import pytest
 
 from src.engine.dedup import merge
-from src.engine.evaluation import Round, analyze, consistency, funnel, l3_accuracy, rule_effectiveness, rule_stats
+from src.engine.evaluation import Round, analyze, consistency, funnel, l3_accuracy, rule_stats
 from src.engine.l3_judge import parse_verdicts
 from src.engine.prepare import in_scope
 from src.engine.tools import PathResolver, parse_sarif
@@ -80,12 +80,12 @@ def test_metrics():
     assert consistency([{"a", "b"}, {"a", "c"}]) == 1 / 3
     assert consistency([{"a"}]) is None
     issues = [
-        {"fingerprint": "1", "rule_ids": ["R1", "R2"], "review_decision": "confirmed", "verdict": "valid"},
-        {"fingerprint": "2", "rule_ids": ["R1"], "review_decision": "rejected", "verdict": "valid"},
-        {"fingerprint": "3", "rule_ids": ["R1"], "review_decision": None, "verdict": None},
+        {"fingerprint": "1", "rule_ids": ["R1", "R2"], "review_decision": "confirmed", "verdict": "valid", "group": "shown"},
+        {"fingerprint": "2", "rule_ids": ["R1"], "review_decision": "rejected", "verdict": "valid", "group": "shown"},
+        {"fingerprint": "3", "rule_ids": ["R1"], "review_decision": None, "verdict": None, "group": "uncertain"},
     ]
-    stats = {s["rule_id"]: s for s in rule_effectiveness(issues)}
-    assert stats["R1"]["hits"] == 3 and stats["R1"]["rate"] == 0.5 and stats["R2"]["rate"] == 1.0
+    stats = {s["rule_id"]: s for s in rule_stats(issues)}
+    assert stats["R1"]["hits"] == 3 and stats["R1"]["precision"] == 0.5 and stats["R2"]["precision"] == 1.0
     assert l3_accuracy(issues) == 0.5
 
 
@@ -124,7 +124,7 @@ def test_java_structure():
     assert slicer.enclosing_method(SOURCE, 17) == "A.put"
     assert slicer.enclosing_method(SOURCE, 9) == ""          # 字段初始化里的匿名类不算方法
     assert slicer.enclosing_method(SOURCE, 21) == "Inner.go"
-    assert slicer.referenced_names(SOURCE) == {"A", "Inner"}
+    assert slicer.declared_types(SOURCE) == {"A", "Inner"}
 
 
 def test_java_split(monkeypatch):
@@ -157,7 +157,8 @@ def test_parse_verdicts():
 
 
 def _issue(fp, rule, verdict=None, decision=None, reason=""):
-    return {"fingerprint": fp, "rule_ids": [rule], "verdict": verdict, "review_decision": decision,
+    group = {"valid": "shown", "invalid": "intercepted"}.get(verdict, "uncertain")
+    return {"fingerprint": fp, "rule_ids": [rule], "verdict": verdict, "group": group, "review_decision": decision,
             "review_reason": reason}
 
 

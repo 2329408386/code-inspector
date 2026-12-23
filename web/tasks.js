@@ -1,7 +1,5 @@
 // 扫描任务：列表、新建（管理员）、详情（阶段漏斗 + 执行过程 + 问题 + 人工判断）
-import { api, badge, fmtTime, h, isAdmin, lines, table, toast } from './lib.js';
-
-export const pct = (v) => (v == null ? '-' : `${(v * 100).toFixed(0)}%`);
+import { api, badge, fmtTime, h, isAdmin, lines, pct, table, toast } from './lib.js';
 
 // 新建扫描 / 评测的表单。选代码仓后带出它的默认检查主题和目录，可临时修改。
 export async function taskForm(onSubmit, { withRounds = false } = {}) {

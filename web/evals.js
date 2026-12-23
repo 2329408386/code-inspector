@@ -1,8 +1,6 @@
-// 评测：重复执行同一任务 N 轮，看一致性和按规则的有效率
-import { api, badge, fmtTime, h, isAdmin, table } from './lib.js';
+// 评测：重复执行同一任务 N 轮，看一致性、按规则统计、成本与 L4 建议
+import { api, badge, costTable, fmtTime, h, isAdmin, pct, ruleTable, table } from './lib.js';
 import { taskForm } from './tasks.js';
-
-const pct = (v) => (v == null ? '-' : `${(v * 100).toFixed(1)}%`);
 
 export async function render(view) {
   view.append(h('h2', {}, '评测'));
@@ -45,13 +43,8 @@ export async function renderDetail(view, batch) {
       ['轮次', (t) => h('a', { href: `#/task/${t.id}` }, `第 ${t.round} 轮`)], ['状态', (t) => badge(t.status)],
       ['开始', (t) => fmtTime(t.started_at)], ['结束', (t) => fmtTime(t.finished_at)],
     ], data.tasks)),
-    h('h3', {}, '规则有效率（基于人工判断）'),
-    h('div', { class: 'card' }, table([
-      ['规则', (r) => r.rule_id], ['命中', (r) => r.hits], ['已判断', (r) => r.reviewed], ['确认', (r) => r.confirmed], ['有效率', (r) => pct(r.rate)],
-    ], data.rules, '暂无已完成的轮次')),
+    h('h3', {}, '按规则（同一问题多轮出现只计一次）'),
+    h('div', { class: 'card' }, ruleTable(data.rules)),
     h('h3', {}, '成本'),
-    h('div', { class: 'card' }, table([
-      ['层', (c) => c.layer.toUpperCase()], ['调用次数', (c) => c.calls], ['失败', (c) => c.failed],
-      ['输入 tokens', (c) => c.input_tokens], ['输出 tokens', (c) => c.output_tokens], ['累计耗时', (c) => `${c.duration}s`],
-    ], data.cost, '没有模型调用记录')));
+    h('div', { class: 'card' }, costTable(data.cost)));
 }

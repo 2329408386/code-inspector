@@ -1,17 +1,26 @@
-"""流水线的共享上下文与阶段接口。每个阶段实现 Stage.run(ctx) -> str，返回一句话结果记入任务事件。"""
+"""流水线的共享上下文、阶段接口，以及各阶段共用的模型调用。
+
+每个阶段实现 Stage.run(ctx) -> str，返回一句话结果记入任务事件。
+L2、L3 都通过 ask() 调用模型：经模型池分配，输出不合法时在同一模型上追加提示重试一次，每次调用记入 model_calls。
+"""
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol, TypeVar
 
 from ..model.config import ModelRoute, Repo, ResolvedRules, Snapshot
 from ..model.task import Candidate, Issue, Task
 from ..model.topic import L2Rule
+from ..util import agent, llm
 from ..util.lang import Unit
-from ..util.llm import ModelPool
+from ..util.llm import Gateway, ModelPool, ModelUnavailable, Reply
 from ..util.settings import Settings
+
+T = TypeVar("T")
 
 
 class StageSkipped(Exception):
@@ -77,3 +86,50 @@ class Stage(ABC):
     @abstractmethod
     def run(self, ctx: Context) -> str:
         """执行本阶段，返回一句话结果，记入任务事件。"""
+
+
+# ---------------------------------------------------------------- 模型调用
+
+class Invoke(Protocol):
+    def __call__(self, route: ModelRoute, gateway: Gateway, prompt: str, *, system: str, workdir: Path,
+                 log_prefix: Path, cancelled: Callable[[], bool], timeout: float) -> Reply: ...
+
+
+def invoke(route: ModelRoute, gateway: Gateway, prompt: str, *, system: str, workdir: Path, log_prefix: Path,
+           cancelled: Callable[[], bool], timeout: float) -> Reply:
+    """按引擎调用一次模型：chat 走 OpenAI 兼容对话接口；codex / opencode 在 workdir 中运行 Agent（system 拼在最前）。"""
+    if route.engine == "chat":
+        return llm.complete(gateway, route.model, system, prompt, timeout)
+    return agent.run(route, gateway, workdir, f"{system}\n\n{prompt}" if system else prompt, log_prefix,
+                     cancelled, timeout)
+
+
+def ask(ctx: Context, call: Invoke, *, layer: str, label: str, log_name: str, prompt: str,
+        parse: Callable[[str], T], retry_hint: str, system: str = "", timeout: float = 1800) -> tuple[ModelRoute, T | None]:
+    """经模型池调用某层的模型，返回 (实际使用的模型, parse 的结果)。
+
+    parse 抛 ValueError 表示输出不合法：在同一模型上追加 retry_hint 重试一次，仍不合法返回 None。
+    调用本身失败（ModelUnavailable）由模型池换下一个模型；全部失败时抛出。
+    """
+    def attempt(route: ModelRoute, gateway: Gateway) -> T | None:
+        for n in (1, 2):
+            started = time.monotonic()
+            record = dict(layer=layer, label=label, route=route.name, engine=route.engine, model=route.model)
+            try:
+                reply = call(route, gateway, prompt + (retry_hint if n > 1 else ""), system=system,
+                             workdir=ctx.workdir, log_prefix=ctx.work_root / layer / f"{log_name}-{route.name}-{n}",
+                             cancelled=ctx.cancelled, timeout=timeout)
+            except ModelUnavailable as exc:
+                ctx.record_call(**record, ok=False, error=str(exc), duration=time.monotonic() - started)
+                raise
+            try:
+                value, error = parse(reply.text), ""
+            except ValueError as exc:
+                value, error = None, f"输出不合法：{exc}"
+            ctx.record_call(**record, ok=value is not None, error=error, input_tokens=reply.input_tokens,
+                            output_tokens=reply.output_tokens, duration=time.monotonic() - started)
+            if value is not None:
+                return value
+        return None
+
+    return ctx.pool.call(ctx.routes(layer), attempt)

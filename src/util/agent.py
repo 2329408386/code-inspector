@@ -1,4 +1,4 @@
-"""Agent 执行引擎（L3 使用）：在只读 worktree 中运行 `codex exec` 或 `opencode run`，流式解析事件。
+"""Agent 执行引擎（L3，以及配置为 codex / opencode 的 L2）：在只读 worktree 中运行 `codex exec` 或 `opencode run`，流式解析事件。
 
 迁移自 code-review-service 的 llm/codex.py 与 llm/opencode.py，去掉了与 MR 检视相关的部分：
 - Prompt 走 stdin；子进程环境变量去掉服务自身的凭据，网关密钥单独注入。
@@ -17,11 +17,10 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 
 from ..model.config import ModelRoute
-from .llm import Gateway, ModelCancelled, ModelUnavailable
+from .llm import Gateway, ModelCancelled, ModelUnavailable, Reply
 
 LOGGER = logging.getLogger(__name__)
 KEY_ENV = "INSPECTOR_AGENT_GATEWAY_KEY"
@@ -32,15 +31,6 @@ _SECRET_MARKERS = (
     "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "API_KEY", "ACCESS_KEY", "AUTH", "COOKIE", "CREDENTIAL",
     "SESSION_KEY", "INSPECTOR_",
 )
-COMMANDS = {"codex": "codex", "opencode": "opencode"}
-
-
-@dataclass
-class AgentResult:
-    text: str
-    input_tokens: int
-    output_tokens: int
-    duration: float
 
 
 def safe_environment(gateway_key: str = "") -> dict[str, str]:
@@ -50,14 +40,10 @@ def safe_environment(gateway_key: str = "") -> dict[str, str]:
     return env
 
 
-def available(engine: str) -> bool:
-    return shutil.which(COMMANDS.get(engine, engine)) is not None
-
-
 # ------------------------------------------------------------------ 命令组装
 
 def codex_command(route: ModelRoute, gateway: Gateway, worktree: Path, output: Path) -> tuple[list[str], dict]:
-    command = [COMMANDS["codex"], "exec"]
+    command = ["codex", "exec"]
     if gateway.configured:
         provider = f"model_providers.{PROVIDER_ID}"
         command += [
@@ -92,7 +78,7 @@ def opencode_command(route: ModelRoute, gateway: Gateway, title: str) -> tuple[l
             "models": {route.model: {"name": route.model, "options": {"reasoningEffort": route.reasoning_effort}}},
         }}
         model = f"{PROVIDER_ID}/{route.model}"
-    command = [COMMANDS["opencode"], "run", "--standalone", "--archived", "--format", "json", "--title", title[:100]]
+    command = ["opencode", "run", "--standalone", "--archived", "--format", "json", "--title", title[:100]]
     if model:
         command += ["-m", model]
     return command, {"OPENCODE_CONFIG_CONTENT": json.dumps(config, ensure_ascii=False)}
@@ -185,10 +171,10 @@ def _kill(process: subprocess.Popen) -> None:
 
 
 def run(route: ModelRoute, gateway: Gateway, worktree: Path, prompt: str, log_prefix: Path,
-        cancelled: Callable[[], bool] = lambda: False, timeout: float = 1800) -> AgentResult:
+        cancelled: Callable[[], bool] = lambda: False, timeout: float = 1800) -> Reply:
     """执行一次 Agent 会话，返回最后一条消息。诊断日志写到 log_prefix.*。"""
     engine = route.engine
-    if not available(engine):
+    if shutil.which(engine) is None:
         raise ModelUnavailable(f"未安装 {engine}")
     if cancelled():
         raise ModelCancelled
@@ -276,4 +262,4 @@ def run(route: ModelRoute, gateway: Gateway, worktree: Path, prompt: str, log_pr
     text = output.read_text(encoding="utf-8", errors="replace") if output.exists() else ""
     if not text.strip() and messages:
         text = messages[-1]
-    return AgentResult(text[:MAX_OUTPUT_CHARS], usage[0], usage[1], duration)
+    return Reply(text[:MAX_OUTPUT_CHARS], usage[0], usage[1])

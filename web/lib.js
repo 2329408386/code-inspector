@@ -1,4 +1,4 @@
-// 公共工具：接口调用、元素创建、提示
+// 公共工具：接口调用、元素创建、提示、表格（含统计页和评测页共用的规则表、成本表）
 
 export const state = { user: null };
 export const isAdmin = () => state.user?.role === 'admin';
@@ -62,3 +62,18 @@ export function table(columns, rows, empty = '暂无数据') {
     h('thead', {}, h('tr', {}, columns.map(([title]) => h('th', {}, title)))),
     h('tbody', {}, rows.map((row) => h('tr', {}, columns.map(([, render]) => h('td', {}, render(row)))))));
 }
+
+export const pct = (v) => (v == null ? '-' : `${(v * 100).toFixed(0)}%`);
+
+// 按规则统计（evaluation.rule_stats）
+export const ruleTable = (rules) => table([
+  ['规则', (r) => h('code', {}, r.rule_id)], ['命中', (r) => r.hits], ['交给用户', (r) => r.shown],
+  ['存疑', (r) => r.uncertain], ['拦截', (r) => r.intercepted],
+  ['人工确认', (r) => r.confirmed], ['人工驳回', (r) => r.rejected], ['准确率', (r) => pct(r.precision)],
+], rules, '暂无数据');
+
+// 模型成本（FindingStore.call_stats）
+export const costTable = (calls) => table([
+  ['层', (c) => c.layer.toUpperCase()], ['调用次数', (c) => c.calls], ['失败', (c) => c.failed],
+  ['输入 tokens', (c) => c.input_tokens], ['输出 tokens', (c) => c.output_tokens], ['累计耗时', (c) => `${c.duration}s`],
+], calls, '没有模型调用记录');

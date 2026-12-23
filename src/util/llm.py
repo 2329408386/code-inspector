@@ -1,4 +1,4 @@
-"""模型调用：路由池（并发槽位、失败切换与冷却）、OpenAI 兼容对话接口（L2）、输出解析与提示词渲染。
+"""模型调用：路由池（并发槽位、失败切换与冷却）、OpenAI 兼容对话接口、输出解析与提示词渲染。
 
 路由配置本身在配置中心（类型 model），随配置版本走；这里只保存进程内的运行时状态，
 按路由名称记账，配置修改后并发度立即生效。
@@ -72,10 +72,6 @@ class ModelPool:
         """路由的网关；codex / opencode 未填地址时为空网关，表示用 CLI 本机的登录与配置。"""
         return Gateway(route.base_url.rstrip("/"), route.api_key)
 
-    def order(self, routes: list[ModelRoute]) -> list[ModelRoute]:
-        """健康的模型排在冷却中的前面，其余保持原有优先级。"""
-        return sorted(routes, key=self._cooling)
-
     def _cooling(self, route: ModelRoute) -> bool:
         with self._lock:
             return self._health.get(route.name, _Health()).down_until > _clock()
@@ -120,11 +116,11 @@ class ModelPool:
         """调用一次模型。分配规则：
         1. 按优先级（数字小的优先，同级按名称）选第一个并发没满的模型；都满时排队等优先级最高的；
         2. 调用失败（ModelUnavailable）换下一个还没试过的模型；全部失败抛出最后的错误；
-        3. 连续失败 2 次的模型冷却 5 分钟，期间排到最后。
+        3. 连续失败 2 次的模型冷却 5 分钟，期间只在没有健康模型时使用。
         """
         if not routes:
             raise ModelUnavailable("没有可用的模型")
-        remaining = self.order(routes)
+        remaining = list(routes)
         error: ModelUnavailable | None = None
         while remaining:
             route = self._acquire(remaining)
@@ -145,21 +141,20 @@ class ModelPool:
 # ---------------------------------------------------------------- OpenAI 兼容对话接口
 
 @dataclass
-class ChatResult:
+class Reply:
+    """一次模型调用的结果，对话接口和 Agent 共用。"""
+
     text: str
     input_tokens: int = 0
     output_tokens: int = 0
 
 
-def complete(gateway: Gateway, model: str, system: str, user: str, timeout: float) -> ChatResult:
+def complete(gateway: Gateway, model: str, system: str, user: str, timeout: float) -> Reply:
     if not gateway.configured or not model:
         raise ModelUnavailable("chat 类型的模型需要填写网关地址和模型名")
     headers = {"Authorization": f"Bearer {gateway.api_key}"} if gateway.api_key else {}
-    payload = {
-        "model": model,
-        "temperature": 0,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-    }
+    messages = [{"role": "system", "content": system}] if system else []
+    payload = {"model": model, "temperature": 0, "messages": [*messages, {"role": "user", "content": user}]}
     error: Exception | None = None
     for _ in range(CHAT_ATTEMPTS):
         try:
@@ -168,7 +163,7 @@ def complete(gateway: Gateway, model: str, system: str, user: str, timeout: floa
             response.raise_for_status()
             data = response.json()
             usage = data.get("usage") or {}
-            return ChatResult(data["choices"][0]["message"]["content"] or "",
+            return Reply(data["choices"][0]["message"]["content"] or "",
                               int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0))
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             error = exc

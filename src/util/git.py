@@ -93,9 +93,8 @@ def changed_files(path: Path, base: str, head: str) -> list[str]:
 
 
 def build_codegraph(worktree: Path) -> str | None:
-    """可选：在 worktree 中建 codegraph 索引，供 L3 Agent 检索调用关系。成功返回 None，失败返回原因（不影响任务）。"""
-    if shutil.which("codegraph") is None:
-        return "未安装 codegraph"
+    """在 worktree 中建 codegraph 索引（调用方先确认已安装），供 L3 Agent 检索调用关系。
+    成功返回 None，失败返回原因（不影响任务）。"""
     try:
         proc = subprocess.run(["codegraph", "init"], cwd=worktree, capture_output=True, text=True,
                               timeout=TIMEOUT_SECONDS)

@@ -46,10 +46,9 @@ def seed_topics(configs: ConfigStore, topics_dir: Path) -> list[str]:
         body = load_topic_dir(directory)
         name = body.pop("name", directory.name)
         body = validate_doc("topic", name, body).model_dump(exclude={"name"})
-        if configs.known("topic", name):
-            current = configs.latest("topic", name)
-            if current["author"] != "system" or current["deleted"] or current["body"] == body:
-                continue
+        current = configs.latest("topic", name)
+        if current and (current["author"] != "system" or current["deleted"] or current["body"] == body):
+            continue
         configs.save("topic", name, body, "system")
         changed.append(name)
         LOGGER.info("已导入内置检查主题 %s", name)

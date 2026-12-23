@@ -36,7 +36,7 @@ def find_callers(ctx: Context, changed: list[str], candidates: list[str]) -> lis
     for path in changed:
         slicer = for_file(path)
         if slicer and (ctx.workdir / path).exists():
-            names |= slicer.referenced_names(ctx.read(path))
+            names |= slicer.declared_types(ctx.read(path))
     if not names:
         return []
     pattern = re.compile(r"\b(" + "|".join(sorted(map(re.escape, names))) + r")\b")

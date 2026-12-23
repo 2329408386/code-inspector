@@ -1,4 +1,5 @@
-"""统计与训练面：各阶段漏斗、按规则统计；重复执行（同一配置版本、同一 commit 跑 N 轮）的一致性与 L4 建议。
+"""统计与训练面（纯计算，不读写存储）：各阶段漏斗、按规则统计；
+重复执行（同一配置版本、同一 commit 跑 N 轮）的一致性、L3 准确率与 L4 建议。
 
 L4 只给建议，不自动修改配置；由管理员在配置中心采纳，生成新的配置版本。
 """
@@ -6,24 +7,6 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import asdict, dataclass
-
-from ..model.store import TaskStore
-from ..model.task import Task
-from ..util.settings import new_id, now_iso
-
-
-def create_batch(tasks: TaskStore, *, repo: str, branch: str, commit_sha: str, include: list[str],
-                 exclude: list[str], topics: list[str], config_revision: int, rounds: int,
-                 created_by: str) -> str:
-    batch = new_id()
-    created_at = now_iso()
-    for index in range(1, rounds + 1):
-        tasks.create(Task(
-            id=new_id(), repo=repo, branch=branch, commit_sha=commit_sha, include=include, exclude=exclude,
-            topics=topics, config_revision=config_revision, eval_batch=batch, round=index,
-            created_by=created_by, created_at=created_at,
-        ))
-    return batch
 
 
 # ---------------------------------------------------------------- 阶段统计
@@ -104,27 +87,6 @@ def consistency(rounds: list[set[str]]) -> float | None:
     return len(set.intersection(*rounds)) / len(union)
 
 
-def rule_effectiveness(issues: list[dict]) -> list[dict]:
-    """按规则统计：已人工判断的问题中被确认的比例。issues 需带 rule_ids 和 review_decision。"""
-    stats: dict[str, dict] = {}
-    seen: set[tuple[str, str]] = set()
-    for issue in issues:
-        decision = issue.get("review_decision")
-        for rule_id in issue["rule_ids"]:
-            key = (rule_id, issue["fingerprint"])
-            if key in seen:
-                continue
-            seen.add(key)
-            item = stats.setdefault(rule_id, {"rule_id": rule_id, "hits": 0, "reviewed": 0, "confirmed": 0})
-            item["hits"] += 1
-            if decision:
-                item["reviewed"] += 1
-                item["confirmed"] += decision == "confirmed"
-    for item in stats.values():
-        item["rate"] = item["confirmed"] / item["reviewed"] if item["reviewed"] else None
-    return sorted(stats.values(), key=lambda x: x["rule_id"])
-
-
 def l3_accuracy(issues: list[dict]) -> float | None:
     """L3 结论与人工结论一致的比例：有效 ↔ 确认，无效 ↔ 驳回；存疑不计。"""
     expected = {"valid": "confirmed", "invalid": "rejected"}
@@ -196,7 +158,7 @@ def analyze(rounds: list[Round], calls: list[dict]) -> dict:
             "l2": layer_consistency([r.l2 for r in rounds]),
             "l3": verdict_agreement(rounds),
         },
-        "rules": rule_effectiveness(unique),
+        "rules": rule_stats(unique),
         "l3_accuracy": l3_accuracy(unique),
         "cost": calls,
     }
@@ -223,11 +185,12 @@ def advise(result: dict, issues: list[dict]) -> list[Advice]:
             for rule_id in issue["rule_ids"]:
                 reasons.setdefault(rule_id, Counter())[issue.get("review_reason") or "其他"] += 1
     for rule in result["rules"]:
-        if rule["reviewed"] < MIN_REVIEWED or rule["rate"] is None:
+        reviewed = rule["confirmed"] + rule["rejected"]
+        if reviewed < MIN_REVIEWED:
             continue
-        if rule["rate"] < LOW_RATE:
+        if rule["precision"] < LOW_RATE:
             top = reasons.get(rule["rule_id"], Counter()).most_common(1)
-            text = f"有效率 {rule['rate']:.0%}（{rule['confirmed']}/{rule['reviewed']}）"
+            text = f"有效率 {rule['precision']:.0%}（{rule['confirmed']}/{reviewed}）"
             if top:
                 reason, count = top[0]
                 text += f"，驳回原因多为“{reason}”（{count} 条）"
@@ -235,8 +198,8 @@ def advise(result: dict, issues: list[dict]) -> list[Advice]:
             else:
                 text += "：建议修改规则描述和反例，或停用该规则"
             advice.append(Advice("warn", rule["rule_id"], text + "。"))
-        elif rule["rate"] >= GOOD_RATE:
-            advice.append(Advice("ok", rule["rule_id"], f"有效率 {rule['rate']:.0%}，表现良好。"))
+        elif rule["precision"] >= GOOD_RATE:
+            advice.append(Advice("ok", rule["rule_id"], f"有效率 {rule['precision']:.0%}，表现良好。"))
 
     missed = [i for i in issues if i.get("verdict") == "invalid" and i.get("review_decision") == "confirmed"]
     false_valid = [i for i in issues if i.get("verdict") == "valid" and i.get("review_decision") == "rejected"]

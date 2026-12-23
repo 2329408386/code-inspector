@@ -85,7 +85,7 @@ def test_revision_history_and_tombstone(runtime):
     assert [d["name"] for d in configs.list("repo")] == []
     assert [d["name"] for d in configs.list("repo", r2)] == ["backend"]
     assert [h["revision"] for h in configs.history("repo", "backend")] == [r3, r2, r1]
-    assert configs.known("repo", "backend")
+    assert configs.latest("repo", "backend")["deleted"]
 
 
 def test_snapshot_rules_and_routes():
@@ -131,9 +131,9 @@ def test_builtin_topic_seeded(runtime, settings):
 def test_snapshot_parses_builtin(runtime):
     snap = runtime.configs.snapshot()
     topic = snap.topics["concurrency"]
-    l1_categories = {r.cat for r in topic.l1_rules}
+    l1_categories = {r.category for r in topic.l1_rules}
     # L2 规则类别都能和 L1 对上，去重时才能合并
-    assert {r.cat for r in topic.l2_rules} <= l1_categories | {"check-then-act", "shared-mutable-state"}
+    assert {r.category for r in topic.l2_rules} <= l1_categories | {"check-then-act", "shared-mutable-state"}
 
 
 def test_config_file_generated_from_example(tmp_path):

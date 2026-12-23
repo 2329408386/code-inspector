@@ -11,40 +11,38 @@ from pydantic import BaseModel, Field, model_validator
 Severity = Literal["high", "medium", "low"]
 
 
-class L1Rule(BaseModel):
-    """一条 L1 工具规则：某个工具的检测器，或一份 Semgrep 规则。"""
+class Rule(BaseModel):
+    """L1 / L2 规则的公共字段。category 是问题类别：L1 与 L2 用同一套类别才能去重合并，为空时取 id。"""
 
     id: str
-    tool: str                      # spotbugs / infer / semgrep / pmd，对应 engine/tools.py 中的适配器
-    ref: str                       # 检测器标识；Semgrep 为规则 YAML 全文
-    category: str = ""             # 问题类别，L1 与 L2 用同一套类别才能去重合并；为空时用 id
-    title: str = ""
+    category: str = ""
     severity: Severity = "medium"
-    language: str = "java"
     enabled: bool = True
 
-    @property
-    def cat(self) -> str:
-        return self.category or self.id
+    @model_validator(mode="after")
+    def _default_category(self) -> Rule:
+        self.category = self.category or self.id
+        return self
 
 
-class L2Rule(BaseModel):
+class L1Rule(Rule):
+    """一条 L1 工具规则：某个工具的检测器，或一份 Semgrep 规则。"""
+
+    tool: str                      # spotbugs / infer / semgrep / pmd，对应 engine/tools.py 中的适配器
+    ref: str                       # 检测器标识；Semgrep 为规则 YAML 全文
+    title: str = ""
+    language: str = "java"
+
+
+class L2Rule(Rule):
     """一条 L2 规则：写进提示词的检查要点。"""
 
-    id: str
     name: str
-    category: str = ""
     description: str
     positive: str = ""             # 应当报出的写法
     negative: str = ""             # 看起来像、但不应报出的写法
     hint: str = ""
-    severity: Severity = "medium"
     languages: list[str] = Field(default_factory=lambda: ["java"])
-    enabled: bool = True
-
-    @property
-    def cat(self) -> str:
-        return self.category or self.id
 
 
 class Prompts(BaseModel):

@@ -39,7 +39,7 @@ class Slicer(ABC):
         """返回某一行所在的方法名，找不到时返回空字符串。用于去重指纹，让 L1 与 L2 的结果能合并。"""
         return ""
 
-    def referenced_names(self, text: str) -> set[str]:
+    def declared_types(self, text: str) -> set[str]:
         """文件中声明的类型名，增量扫描时用于查找调用方。"""
         return set()
 
@@ -249,7 +249,7 @@ class JavaSlicer(Slicer):
     def enclosing_method(self, text: str, line: int) -> str:
         return _innermost_method(parse(text), line)
 
-    def referenced_names(self, text: str) -> set[str]:
+    def declared_types(self, text: str) -> set[str]:
         return {m.name for m in _walk(parse(text)) if m.kind == "type"}
 
 

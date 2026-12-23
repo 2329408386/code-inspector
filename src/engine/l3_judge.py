@@ -12,19 +12,18 @@ from __future__ import annotations
 
 import logging
 import shutil
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from ..model.task import Issue
-from ..util import agent, git
+from ..util import git
 from ..util.llm import ModelCancelled, ModelUnavailable, extract_json, render
-from .context import Cancelled, Context, Stage, StageSkipped
+from .context import Cancelled, Context, Invoke, Stage, StageSkipped, ask, invoke
 
 LOGGER = logging.getLogger(__name__)
 
 
 L3_BATCH_SIZE = 8
-L3_CONCURRENCY = 8
+L3_CONCURRENCY = 8             # 线程数上限；实际并发由各模型的并发度决定
 CALL_TIMEOUT = 1800            # 单次会话最长秒数
 VERDICTS = ("valid", "uncertain", "invalid")
 
@@ -38,8 +37,6 @@ OUTPUT_FORMAT = (
     "uncertain = 查过仍无法确认。只有 valid 会交给用户，宁可判 invalid / uncertain 也不要让非问题流到用户面前。"
 )
 RETRY_HINT = "\n\n上一次输出不是合法的 JSON 或缺少字段。请从头重试，严格只输出上面要求的 JSON 对象。"
-
-RunAgent = Callable[..., agent.AgentResult]
 
 
 def parse_verdicts(text: str, fingerprints: set[str]) -> dict[str, dict]:
@@ -73,14 +70,13 @@ class L3Stage(Stage):
     name = "l3"
     title = "L3 有效性判别"
 
-    def __init__(self, run_agent: RunAgent = agent.run):
-        self.run_agent = run_agent
+    def __init__(self, call: Invoke = invoke):
+        self.call = call
 
     def run(self, ctx: Context) -> str:
         todo = [i for i in ctx.issues if not i.existing]
         if not todo:
             raise StageSkipped("没有待判别的问题")
-        routes = ctx.routes("l3")
         notes = []
         indexed = False
         if shutil.which("codegraph"):
@@ -94,7 +90,7 @@ class L3Stage(Stage):
         batches = [items[i:i + L3_BATCH_SIZE] for items in by_file.values()
                    for i in range(0, len(items), L3_BATCH_SIZE)]
         with ThreadPoolExecutor(L3_CONCURRENCY) as pool:
-            outcomes = list(pool.map(lambda pair: self._judge(ctx, routes, pair[0], pair[1], indexed),
+            outcomes = list(pool.map(lambda pair: self._judge(ctx, pair[0], pair[1], indexed),
                                      enumerate(batches)))
         if ctx.cancelled() or "cancelled" in outcomes:
             raise Cancelled
@@ -106,7 +102,7 @@ class L3Stage(Stage):
                         f"存疑 {counts['uncertain']}，拦截 {counts['invalid']}")
         return "；".join(notes)
 
-    def _judge(self, ctx: Context, routes, index: int, issues: list[Issue], indexed: bool) -> str | None:
+    def _judge(self, ctx: Context, index: int, issues: list[Issue], indexed: bool) -> str | None:
         """判别一批问题，结论写回 Issue。返回失败原因；取消时返回 "cancelled"。"""
         if ctx.cancelled():
             return "cancelled"
@@ -117,31 +113,10 @@ class L3Stage(Stage):
                         candidates=issues, codegraph=indexed, output_format=OUTPUT_FORMAT)
         label = f"{issues[0].file}#{index}"
         fingerprints = {i.fingerprint for i in issues}
-
-        def call(route, gateway):
-            for attempt in (1, 2):
-                log_prefix = ctx.work_root / "l3" / f"{index:04d}-{route.name}-{attempt}"
-                try:
-                    result = self.run_agent(route, gateway, ctx.workdir, prompt + (RETRY_HINT if attempt > 1 else ""),
-                                            log_prefix, ctx.cancelled, CALL_TIMEOUT)
-                except ModelUnavailable as exc:
-                    ctx.record_call(layer="l3", label=label, route=route.name, engine=route.engine,
-                                    model=route.model, ok=False, error=str(exc))
-                    raise
-                try:
-                    verdicts = parse_verdicts(result.text, fingerprints)
-                    error = ""
-                except ValueError as exc:
-                    verdicts, error = None, f"输出不合法：{exc}"
-                ctx.record_call(layer="l3", label=label, route=route.name, engine=route.engine, model=route.model,
-                                ok=verdicts is not None, error=error, input_tokens=result.input_tokens,
-                                output_tokens=result.output_tokens, duration=result.duration)
-                if verdicts is not None:
-                    return verdicts
-            return None
-
         try:
-            route, verdicts = ctx.pool.call(routes, call)
+            route, verdicts = ask(ctx, self.call, layer="l3", label=label, log_name=f"{index:04d}", prompt=prompt,
+                                  parse=lambda text: parse_verdicts(text, fingerprints), retry_hint=RETRY_HINT,
+                                  timeout=CALL_TIMEOUT)
         except ModelCancelled:
             return "cancelled"
         except ModelUnavailable as exc:

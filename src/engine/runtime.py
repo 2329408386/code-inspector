@@ -8,13 +8,12 @@ import threading
 import time
 from pathlib import Path
 
+from ..model.config import ModelRoute
 from ..model.seed import seed_topics
 from ..model.store import ConfigStore, Database, FindingStore, TaskStore, UserStore
-from ..model.config import ModelRoute
-from ..util import agent, llm
 from ..util.llm import ModelCancelled, ModelPool, ModelUnavailable
 from ..util.settings import Settings
-from .context import Cancelled, Context, Stage, StageSkipped
+from .context import Cancelled, Context, Stage, StageSkipped, invoke
 from .dedup import DedupStage
 from .l1_scan import L1Stage
 from .l2_scan import L2Stage
@@ -122,14 +121,11 @@ class Runtime:
     def probe_model(self, route: ModelRoute) -> dict:
         """检查模型是否可用：发一条最简单的请求，返回是否成功、耗时和回复（或错误）。成功会清除该模型的冷却状态。"""
         started = time.monotonic()
-        gateway = ModelPool.gateway(route)
         try:
-            if route.engine == "chat":
-                text = llm.complete(gateway, route.model, "你是连通性测试。", PROBE_PROMPT, PROBE_TIMEOUT).text
-            else:
-                with tempfile.TemporaryDirectory(prefix="probe-") as tmp:
-                    text = agent.run(route, gateway, Path(tmp), PROBE_PROMPT, Path(tmp) / "logs" / "probe",
-                                     timeout=PROBE_TIMEOUT).text
+            with tempfile.TemporaryDirectory(prefix="probe-") as tmp:
+                text = invoke(route, ModelPool.gateway(route), PROBE_PROMPT, system="", workdir=Path(tmp),
+                              log_prefix=Path(tmp) / "logs" / "probe", cancelled=lambda: False,
+                              timeout=PROBE_TIMEOUT).text
         except (ModelUnavailable, ModelCancelled) as exc:
             return {"ok": False, "seconds": round(time.monotonic() - started, 1), "error": str(exc)[:1000]}
         self.pool.report(route, None)

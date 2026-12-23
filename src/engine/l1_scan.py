@@ -71,7 +71,7 @@ class L1Stage(Stage):
                     continue
                 rule, topic = rules[result.rule_id]
                 ctx.candidates.append(Candidate(
-                    layer="l1", source=adapter.name, topic=topic, rule_id=rule.id, category=rule.cat,
+                    layer="l1", source=adapter.name, topic=topic, rule_id=rule.id, category=rule.category,
                     file=result.file, line=result.line, title=rule.title or result.message[:80],
                     reason=result.message,
                 ))

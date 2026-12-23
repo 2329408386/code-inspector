@@ -236,18 +236,11 @@ class ConfigStore:
         return _doc(row)
 
     def latest(self, kind: str, name: str) -> dict | None:
-        """最新一行（包括删除标记）。"""
+        """最新一行（包括删除标记）；从未存在过时为 None。"""
         with self.db.connect() as conn:
             row = conn.execute("SELECT * FROM config_docs WHERE kind = ? AND name = ? ORDER BY revision DESC LIMIT 1",
                                (kind, name)).fetchone()
         return _doc(row) if row else None
-
-    def known(self, kind: str, name: str) -> bool:
-        """是否曾经存在过（包括已删除），用于避免内置主题被删除后又被重新导入。"""
-        with self.db.connect() as conn:
-            return conn.execute(
-                "SELECT 1 FROM config_docs WHERE kind = ? AND name = ? LIMIT 1", (kind, name)
-            ).fetchone() is not None
 
     def list(self, kind: str | None = None, revision: int | None = None) -> list[dict]:
         rev = self.revision() if revision is None else revision
