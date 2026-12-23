@@ -20,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .models import ModelRoute
+from ..model.config import ModelRoute
 from .llm import Gateway, ModelCancelled, ModelUnavailable
 
 LOGGER = logging.getLogger(__name__)

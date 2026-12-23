@@ -7,8 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from main import create_app
-from src.config import ROOT, AdminConfig, Settings, use_tools
-from src.runtime import Runtime
+from src.engine.runtime import Runtime
+from src.util.settings import ROOT, AdminConfig, Settings, use_tools
 
 # 与 main.py 一致：让测试能找到 tools/ 中的 L1 工具与 Agent CLI
 use_tools()

@@ -1,7 +1,7 @@
 """L1 工具适配器：Semgrep、PMD、SpotBugs、Infer。
 
 新增工具：实现一个 ToolAdapter 子类（unavailable_reason 可选，run 必须），用 @register 注册。
-工具从 PATH 查找，./run.sh 会把 tools/ 下下载好的工具加入 PATH。
+L1 阶段（l1_scan.py）按规则的 tool 字段找到适配器。工具从 PATH 查找，./run.sh 会把 tools/ 下下载好的工具加入 PATH。
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from xml.sax.saxutils import quoteattr
 
 import yaml
 
-from .models import L1Rule
+from ..model.topic import L1Rule
 
 @dataclass
 class ToolResult:

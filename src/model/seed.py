@@ -1,4 +1,4 @@
-"""内置检查主题与 YAML 读写。
+"""内置检查主题导入。
 
 启动时把 topics/ 下的主题导入配置中心：只导入从未存在过的主题，导入后以网页上的配置为准，删除后也不会再被导入。
 主题目录：
@@ -15,30 +15,10 @@ from pathlib import Path
 
 import yaml
 
-from .models import validate_doc
+from .config import validate_doc
 from .store import ConfigStore
 
 LOGGER = logging.getLogger(__name__)
-
-
-class _Dumper(yaml.SafeDumper):
-    pass
-
-
-# 多行文本（规则全文、提示词）用块格式输出，便于在网页上编辑
-_Dumper.add_representer(str, lambda dumper, value: dumper.represent_scalar(
-    "tag:yaml.org,2002:str", value, style="|" if "\n" in value else None))
-
-
-def dump_yaml(data) -> str:
-    return yaml.dump(data, Dumper=_Dumper, allow_unicode=True, sort_keys=False, width=120)
-
-
-def load_yaml(text: str):
-    try:
-        return yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise ValueError(f"YAML 格式错误：{exc}") from exc
 
 
 def load_topic_dir(path: Path) -> dict:

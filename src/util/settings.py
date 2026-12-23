@@ -1,4 +1,4 @@
-"""配置：只有 config/config.json（不用环境变量），用 pydantic 校验；调优常量放在使用它的模块顶部。
+"""部署配置：只有 config/config.json（不用环境变量），用 pydantic 校验；调优常量放在使用它的模块顶部。
 
 首次启动时 config.json 不存在，会从 config.example.json 复制一份，并生成随机的管理员密码。
 扫描工具都在项目内的 tools/ 目录（./run.sh 自动下载），use_tools() 把它们加入 PATH。
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CONFIG_FILE = ROOT / "config" / "config.json"
 EXAMPLE_FILE = ROOT / "config" / "config.example.json"
 TOOLS_DIR = ROOT / "tools"

@@ -16,7 +16,7 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 ```
 
 - `tools/`（不入库）：uv、Python（uv 管理）、JDK 17、Maven、PMD、SpotBugs、Infer、codex、opencode，
-  版本固定在 `src/install.py`。删掉某个工具的目录后重新 `./run.sh setup` 即可升级。
+  版本固定在 `src/util/install.py`。删掉某个工具的目录后重新 `./run.sh setup` 即可升级。
 - `.venv/`：Python 依赖（含 Semgrep），由 `uv sync` 按 `pyproject.toml` / `uv.lock` 安装；目录移动后 uv 会自动重建。
 - `data/`：SQLite 数据库、代码仓镜像、worktree、每个任务的中间文件；`logs/`：日志，每天切分、保留 14 天。
 
@@ -30,16 +30,16 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 
 ## 结构
 
-- `main.py`：入口，日志、FastAPI、后台线程、静态页面。
-- `src/config.py`：读 config.json、把 `tools/` 加入 PATH。
-- `src/models.py`：全部数据模型：检查主题与规则、配置类型与快照（绑定解析）、任务、候选问题与问题。
-- `src/store.py` + `src/schema.sql`：SQLite 存储；改表在 schema.sql 末尾追加一节 `-- @migration 名称`，已发布的不改。
-- `src/stages.py`：流水线各阶段（准备代码 → L1 → 切片 → L2 → 去重 → L3），每个阶段实现 `Stage.run(ctx) -> str`；
-  `src/runtime.py`：阶段顺序、执行器、工作线程。
-- `src/scanners.py`：L1 工具适配器（`@register` 注册）；`src/lang.py`：语言切片器（同上）。
-- `src/llm.py`：模型路由池、对话接口、输出解析；`src/agent.py`：codex / opencode 执行引擎。
-- `src/evaluation.py`：重复执行、指标、L4 建议；`src/api.py`：全部接口；`src/topics.py`：内置主题导入与 YAML 读写。
-- `src/install.py`：下载工具；`web/`：原生 JS 前端，无构建步骤；`topics/<主题>/`：内置检查主题，首次启动导入配置中心。
+`main.py` 是入口（日志、FastAPI、后台线程、静态页面）。`src/` 下分四个包，每个文件的职责见 `src/__init__.py`：
+
+- `src/api/`：HTTP 接口，按资源分文件，只做校验、权限和调用。
+- `src/engine/`：业务逻辑。流水线每个阶段一个文件（prepare → l1_scan → slicing → l2_scan → dedup → l3_judge），
+  阶段顺序在 `runtime.default_stages()`；`tools.py` 是 L1 工具适配器；`evaluation.py` 是训练面。
+- `src/model/`：数据模型与 SQLite 存储；改表在 `schema.sql` 末尾追加一节 `-- @migration 名称`，已发布的不改。
+- `src/util/`：与业务无关的公共实现：配置读取、工具下载、git、模型调用、Agent、语言切片、YAML。
+
+依赖方向：api → engine → model / util，model 与 util 不依赖 engine、api。
+其它目录：`web/` 原生 JS 前端（无构建步骤）；`topics/<主题>/` 内置检查主题，首次启动导入配置中心；`test/` 测试。
 
 ## 约定
 
@@ -54,7 +54,7 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 - 模型路由是配置中心的一种配置（类型 model）：engine 为 chat 的给 L2，codex / opencode 的给 L3。
   未配置时兜底：L2 用 config.json 的 `llm`，L3 用本机 codex（~/.codex 的登录与配置）。
 - 密钥不进配置库：路由的 `key` 是 config.json 中 `keys` 的名称（小写短名，像真实密钥的值会被拒绝）。
-- 失败自动切换路由，连续失败的路由冷却 5 分钟（`src/llm.py`，状态只在内存中）。
+- 失败自动切换路由，连续失败的路由冷却 5 分钟（`src/util/llm.py`，状态只在内存中）。
 - 每次调用的 token 与耗时写入 model_calls，供任务详情和 L4 统计。
 
 ## 待实现

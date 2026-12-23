@@ -1,9 +1,9 @@
 """接口：登录与权限、配置中心、配置版本与绑定解析、内置主题导入。"""
 import json
 
-from src.config import load_settings
-from src.models import Snapshot
-from src.topics import seed_topics
+from src.model.config import Snapshot
+from src.model.seed import seed_topics
+from src.util.settings import load_settings
 
 from .conftest import login
 

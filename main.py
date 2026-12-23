@@ -13,8 +13,8 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from src.api import router
-from src.config import ROOT, Settings, load_settings, use_tools
-from src.runtime import Runtime
+from src.engine.runtime import Runtime
+from src.util.settings import ROOT, Settings, load_settings, use_tools
 
 LOG_FILE = ROOT / "logs" / "code-inspector.log"   # 每天零点切分，保留 14 天
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"

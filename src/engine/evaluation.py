@@ -7,9 +7,9 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import asdict, dataclass
 
-from .config import new_id, now_iso
-from .models import Task
-from .store import TaskStore
+from ..model.store import TaskStore
+from ..model.task import Task
+from ..util.settings import new_id, now_iso
 
 
 def create_batch(tasks: TaskStore, *, repo: str, branch: str, commit_sha: str, include: list[str],

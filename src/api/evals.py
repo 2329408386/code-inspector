@@ -1,0 +1,53 @@
+"""评测：同一全量任务重复执行 N 轮，返回一致性、有效性、成本与 L4 建议。"""
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException
+from pydantic import Field
+
+from ..engine import evaluation
+from ..util import git
+from .deps import AdminUser, CurrentUser, RuntimeDep
+from .tasks import TaskCreate, resolve_request
+
+router = APIRouter()
+
+
+class EvalCreate(TaskCreate):
+    rounds: int = Field(default=3, ge=2, le=10)
+
+
+@router.get("/evals")
+def list_evals(_: CurrentUser, runtime: RuntimeDep) -> list[dict]:
+    return runtime.tasks.batches()
+
+
+@router.post("/evals")
+def create_eval(body: EvalCreate, admin: AdminUser, runtime: RuntimeDep) -> dict:
+    if body.kind != "full":
+        raise HTTPException(422, "评测只支持全量扫描")
+    request, revision = resolve_request(body, runtime)
+    commit = request.commit_sha
+    if not commit:
+        # 各轮必须扫同一个 commit，创建时就固定下来
+        try:
+            commit = git.ls_remote(runtime.configs.snapshot(revision).repo(request.repo).url, request.branch)
+        except git.GitError as exc:
+            raise HTTPException(422, f"无法解析分支 {request.branch}：{exc}") from exc
+    batch = evaluation.create_batch(
+        runtime.tasks, repo=request.repo, branch=request.branch, commit_sha=commit, include=request.include,
+        exclude=request.exclude, rulesets=request.rulesets, config_revision=revision, rounds=body.rounds,
+        created_by=admin["username"],
+    )
+    return {"batch": batch}
+
+
+@router.get("/evals/{batch}")
+def get_eval(batch: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
+    tasks = runtime.tasks.list(batch=batch, limit=100)
+    if not tasks:
+        raise HTTPException(404, "评测不存在")
+    done = [t for t in tasks if t.status == "success"]
+    rounds = [evaluation.Round(runtime.findings.issues(t.id), runtime.findings.fingerprints(t.id, "l1"),
+                               runtime.findings.fingerprints(t.id, "l2")) for t in done]
+    calls = runtime.findings.call_stats([t.id for t in tasks])
+    return {"tasks": tasks, **evaluation.analyze(rounds, calls)}

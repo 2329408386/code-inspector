@@ -15,8 +15,9 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from .config import now_iso
-from .models import Candidate, Issue, Snapshot, Task
+from ..util.settings import now_iso
+from .config import Snapshot
+from .task import Candidate, Issue, Task
 
 SCHEMA_FILE = Path(__file__).with_name("schema.sql")
 ROLES = ("admin", "user")

@@ -1,14 +1,17 @@
 """单元测试：范围、切片、去重、输出解析、指标与 L4 建议、模型路由池、路径还原。"""
 import pytest
 
-from src import lang, llm
-from src.config import LlmConfig, Settings
-from src.evaluation import Round, analyze, consistency, l3_accuracy, rule_effectiveness
-from src.lang import JavaSlicer, for_file, parse
-from src.llm import ModelPool, ModelUnavailable, extract_json
-from src.models import Candidate, ModelRoute
-from src.scanners import PathResolver, parse_sarif
-from src.stages import in_scope, merge, parse_verdicts
+from src.engine.dedup import merge
+from src.engine.evaluation import Round, analyze, consistency, l3_accuracy, rule_effectiveness
+from src.engine.l3_judge import parse_verdicts
+from src.engine.prepare import in_scope
+from src.engine.tools import PathResolver, parse_sarif
+from src.model.config import ModelRoute
+from src.model.task import Candidate
+from src.util import lang, llm
+from src.util.lang import JavaSlicer, for_file, parse
+from src.util.llm import ModelPool, ModelUnavailable, extract_json
+from src.util.settings import LlmConfig, Settings
 
 
 def test_scope():

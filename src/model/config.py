@@ -1,98 +1,19 @@
-"""数据模型：检查主题与规则、配置类型与配置快照、扫描任务、候选问题与问题。
+"""配置中心的配置类型（代码仓、检查主题、规则集、绑定、扫描模板、模型路由）与配置快照。
 
-“多线程”只是一个检查主题。流水线只读主题数据，不认识具体问题类型；要检查新的一类问题，新建一个主题即可。
-配置快照对应某个全局配置版本，扫描任务全程只读它。
+快照对应某个全局配置版本，扫描任务全程只读它；绑定解析（文件 → 适用规则）也在这里。
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
+
+from .topic import L1Rule, L2Rule, RuleSet, Topic
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-Severity = Literal["high", "medium", "low"]
-Verdict = Literal["valid", "uncertain", "invalid"]
 
-
-# ---------------------------------------------------------------- 检查主题
-
-class L1Rule(BaseModel):
-    """一条 L1 工具规则：某个工具的检测器，或一份 Semgrep 规则。"""
-
-    id: str
-    tool: str                      # spotbugs / infer / semgrep / pmd，对应 scanners.py 中的适配器
-    ref: str                       # 检测器标识；Semgrep 为规则 YAML 全文
-    category: str = ""             # 问题类别，L1 与 L2 用同一套类别才能去重合并；为空时用 id
-    title: str = ""
-    severity: Severity = "medium"
-    language: str = "java"
-    enabled: bool = True
-
-    @property
-    def cat(self) -> str:
-        return self.category or self.id
-
-
-class L2Rule(BaseModel):
-    """一条 L2 规则：写进提示词的检查要点。"""
-
-    id: str
-    name: str
-    category: str = ""
-    description: str
-    positive: str = ""             # 应当报出的写法
-    negative: str = ""             # 看起来像、但不应报出的写法
-    hint: str = ""
-    severity: Severity = "medium"
-    languages: list[str] = Field(default_factory=lambda: ["java"])
-    enabled: bool = True
-
-    @property
-    def cat(self) -> str:
-        return self.category or self.id
-
-
-class Prompts(BaseModel):
-    l2_scan: str                   # Jinja2 模板，可用变量见 stages.py 的 L2Stage
-    l3_judge: str = ""
-
-
-class Topic(BaseModel):
-    name: str
-    title: str
-    description: str = ""
-    languages: list[str] = Field(default_factory=lambda: ["java"])
-    # 要求 L2 在 attrs 中额外输出的字段：字段名 → 说明
-    attrs: dict[str, str] = Field(default_factory=dict)
-    # 参与指纹计算的 attrs 字段（通用部分为：主题、类别、文件、方法）
-    fingerprint_keys: list[str] = Field(default_factory=list)
-    reject_reasons: list[str] = Field(default_factory=lambda: ["其他"])
-    prefilter: dict[str, list[str]] = Field(default_factory=dict)   # 语言 → 关键字；为空表示不预筛
-    l1_rules: list[L1Rule] = Field(default_factory=list)
-    l2_rules: list[L2Rule] = Field(default_factory=list)
-    prompts: Prompts
-
-    @model_validator(mode="after")
-    def _unique_ids(self) -> Topic:
-        ids = [r.id for r in self.l1_rules] + [r.id for r in self.l2_rules]
-        dup = sorted({i for i in ids if ids.count(i) > 1})
-        if dup:
-            raise ValueError(f"规则 id 重复：{', '.join(dup)}")
-        return self
-
-
-class RuleSet(BaseModel):
-    """从一个主题中挑选规则；列表为空表示该主题全部启用的规则。"""
-
-    name: str
-    topic: str
-    l1: list[str] = Field(default_factory=list)
-    l2: list[str] = Field(default_factory=list)
-
-
-# ---------------------------------------------------------------- 其它配置类型
 
 class Repo(BaseModel):
     name: str
@@ -230,69 +151,3 @@ class Snapshot:
             l1.update({r.id: r for r in topic.l1_rules if r.enabled and (not ruleset.l1 or r.id in ruleset.l1)})
             l2.update({r.id: r for r in topic.l2_rules if r.enabled and (not ruleset.l2 or r.id in ruleset.l2)})
         return [ResolvedRules(self.topics[t], list(l1.values()), list(l2.values())) for t, (l1, l2) in merged.items()]
-
-
-# ---------------------------------------------------------------- 任务与问题
-
-TaskStatus = Literal["pending", "running", "success", "failed", "cancelled"]
-
-
-class Task(BaseModel):
-    id: str
-    kind: Literal["full", "incremental"] = "full"
-    repo: str
-    branch: str
-    commit_sha: str = ""
-    base_branch: str = ""          # 增量扫描：对比的目标分支
-    base_sha: str = ""
-    include: list[str] = Field(default_factory=list)
-    exclude: list[str] = Field(default_factory=list)
-    rulesets: list[str] = Field(default_factory=list)   # 临时指定，覆盖绑定
-    config_revision: int
-    eval_batch: str | None = None
-    round: int = 1
-    status: TaskStatus = "pending"
-    error: str = ""
-    created_by: str
-    created_at: str
-    started_at: str | None = None
-    finished_at: str | None = None
-
-
-class Candidate(BaseModel):
-    """L1 / L2 的一条原始结果。"""
-
-    layer: Literal["l1", "l2"]
-    source: str                    # 工具名，或 llm
-    topic: str
-    rule_id: str
-    category: str
-    file: str
-    line: int
-    method: str = ""
-    title: str
-    reason: str = ""
-    attrs: dict[str, Any] = Field(default_factory=dict)
-    fingerprint: str = ""
-
-
-class Issue(BaseModel):
-    """去重后的问题，交给 L3 和人工判断。"""
-
-    fingerprint: str
-    topic: str
-    category: str
-    file: str
-    line: int
-    method: str = ""
-    title: str
-    reason: str = ""
-    rule_ids: list[str] = Field(default_factory=list)
-    sources: list[str] = Field(default_factory=list)
-    attrs: dict[str, Any] = Field(default_factory=dict)
-    verdict: Verdict | None = None
-    verdict_reason: str = ""
-    evidence: list[dict[str, Any]] = Field(default_factory=list)   # [{file, line, note}]
-    fix: str = ""
-    verdict_model: str = ""
-    existing: bool = False         # 增量扫描中，上次全量已报出（存量）

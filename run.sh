@@ -31,8 +31,8 @@ fi
 # 安装 Python 与依赖到 .venv（目录移动过时会自动重建），再下载缺少的扫描工具
 "$UV" sync --quiet
 case "${1:-start}" in
-  setup) exec "$UV" run python -m src.install ;;
-  start | test) "$UV" run python -m src.install --quiet \
+  setup) exec "$UV" run python -m src.util.install ;;
+  start | test) "$UV" run python -m src.util.install --quiet \
     || echo "部分工具下载失败，对应的 L1 工具会被跳过；可稍后执行 ./run.sh setup 重试" >&2 ;;
   *) echo "用法：./run.sh [start|setup|test]" >&2; exit 2 ;;
 esac

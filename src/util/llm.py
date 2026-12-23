@@ -17,8 +17,8 @@ from typing import TypeVar
 import httpx
 from jinja2 import Environment, StrictUndefined
 
-from .config import Settings
-from .models import ModelRoute
+from ..model.config import ModelRoute
+from .settings import Settings
 
 LOGGER = logging.getLogger(__name__)
 FAILURE_THRESHOLD = 2          # 连续失败多少次后判定路由异常

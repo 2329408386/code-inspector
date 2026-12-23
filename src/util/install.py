@@ -1,4 +1,4 @@
-"""下载扫描用到的工具到项目内的 tools/ 目录：python -m src.install [--quiet] [工具名 ...]
+"""下载扫描用到的工具到项目内的 tools/ 目录：python -m src.util.install [--quiet] [工具名 ...]
 
 可重复执行，已下载的跳过；要升级某个工具，删掉 tools/<工具名> 后重新执行。
 uv、Python 由 run.sh 下载；Semgrep 是 Python 依赖，由 uv sync 装进 .venv。
@@ -15,7 +15,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from .config import TOOLS_DIR, use_tools
+from .settings import TOOLS_DIR, use_tools
 
 ARCH = {"x86_64": "x64", "amd64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}.get(platform.machine().lower(), "")
 TRIPLE = {"x64": "x86_64", "aarch64": "aarch64"}.get(ARCH, "")

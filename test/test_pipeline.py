@@ -5,11 +5,14 @@ import subprocess
 
 import pytest
 
-from src.agent import AgentResult
-from src.llm import ChatResult, ModelUnavailable
-from src.models import Task
-from src.runtime import default_stages
-from src.stages import Context, L2Stage, L3Stage, PrepareStage
+from src.engine.context import Context
+from src.engine.l2_scan import L2Stage
+from src.engine.l3_judge import L3Stage
+from src.engine.prepare import PrepareStage
+from src.engine.runtime import default_stages
+from src.model.task import Task
+from src.util.agent import AgentResult
+from src.util.llm import ChatResult, ModelUnavailable
 
 from .conftest import login
 

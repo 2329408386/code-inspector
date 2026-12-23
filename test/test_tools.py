@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from src.config import ROOT
-from src.models import L1Rule
-from src.scanners import REGISTRY, ToolAdapter, ToolJob
-from src.topics import load_topic_dir
+from src.engine.tools import REGISTRY, ToolAdapter, ToolJob
+from src.model.seed import load_topic_dir
+from src.model.topic import L1Rule
+from src.util.settings import ROOT
 
 POM = """<project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
