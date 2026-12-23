@@ -240,7 +240,7 @@
       </div>
       <div class="card cfg wide" id="config">
         <div class="eh"><span class="badge"><i data-icon="gear"></i></span>配置中心<span class="tag">Web 控制台 · 管理员可编辑 · 自动版本化</span></div>
-        <ul><li>代码仓：地址、分支、编译命令</li><li>代码仓：默认主题与目录</li><li>主题：L1 / L2 规则、预筛</li><li>主题：提示词、驳回原因</li><li>模型：L2 / L3、引擎、网关</li><li>模型：并发、优先级、测试</li></ul>
+        <ul><li>代码仓：地址、分支、编译命令、源码依赖仓</li><li>代码仓：默认主题与目录</li><li>主题：L1 / L2 规则、预筛</li><li>主题：提示词、驳回原因</li><li>模型：L2 / L3、引擎、网关</li><li>模型：并发、优先级、测试</li></ul>
       </div>
       <div class="card agent wide" id="engine">
         <div class="eh"><span class="badge"><i data-icon="agent"></i></span>模型调用与 Agent 引擎<span class="tag">L2 / L3 共用</span></div>
@@ -356,7 +356,7 @@ const DETAILS = {
 │   ├── engine/             # 业务逻辑
 │   │   ├── runtime.py      #   组装存储与模型池、工作线程、按顺序执行阶段、模型测试连接
 │   │   ├── context.py      #   流水线上下文、阶段接口；各层共用的模型调用 ask()
-│   │   ├── prepare.py      #   镜像 clone、worktree、扫描范围、增量找调用方
+│   │   ├── prepare.py      #   镜像 clone、worktree、源码依赖仓、扫描范围、增量找调用方
 │   │   ├── l1_scan.py      #   规则分发给工具、编译一次
 │   │   ├── tools.py        #   L1 工具适配器：Semgrep、PMD、SpotBugs、Infer
 │   │   ├── slicing.py      #   预筛 + 切片
@@ -464,7 +464,8 @@ const DETAILS = {
         { n: '新建任务', d: '选代码仓后带出默认分支、检查主题、扫描 / 排除目录，可临时修改' },
         { n: '记录配置版本号', d: '全程使用该版本的配置快照' },
         { n: '排队', d: '工作线程按开始时间领取；勾选“夜间扫描”时到定时时间（默认当晚 21:00，可自定义如周六 08:00）才开始' },
-        { n: '准备代码', d: '镜像 clone / 更新，把 commit 检出到任务独立的 worktree' },
+        { n: '准备代码', d: '镜像 clone / 更新，把 commit 检出到任务独立的 worktree（任务目录/代码仓名）' },
+        { n: '检出源码依赖仓', d: '按配置的分支检出到指定目录（项目内子目录或 ../ 同级目录），只用于编译和 L3 查阅，不扫描' },
         { n: '全量还是增量？', q: true },
         { row: [
           { n: '全量', d: '范围 = 包含目录 − 排除目录' },
@@ -748,7 +749,7 @@ const DETAILS = {
       ] },
       { h: '三类配置', table: [
         ['类型', '内容'],
-        ['代码仓', '地址、默认分支、编译命令（SpotBugs / Infer 需要）、默认检查主题、默认扫描 / 排除目录、代码浏览链接模板'],
+        ['代码仓', '地址、默认分支、编译命令（SpotBugs / Infer 需要）、源码依赖仓（地址、分支、放置目录，新建任务时可改分支）、默认检查主题、默认扫描 / 排除目录、代码浏览链接模板'],
         ['检查主题', '名称、语言、attrs 字段、指纹字段、驳回原因、预筛关键字、L1 规则、L2 规则、L2 / L3 提示词'],
         ['模型', '用于 L2 / L3、类型（chat / codex / opencode）、模型名、网关地址、多个 API Key（每个有名称、密钥、并发数、启用；密钥不回显，留空不修改）、优先级、推理强度'],
       ] },
