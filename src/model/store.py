@@ -22,7 +22,7 @@ from .task import Candidate, Issue, Task
 SCHEMA_FILE = Path(__file__).with_name("schema.sql")
 ROLES = ("admin", "user")
 SESSION_HOURS = 72
-# L3 判为无效的问题，按指纹抽取约 10% 交人工抽查（同一问题每轮的抽查结果一致）
+# L3 拦截（判为无效）的问题，按指纹抽取约 10% 交人工抽查，用来统计误拦截（同一问题每轮的抽查结果一致）
 SAMPLE_PERCENT = 10
 
 
@@ -235,6 +235,13 @@ class ConfigStore:
             return None
         return _doc(row)
 
+    def latest(self, kind: str, name: str) -> dict | None:
+        """最新一行（包括删除标记）。"""
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM config_docs WHERE kind = ? AND name = ? ORDER BY revision DESC LIMIT 1",
+                               (kind, name)).fetchone()
+        return _doc(row) if row else None
+
     def known(self, kind: str, name: str) -> bool:
         """是否曾经存在过（包括已删除），用于避免内置主题被删除后又被重新导入。"""
         with self.db.connect() as conn:
@@ -272,7 +279,7 @@ def _task(row) -> Task:
     data = dict(row)
     data["include"] = json.loads(data.pop("include_paths"))
     data["exclude"] = json.loads(data.pop("exclude_paths"))
-    data["rulesets"] = json.loads(data["rulesets"])
+    data["topics"] = json.loads(data["topics"])
     data.pop("cancel_requested", None)
     return Task.model_validate(data)
 
@@ -285,10 +292,10 @@ class TaskStore:
         with self.db.connect() as conn:
             conn.execute(
                 """INSERT INTO tasks (id, kind, repo, branch, commit_sha, base_branch, base_sha, include_paths,
-                   exclude_paths, rulesets, config_revision, eval_batch, round, status, created_by, created_at)
+                   exclude_paths, topics, config_revision, eval_batch, round, status, created_by, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
                 (task.id, task.kind, task.repo, task.branch, task.commit_sha, task.base_branch, task.base_sha,
-                 json.dumps(task.include), json.dumps(task.exclude), json.dumps(task.rulesets),
+                 json.dumps(task.include), json.dumps(task.exclude), json.dumps(task.topics),
                  task.config_revision, task.eval_batch, task.round, task.created_by, task.created_at),
             )
         return task
@@ -398,12 +405,17 @@ class TaskStore:
 _JSON_FIELDS = ("rule_ids", "sources", "attrs", "evidence")
 
 
-def needs_review(issue: dict) -> bool:
+def group(issue: dict) -> str:
+    """问题的去向：shown 交给用户（L3 判为有效）；uncertain 存疑（含 L3 未判出）；
+    intercepted 被 L3 拦截；existing 增量扫描中上次全量已报出。"""
     if issue["existing"]:
-        return False
-    if issue["verdict"] != "invalid":
-        return True
-    return int(issue["fingerprint"][:8], 16) % 100 < SAMPLE_PERCENT
+        return "existing"
+    return {"valid": "shown", "invalid": "intercepted"}.get(issue["verdict"], "uncertain")
+
+
+def audited(issue: dict) -> bool:
+    """被拦截的问题中按指纹抽查的那部分。"""
+    return issue["verdict"] == "invalid" and int(issue["fingerprint"][:8], 16) % 100 < SAMPLE_PERCENT
 
 
 class FindingStore:
@@ -423,16 +435,16 @@ class FindingStore:
             )
             conn.executemany(
                 """INSERT INTO issues (task_id, fingerprint, topic, category, file, line, method, title, reason,
-                   rule_ids, sources, attrs, verdict, verdict_reason, evidence, fix, verdict_model, existing)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   rule_ids, sources, attrs, verdict, verdict_reason, evidence, scenario, fix, verdict_model, existing)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [(task_id, i.fingerprint, i.topic, i.category, i.file, i.line, i.method, i.title, i.reason,
                   json.dumps(i.rule_ids), json.dumps(i.sources), json.dumps(i.attrs, ensure_ascii=False),
-                  i.verdict, i.verdict_reason, json.dumps(i.evidence, ensure_ascii=False), i.fix, i.verdict_model,
-                  int(i.existing)) for i in issues],
+                  i.verdict, i.verdict_reason, json.dumps(i.evidence, ensure_ascii=False), i.scenario, i.fix,
+                  i.verdict_model, int(i.existing)) for i in issues],
             )
 
     def issues(self, task_id: str) -> list[dict]:
-        """任务的问题列表，附带该指纹最近一次人工结论，以及是否需要人工复核。"""
+        """任务的问题列表，附带该指纹最近一次人工结论、去向（group）与是否抽查（audit）。"""
         with self.db.connect() as conn:
             rows = conn.execute(
                 """SELECT i.*, r.decision AS review_decision, r.reason AS review_reason,
@@ -448,7 +460,8 @@ class FindingStore:
             for key in _JSON_FIELDS:
                 data[key] = json.loads(data[key])
             data["existing"] = bool(data["existing"])
-            data["needs_review"] = needs_review(data)
+            data["group"] = group(data)
+            data["audit"] = audited(data)
             result.append(data)
         return result
 
@@ -462,11 +475,18 @@ class FindingStore:
                 rows = conn.execute("SELECT fingerprint FROM issues WHERE task_id = ?", (task_id,)).fetchall()
         return {row[0] for row in rows}
 
-    def counts(self, task_id: str) -> dict:
+    def candidate_counts(self, task_ids: list[str]) -> dict[str, dict[str, int]]:
+        """各层候选数：{"l1": {"semgrep": 3, ...}, "l2": {"llm": 5}}。"""
+        if not task_ids:
+            return {}
+        marks = ",".join("?" * len(task_ids))
         with self.db.connect() as conn:
-            candidates = conn.execute("SELECT COUNT(*) FROM candidates WHERE task_id = ?", (task_id,)).fetchone()[0]
-            issues = conn.execute("SELECT COUNT(*) FROM issues WHERE task_id = ?", (task_id,)).fetchone()[0]
-        return {"candidates": candidates, "issues": issues}
+            rows = conn.execute(f"SELECT layer, source, COUNT(*) FROM candidates WHERE task_id IN ({marks}) "
+                                "GROUP BY layer, source", task_ids).fetchall()
+        result: dict[str, dict[str, int]] = {}
+        for layer, source, count in rows:
+            result.setdefault(layer, {})[source] = count
+        return result
 
     def add_review(self, fingerprint: str, decision: str, reason: str, comment: str, reviewer: str) -> None:
         with self.db.connect() as conn:

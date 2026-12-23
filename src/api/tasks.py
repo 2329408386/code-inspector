@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from ..engine import evaluation
 from ..engine.runtime import Runtime
 from ..model.task import Task
 from ..util.settings import new_id, now_iso
@@ -16,39 +17,37 @@ router = APIRouter()
 
 class TaskCreate(BaseModel):
     kind: Literal["full", "incremental"] = "full"
-    preset: str = ""               # 扫描模板名；填写后用模板补全未填写的字段
-    repo: str = ""
-    branch: str = ""               # 增量扫描时为 MR 源分支
+    repo: str
+    branch: str = ""               # 为空用代码仓默认分支；增量扫描时为 MR 源分支
     commit_sha: str = ""
     base_branch: str = ""          # 增量扫描：MR 目标分支
-    include: list[str] = Field(default_factory=list)
-    exclude: list[str] = Field(default_factory=list)
-    rulesets: list[str] = Field(default_factory=list)
+    # 以下不传时用代码仓的默认值
+    include: list[str] | None = None
+    exclude: list[str] | None = None
+    topics: list[str] | None = None
 
 
 def resolve_request(body: TaskCreate, runtime: Runtime) -> tuple[TaskCreate, int]:
-    """用扫描模板和代码仓默认值补全请求，返回补全后的请求与当前配置版本号。"""
+    """用代码仓的默认值补全请求，返回补全后的请求与当前配置版本号。"""
     snapshot = runtime.configs.snapshot()
-    if body.preset:
-        preset = snapshot.presets.get(body.preset)
-        if preset is None:
-            raise HTTPException(404, f"扫描模板不存在：{body.preset}")
-        body = body.model_copy(update={
-            "repo": body.repo or preset.repo, "branch": body.branch or preset.branch,
-            "include": body.include or preset.include, "exclude": body.exclude or preset.exclude,
-        })
-    if not body.repo:
-        raise HTTPException(422, "请选择代码仓")
     try:
         repo = snapshot.repo(body.repo)
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc
     if body.kind == "incremental" and not body.base_branch:
         raise HTTPException(422, "增量扫描需要填写目标分支")
-    unknown = [r for r in body.rulesets if r not in snapshot.rulesets]
+    body = body.model_copy(update={
+        "branch": body.branch or repo.default_branch,
+        "include": repo.include if body.include is None else body.include,
+        "exclude": repo.exclude if body.exclude is None else body.exclude,
+        "topics": repo.topics if body.topics is None else body.topics,
+    })
+    unknown = [name for name in body.topics if name not in snapshot.topics]
     if unknown:
-        raise HTTPException(404, f"规则集不存在：{', '.join(unknown)}")
-    return body.model_copy(update={"branch": body.branch or repo.default_branch}), snapshot.revision
+        raise HTTPException(404, f"检查主题不存在：{', '.join(unknown)}")
+    if not body.topics:
+        raise HTTPException(422, "请至少选择一个检查主题")
+    return body, snapshot.revision
 
 
 @router.get("/tasks")
@@ -61,7 +60,7 @@ def create_task(body: TaskCreate, admin: AdminUser, runtime: RuntimeDep) -> Task
     body, revision = resolve_request(body, runtime)
     task = Task(
         id=new_id(), kind=body.kind, repo=body.repo, branch=body.branch, commit_sha=body.commit_sha,
-        base_branch=body.base_branch, include=body.include, exclude=body.exclude, rulesets=body.rulesets,
+        base_branch=body.base_branch, include=body.include, exclude=body.exclude, topics=body.topics,
         config_revision=revision, created_by=admin["username"], created_at=now_iso(),
     )
     return runtime.tasks.create(task)
@@ -73,7 +72,8 @@ def get_task(task_id: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
     if task is None:
         raise HTTPException(404, "任务不存在")
     repo = runtime.configs.snapshot(task.config_revision).repos.get(task.repo)
-    return {"task": task, "events": runtime.tasks.events(task_id), "counts": runtime.findings.counts(task_id),
+    stats = evaluation.funnel(runtime.findings.issues(task_id), runtime.findings.candidate_counts([task_id]))
+    return {"task": task, "events": runtime.tasks.events(task_id), "stats": stats,
             "calls": runtime.findings.call_stats([task_id]), "browse_url": repo.browse_url if repo else ""}
 
 

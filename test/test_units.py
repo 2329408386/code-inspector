@@ -2,7 +2,7 @@
 import pytest
 
 from src.engine.dedup import merge
-from src.engine.evaluation import Round, analyze, consistency, l3_accuracy, rule_effectiveness
+from src.engine.evaluation import Round, analyze, consistency, funnel, l3_accuracy, rule_effectiveness, rule_stats
 from src.engine.l3_judge import parse_verdicts
 from src.engine.prepare import in_scope
 from src.engine.tools import PathResolver, parse_sarif
@@ -11,7 +11,6 @@ from src.model.task import Candidate
 from src.util import lang, llm
 from src.util.lang import JavaSlicer, for_file, parse
 from src.util.llm import ModelPool, ModelUnavailable, extract_json
-from src.util.settings import LlmConfig, Settings
 
 
 def test_scope():
@@ -185,9 +184,9 @@ def test_advisor():
 def test_pool_failover_and_cooldown(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(llm, "_clock", lambda: now[0])
-    pool = ModelPool(Settings(llm=LlmConfig(base_url="http://env/v1", api_key="k")))
-    a = ModelRoute(name="a", engine="chat", model="m1")
-    b = ModelRoute(name="b", engine="chat", model="m2", base_url="http://b/v1")
+    pool = ModelPool()
+    a = ModelRoute(name="a", engine="chat", model="m1", base_url="http://env/v1/", use_for=["l2"])
+    b = ModelRoute(name="b", engine="chat", model="m2", base_url="http://b/v1", use_for=["l2"])
     calls = []
 
     def fn(route, gateway):
@@ -222,11 +221,44 @@ def test_path_resolver(tmp_path):
     assert resolve("y/B.java") is None
 
 
-def test_pool_gateway_keys():
-    pool = ModelPool(Settings(llm=LlmConfig(base_url="http://env/v1/", api_key="k"), keys={"b": "kb"}))
-    assert pool.gateway(ModelRoute(name="a", engine="chat")).base_url == "http://env/v1"
-    gw = pool.gateway(ModelRoute(name="b", engine="codex", base_url="http://b/v1", key="b"))
-    assert (gw.base_url, gw.api_key) == ("http://b/v1", "kb")
-    assert pool.gateway(ModelRoute(name="c", engine="chat", base_url="http://c/v1")).api_key == "k"
-    with pytest.raises(ModelUnavailable, match="没有密钥 missing"):
-        pool.gateway(ModelRoute(name="d", engine="chat", base_url="http://d/v1", key="missing"))
+def test_pool_gateway():
+    gw = ModelPool.gateway(ModelRoute(name="b", engine="codex", base_url="http://b/v1/", api_key="kb"))
+    assert (gw.base_url, gw.api_key) == ("http://b/v1", "kb") and gw.configured
+    with pytest.raises(ValueError):
+        ModelRoute(name="c", engine="chat", model="m")             # chat 必须有地址
+
+
+def test_parse_verdicts_requires_scenario():
+    text = '{"verdicts": [{"fingerprint": "aa", "verdict": "valid", "reason": "r"}, ' \
+           '{"fingerprint": "bb", "verdict": "valid", "scenario": "线程 A、B 同时 put"}]}'
+    result = parse_verdicts(text, {"aa", "bb"})
+    assert result["aa"]["verdict"] == "uncertain"
+    assert result["bb"]["verdict"] == "valid" and result["bb"]["scenario"] == "线程 A、B 同时 put"
+
+
+def test_funnel_and_rule_stats():
+    def issue(fp, sources, group, decision=None, audit=False, rules=("R1",)):
+        return {"fingerprint": fp, "sources": sources, "group": group, "review_decision": decision,
+                "audit": audit, "rule_ids": list(rules)}
+
+    issues = [
+        issue("1", ["l1:pmd"], "shown", "confirmed"),
+        issue("2", ["l1:pmd", "l2:llm"], "shown", "rejected", rules=("R1", "R2")),
+        issue("3", ["l2:llm"], "uncertain", rules=("R2",)),
+        issue("4", ["l2:llm"], "intercepted", "confirmed", audit=True, rules=("R2",)),
+        issue("5", ["l2:llm"], "intercepted", rules=("R2",)),
+        issue("6", ["l1:pmd"], "existing"),
+    ]
+    s = funnel(issues, {"l1": {"pmd": 4, "semgrep": 1}, "l2": {"llm": 6}})
+    assert s["l1"] == {"candidates": 5, "by_tool": {"pmd": 4, "semgrep": 1}, "issues": 2, "only": 1}
+    assert s["l2"] == {"candidates": 6, "issues": 4, "only": 3}
+    assert s["merged"] == {"issues": 6, "new": 5, "existing": 1, "both": 1}
+    assert s["l3"] == {"shown": 2, "uncertain": 1, "intercepted": 2, "intercept_rate": 0.4}
+    assert s["review"]["shown"] == {"total": 2, "confirmed": 1, "rejected": 1, "precision": 0.5}
+    assert s["review"]["audited"] == {"total": 1, "confirmed": 1, "rejected": 0, "precision": 1.0}   # 误拦截 1 个
+    assert s["confirmed_by"] == {"l1_only": 1, "l2_only": 1, "both": 0}
+
+    by_rule = {r["rule_id"]: r for r in rule_stats(issues)}
+    assert by_rule["R1"] == {"rule_id": "R1", "hits": 2, "shown": 2, "uncertain": 0, "intercepted": 0,
+                            "confirmed": 1, "rejected": 1, "precision": 0.5}
+    assert by_rule["R2"]["hits"] == 4 and by_rule["R2"]["intercepted"] == 2

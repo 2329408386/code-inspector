@@ -1,6 +1,6 @@
 """内置检查主题导入。
 
-启动时把 topics/ 下的主题导入配置中心：只导入从未存在过的主题，导入后以网页上的配置为准，删除后也不会再被导入。
+启动时把 topics/ 下的主题导入配置中心。没人在网页上改过的内置主题随代码更新；改过或删除过的以网页为准。
 主题目录：
   topic.yaml    名称、标题、语言、attrs、指纹字段、驳回原因、预筛关键字
   l1.yaml       L1 工具规则（每条带 tool；Semgrep 规则的 ref 是规则 YAML 全文）
@@ -34,19 +34,23 @@ def load_topic_dir(path: Path) -> dict:
 
 
 def seed_topics(configs: ConfigStore, topics_dir: Path) -> list[str]:
-    imported = []
+    """导入或更新内置主题，返回有变化的主题名。
+
+    从未存在过的导入；最新版本仍是 system 写入的（没人在网页上改过）且内容有变化的，随代码更新；
+    在网页上改过或删除过的不再动。
+    """
+    changed = []
     if not topics_dir.exists():
-        return imported
+        return changed
     for directory in sorted(p for p in topics_dir.iterdir() if (p / "topic.yaml").exists()):
         body = load_topic_dir(directory)
         name = body.pop("name", directory.name)
+        body = validate_doc("topic", name, body).model_dump(exclude={"name"})
         if configs.known("topic", name):
-            continue
-        validate_doc("topic", name, body)
+            current = configs.latest("topic", name)
+            if current["author"] != "system" or current["deleted"] or current["body"] == body:
+                continue
         configs.save("topic", name, body, "system")
-        ruleset = f"{name}-default"
-        if not configs.known("ruleset", ruleset):
-            configs.save("ruleset", ruleset, {"topic": name, "l1": [], "l2": []}, "system")
-        imported.append(name)
+        changed.append(name)
         LOGGER.info("已导入内置检查主题 %s", name)
-    return imported
+    return changed

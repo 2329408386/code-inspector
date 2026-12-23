@@ -1,4 +1,4 @@
-"""检查主题、规则、规则集。
+"""检查主题与规则。
 
 “多线程”只是一个检查主题。流水线只读主题数据，不认识具体问题类型；要检查新的一类问题，新建一个主题即可。
 """
@@ -74,12 +74,3 @@ class Topic(BaseModel):
         if dup:
             raise ValueError(f"规则 id 重复：{', '.join(dup)}")
         return self
-
-
-class RuleSet(BaseModel):
-    """从一个主题中挑选规则；列表为空表示该主题全部启用的规则。"""
-
-    name: str
-    topic: str
-    l1: list[str] = Field(default_factory=list)
-    l2: list[str] = Field(default_factory=list)

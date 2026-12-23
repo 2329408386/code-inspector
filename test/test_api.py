@@ -1,4 +1,4 @@
-"""接口：登录与权限、配置中心、配置版本与绑定解析、内置主题导入。"""
+"""接口：登录与权限、配置中心（校验、密钥隐藏）、配置版本、内置主题导入与更新。"""
 import json
 
 from src.model.config import Snapshot
@@ -20,9 +20,9 @@ def test_login_and_permissions(client, admin):
     ops = login(client, "ops", "ops-pass-1")
     dev = login(client, "dev", "dev-pass-1")
 
-    assert client.put("/api/configs/repo/backend", headers=ops, json={"yaml": "url: https://x/y.git"}).status_code == 200
+    assert client.put("/api/configs/repo/backend", headers=ops, json={"body": {"url": "https://x/y.git"}}).status_code == 200
     assert client.get("/api/configs/repo", headers=dev).status_code == 200
-    assert client.put("/api/configs/repo/backend", headers=dev, json={"yaml": "url: z"}).status_code == 403
+    assert client.put("/api/configs/repo/backend", headers=dev, json={"body": {"url": "z"}}).status_code == 403
     assert client.get("/api/users", headers=dev).status_code == 403
 
     # 停用后会话失效
@@ -35,18 +35,34 @@ def test_login_and_permissions(client, admin):
     assert client.get("/api/auth/me", headers=ops).status_code == 401
 
 
-def test_config_api_validation_and_yaml(client, admin):
-    bad = client.put("/api/configs/repo/backend", headers=admin, json={"yaml": "default_branch: main"})
+def test_config_api_validation(client, admin):
+    bad = client.put("/api/configs/repo/backend", headers=admin, json={"body": {"default_branch": "main"}})
     assert bad.status_code == 422 and "url" in bad.json()["detail"]
-    assert client.put("/api/configs/repo/bad name", headers=admin, json={"yaml": "url: x"}).status_code == 422
+    assert client.put("/api/configs/repo/bad name", headers=admin, json={"body": {"url": "x"}}).status_code == 422
     assert client.get("/api/configs/nope", headers=admin).status_code == 404
+    assert [k["kind"] for k in client.get("/api/configs/kinds", headers=admin).json()] == ["repo", "topic", "model"]
+    bad = client.put("/api/configs/repo/backend", headers=admin, json={"body": {"url": "x", "topics": ["nope"]}})
+    assert bad.status_code == 200          # 主题存在性在建任务时检查（主题可能稍后添加）
 
-    topic = client.get("/api/configs/topic/concurrency", headers=admin).json()
-    assert "l2_scan: |" in topic["yaml"]            # 多行文本用块格式
 
-    exported = client.get("/api/configs/export", headers=admin).text
-    res = client.post("/api/configs/import", headers=admin, json={"yaml": exported})
-    assert res.status_code == 200 and res.json()["saved"] >= 2
+def test_model_api_key_hidden_and_kept(client, admin):
+    body = {"use_for": ["l2"], "engine": "chat", "model": "m", "base_url": "http://gw/v1", "api_key": "sk-secret"}
+    assert client.put("/api/configs/model/gw", headers=admin, json={"body": body}).status_code == 200
+    got = client.get("/api/configs/model/gw", headers=admin).json()["body"]
+    assert "api_key" not in got and got["has_api_key"] is True
+    assert "sk-secret" not in client.get("/api/configs/model", headers=admin).text
+
+    # 前端原样提交（api_key 留空、带 has_api_key）不会清掉已保存的密钥
+    assert client.put("/api/configs/model/gw", headers=admin, json={"body": got | {"api_key": "", "concurrency": 2}}).status_code == 200
+    stored = client.app.state.runtime.configs.get("model", "gw")["body"]
+    assert stored["api_key"] == "sk-secret" and stored["concurrency"] == 2
+    assert client.put("/api/configs/model/gw", headers=admin, json={"body": got | {"api_key": "sk-new"}}).status_code == 200
+    assert client.app.state.runtime.configs.get("model", "gw")["body"]["api_key"] == "sk-new"
+
+    # chat 必须有地址和模型名，且不能用于 L3
+    for bad in ({"engine": "chat", "model": "m"}, {"engine": "chat", "model": "m", "base_url": "http://gw/v1"}):
+        assert client.put("/api/configs/model/x", headers=admin, json={"body": bad}).status_code == 422
+    assert client.put("/api/configs/model/x", headers=admin, json={"body": {}}).status_code == 200   # 本机 codex
 
 
 def test_revision_history_and_tombstone(runtime):
@@ -67,44 +83,38 @@ def test_revision_history_and_tombstone(runtime):
     assert configs.known("repo", "backend")
 
 
-def _snapshot() -> Snapshot:
+def test_snapshot_rules_and_routes():
     topic = {
         "title": "t", "prompts": {"l2_scan": "x"},
         "l1_rules": [{"id": "A", "tool": "semgrep", "ref": "r"}, {"id": "B", "tool": "semgrep", "ref": "r", "enabled": False}],
-        "l2_rules": [{"id": "X", "name": "x", "description": "d"}, {"id": "Y", "name": "y", "description": "d"}],
+        "l2_rules": [{"id": "X", "name": "x", "description": "d"}, {"id": "Y", "name": "y", "description": "d", "enabled": False}],
     }
-    return Snapshot(1, {
+    snap = Snapshot(1, {
         "topic": {"t": topic},
-        "ruleset": {"all": {"topic": "t"}, "only-y": {"topic": "t", "l2": ["Y"], "l1": ["none"]}},
-        "binding": {
-            "root": {"repo": "r", "path": "", "rulesets": ["all"]},
-            "order": {"repo": "r", "path": "order/", "rulesets": ["only-y"]},
-        },
+        "model": {"b": {"use_for": ["l3"]}, "a": {"use_for": ["l2", "l3"]}},
+        "ruleset": {"old": {"topic": "t"}},          # 旧版本的配置类型忽略
     })
+    [rules] = snap.rules(["t", "missing"])
+    assert [r.id for r in rules.l1] == ["A"] and [r.id for r in rules.l2] == ["X"]
+    assert [r.name for r in snap.routes("l2")] == ["a"]
+    assert [r.name for r in snap.routes("l3")] == ["a", "b"]
 
 
-def test_resolve_longest_prefix_wins():
-    snap = _snapshot()
-    [root] = snap.resolve("r", "pay/A.java")
-    assert [r.id for r in root.l1] == ["A"]            # 停用的 B 不出现
-    assert [r.id for r in root.l2] == ["X", "Y"]
-
-    [order] = snap.resolve("r", "order/sub/B.java")
-    assert order.l1 == [] and [r.id for r in order.l2] == ["Y"]
-
-    assert snap.resolve("other", "a.java") == []
-    [override] = snap.resolve("r", "order/B.java", ["all"])
-    assert [r.id for r in override.l2] == ["X", "Y"]
-
-
-def test_builtin_topic_imported_once(runtime, settings):
+def test_builtin_topic_seeded(runtime, settings):
     topic = runtime.configs.get("topic", "concurrency")
     assert topic is not None
     body = topic["body"]
     tools = {r["tool"] for r in body["l1_rules"]}
     assert {"spotbugs", "infer", "pmd", "semgrep"} <= tools
     assert body["l2_rules"] and "l2_scan" in body["prompts"]
-    assert runtime.configs.get("ruleset", "concurrency-default")["body"]["topic"] == "concurrency"
+
+    # 内置主题没被人改过时，随版本自动更新；有人改过后不再覆盖
+    runtime.configs.save("topic", "concurrency", body | {"description": "旧版本"}, "system")
+    assert seed_topics(runtime.configs, settings.topics_dir) == ["concurrency"]
+    assert runtime.configs.get("topic", "concurrency")["body"]["description"] != "旧版本"
+    runtime.configs.save("topic", "concurrency", body | {"description": "我改的"}, "admin")
+    assert seed_topics(runtime.configs, settings.topics_dir) == []
+    assert runtime.configs.get("topic", "concurrency")["body"]["description"] == "我改的"
 
     # 删除后重启不会被重新导入
     runtime.configs.delete("topic", "concurrency", "admin")
@@ -125,5 +135,5 @@ def test_config_file_generated_from_example(tmp_path):
     settings = load_settings(path)
     data = json.loads(path.read_text(encoding="utf-8"))
     assert len(settings.admin.password) >= 12 and data["admin"]["password"] == settings.admin.password
-    assert settings.server.port == 8090 and settings.keys == {}
+    assert settings.port == 8090 and set(data) == {"port", "admin"}
     assert load_settings(path).admin.password == settings.admin.password      # 已存在时不再改写

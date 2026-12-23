@@ -185,7 +185,7 @@ def _kill(process: subprocess.Popen) -> None:
 
 
 def run(route: ModelRoute, gateway: Gateway, worktree: Path, prompt: str, log_prefix: Path,
-        cancelled: Callable[[], bool] = lambda: False) -> AgentResult:
+        cancelled: Callable[[], bool] = lambda: False, timeout: float = 1800) -> AgentResult:
     """执行一次 Agent 会话，返回最后一条消息。诊断日志写到 log_prefix.*。"""
     engine = route.engine
     if not available(engine):
@@ -249,7 +249,7 @@ def run(route: ModelRoute, gateway: Gateway, worktree: Path, prompt: str, log_pr
         except subprocess.TimeoutExpired:
             if cancelled():
                 outcome = "cancelled"
-            elif time.monotonic() - started > route.timeout:
+            elif time.monotonic() - started > timeout:
                 outcome = "timeout"
             else:
                 continue
@@ -269,7 +269,7 @@ def run(route: ModelRoute, gateway: Gateway, worktree: Path, prompt: str, log_pr
     if outcome == "cancelled":
         raise ModelCancelled
     if outcome == "timeout":
-        raise ModelUnavailable(f"{engine} 超时（{route.timeout}s）")
+        raise ModelUnavailable(f"{engine} 超时（{timeout:.0f}s）")
     if code != 0:
         detail = (errors[-1] if errors else "") or "".join(stderr).strip()[-2000:] or "无错误输出"
         raise ModelUnavailable(f"{engine} 退出码 {code}：{detail}")

@@ -18,7 +18,6 @@ import httpx
 from jinja2 import Environment, StrictUndefined
 
 from ..model.config import ModelRoute
-from .settings import Settings
 
 LOGGER = logging.getLogger(__name__)
 FAILURE_THRESHOLD = 2          # 连续失败多少次后判定路由异常
@@ -64,23 +63,15 @@ class _Slot:
 
 
 class ModelPool:
-    def __init__(self, settings: Settings):
-        self.settings = settings
+    def __init__(self) -> None:
         self._lock = threading.Lock()
         self._slots: dict[str, _Slot] = {}
         self._health: dict[str, _Health] = {}
 
-    def gateway(self, route: ModelRoute) -> Gateway:
-        """路由自己的网关；未配置时 chat 用 config.json 的 llm 网关，codex / opencode 用 CLI 本机配置。"""
-        llm = self.settings.llm
-        if route.base_url:
-            if route.key and route.key not in self.settings.keys:
-                raise ModelUnavailable(f"config.json 的 keys 中没有密钥 {route.key}")
-            key = self.settings.keys[route.key] if route.key else llm.api_key
-            return Gateway(route.base_url.rstrip("/"), key)
-        if route.engine == "chat":
-            return Gateway(llm.base_url.rstrip("/"), llm.api_key)
-        return Gateway()
+    @staticmethod
+    def gateway(route: ModelRoute) -> Gateway:
+        """路由的网关；codex / opencode 未填地址时为空网关，表示用 CLI 本机的登录与配置。"""
+        return Gateway(route.base_url.rstrip("/"), route.api_key)
 
     def order(self, routes: list[ModelRoute]) -> list[ModelRoute]:
         """健康的路由排在冷却中的前面，其余保持原有优先级。"""
@@ -146,7 +137,7 @@ class ChatResult:
 
 def complete(gateway: Gateway, model: str, system: str, user: str, timeout: float) -> ChatResult:
     if not gateway.configured or not model:
-        raise ModelUnavailable("未配置模型网关或模型名")
+        raise ModelUnavailable("chat 类型的模型需要填写网关地址和模型名")
     headers = {"Authorization": f"Bearer {gateway.api_key}"} if gateway.api_key else {}
     payload = {
         "model": model,

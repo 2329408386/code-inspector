@@ -52,4 +52,4 @@ if __name__ == "__main__":
     use_tools()
     settings = load_settings()
     # log_config=None：uvicorn 不再单独配置日志，启动和访问日志也进入上面的文件
-    uvicorn.run(create_app(settings), host=settings.server.host, port=settings.server.port, log_config=None)
+    uvicorn.run(create_app(settings), host="0.0.0.0", port=settings.port, log_config=None)

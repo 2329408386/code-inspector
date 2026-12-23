@@ -35,7 +35,7 @@ def create_eval(body: EvalCreate, admin: AdminUser, runtime: RuntimeDep) -> dict
             raise HTTPException(422, f"无法解析分支 {request.branch}：{exc}") from exc
     batch = evaluation.create_batch(
         runtime.tasks, repo=request.repo, branch=request.branch, commit_sha=commit, include=request.include,
-        exclude=request.exclude, rulesets=request.rulesets, config_revision=revision, rounds=body.rounds,
+        exclude=request.exclude, topics=request.topics, config_revision=revision, rounds=body.rounds,
         created_by=admin["username"],
     )
     return {"batch": batch}

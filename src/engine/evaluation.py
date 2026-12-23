@@ -1,4 +1,4 @@
-"""训练面：重复执行（同一配置版本、同一 commit 跑 N 轮）、指标（一致性、规则有效率、L3 准确率）与 L4 建议。
+"""统计与训练面：各阶段漏斗、按规则统计；重复执行（同一配置版本、同一 commit 跑 N 轮）的一致性与 L4 建议。
 
 L4 只给建议，不自动修改配置；由管理员在配置中心采纳，生成新的配置版本。
 """
@@ -13,17 +13,83 @@ from ..util.settings import new_id, now_iso
 
 
 def create_batch(tasks: TaskStore, *, repo: str, branch: str, commit_sha: str, include: list[str],
-                 exclude: list[str], rulesets: list[str], config_revision: int, rounds: int,
+                 exclude: list[str], topics: list[str], config_revision: int, rounds: int,
                  created_by: str) -> str:
     batch = new_id()
     created_at = now_iso()
     for index in range(1, rounds + 1):
         tasks.create(Task(
             id=new_id(), repo=repo, branch=branch, commit_sha=commit_sha, include=include, exclude=exclude,
-            rulesets=rulesets, config_revision=config_revision, eval_batch=batch, round=index,
+            topics=topics, config_revision=config_revision, eval_batch=batch, round=index,
             created_by=created_by, created_at=created_at,
         ))
     return batch
+
+
+# ---------------------------------------------------------------- 阶段统计
+# 目标：L1、L2 尽量多发现（看各层发现数和独有贡献），L3 尽量拦截非问题（看拦截率、交给用户的准确率、误拦截率）。
+
+
+def _rate(part: int, total: int) -> float | None:
+    return part / total if total else None
+
+
+def _decisions(items: list[dict]) -> dict:
+    confirmed = sum(i.get("review_decision") == "confirmed" for i in items)
+    rejected = sum(i.get("review_decision") == "rejected" for i in items)
+    return {"total": len(items), "confirmed": confirmed, "rejected": rejected,
+            "precision": _rate(confirmed, confirmed + rejected)}
+
+
+def _origin(issue: dict) -> str:
+    layers = {s.split(":", 1)[0] for s in issue["sources"]}
+    return "both" if layers == {"l1", "l2"} else f"{layers.pop()}_only" if layers else "none"
+
+
+def funnel(issues: list[dict], candidates: dict[str, dict[str, int]]) -> dict:
+    """一组问题的阶段漏斗。issues 来自 FindingStore.issues（带 group、audit、人工结论），
+    candidates 来自 FindingStore.candidate_counts。"""
+    new = [i for i in issues if i["group"] != "existing"]
+    origins = Counter(_origin(i) for i in new)
+    groups = {g: [i for i in new if i["group"] == g] for g in ("shown", "uncertain", "intercepted")}
+    audited = [i for i in groups["intercepted"] if i["audit"]]
+    confirmed = [i for i in new if i.get("review_decision") == "confirmed"]
+    return {
+        "l1": {"candidates": sum(candidates.get("l1", {}).values()), "by_tool": candidates.get("l1", {}),
+               "issues": origins["l1_only"] + origins["both"], "only": origins["l1_only"]},
+        "l2": {"candidates": sum(candidates.get("l2", {}).values()),
+               "issues": origins["l2_only"] + origins["both"], "only": origins["l2_only"]},
+        "merged": {"issues": len(issues), "new": len(new), "existing": len(issues) - len(new),
+                   "both": origins["both"]},
+        "l3": {"shown": len(groups["shown"]), "uncertain": len(groups["uncertain"]),
+               "intercepted": len(groups["intercepted"]),
+               "intercept_rate": _rate(len(groups["intercepted"]), len(new))},
+        "review": {
+            "shown": _decisions(groups["shown"]),            # 交给用户的：precision 即最终准确率
+            "uncertain": _decisions(groups["uncertain"]),
+            "audited": _decisions(audited),                  # 拦截抽查：confirmed 即误拦截
+        },
+        # 人工确认的真问题由哪一层发现：衡量 L1、L2 各自的有效贡献
+        "confirmed_by": {k: sum(_origin(i) == k for i in confirmed) for k in ("l1_only", "l2_only", "both")},
+    }
+
+
+def rule_stats(issues: list[dict]) -> list[dict]:
+    """按规则统计：命中、交给用户、存疑、拦截，以及人工确认 / 驳回与准确率。"""
+    stats: dict[str, Counter] = {}
+    for issue in issues:
+        if issue["group"] == "existing":
+            continue
+        for rule_id in issue["rule_ids"]:
+            c = stats.setdefault(rule_id, Counter())
+            c["hits"] += 1
+            c[issue["group"]] += 1
+            if issue.get("review_decision"):
+                c[issue["review_decision"]] += 1
+    return [{"rule_id": rule_id, **{k: c[k] for k in ("hits", "shown", "uncertain", "intercepted", "confirmed",
+                                                       "rejected")},
+             "precision": _rate(c["confirmed"], c["confirmed"] + c["rejected"])}
+            for rule_id, c in sorted(stats.items())]
 
 
 # ---------------------------------------------------------------- 指标

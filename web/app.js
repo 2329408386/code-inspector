@@ -3,6 +3,7 @@ import { api, fmtTime, h, state, table, toast } from './lib.js';
 import * as tasks from './tasks.js';
 import * as configs from './configs.js';
 import * as evals from './evals.js';
+import * as stats from './stats.js';
 
 function renderLogin(view) {
   const username = h('input', { autocomplete: 'username', required: true });
@@ -66,6 +67,7 @@ const routes = {
   login: renderLogin,
   tasks: tasks.render,
   task: tasks.renderDetail,
+  stats: stats.render,
   configs: configs.render,
   evals: evals.render,
   eval: evals.renderDetail,

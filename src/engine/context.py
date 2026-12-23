@@ -57,19 +57,13 @@ class Context:
     def repo(self) -> Repo:
         return self.config.repo(self.task.repo)
 
-    def rules_for(self, path: str) -> list[ResolvedRules]:
-        return self.config.resolve(self.task.repo, path, self.task.rulesets)
+    def rules(self) -> list[ResolvedRules]:
+        """本任务各检查主题中启用的规则。"""
+        return self.config.rules(self.task.topics)
 
     def routes(self, layer: str) -> list[ModelRoute]:
-        """某层的模型路由；未配置时兜底：L2 用 config.json 的 llm，L3 用本机 codex。"""
-        routes = self.config.routes(layer, self.task.repo)
-        if routes:
-            return routes
-        if layer == "l2" and self.settings.llm.base_url and self.settings.llm.model:
-            return [ModelRoute(name="config-llm", engine="chat", model=self.settings.llm.model)]
-        if layer == "l3":
-            return [ModelRoute(name="codex-local", engine="codex")]
-        return []
+        """某层的模型；配置中心一个也没配时用本机 codex（~/.codex 的登录与配置）。"""
+        return self.config.routes(layer) or [ModelRoute(name="codex-local", engine="codex")]
 
     def read(self, path: str) -> str:
         assert self.workdir is not None

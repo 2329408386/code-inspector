@@ -136,3 +136,9 @@ CREATE TABLE model_calls (
     created_at TEXT NOT NULL
 );
 CREATE INDEX idx_model_calls_task ON model_calls (task_id);
+
+-- @migration 003_topics_scenario
+-- 规则集、绑定去掉后，任务直接记录检查主题
+ALTER TABLE tasks RENAME COLUMN rulesets TO topics;
+-- L3 判为有效时给出的触发场景与后果
+ALTER TABLE issues ADD COLUMN scenario TEXT NOT NULL DEFAULT '';

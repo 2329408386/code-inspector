@@ -1,4 +1,4 @@
-"""部署配置：只有 config/config.json（不用环境变量），用 pydantic 校验；调优常量放在使用它的模块顶部。
+"""部署配置：只有 config/config.json（端口、初始管理员），用 pydantic 校验；调优常量放在使用它的模块顶部。
 
 首次启动时 config.json 不存在，会从 config.example.json 复制一份，并生成随机的管理员密码。
 扫描工具都在项目内的 tools/ 目录（./run.sh 自动下载），use_tools() 把它们加入 PATH。
@@ -13,7 +13,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_FILE = ROOT / "config" / "config.json"
@@ -23,34 +23,20 @@ TOOLS_DIR = ROOT / "tools"
 LOGGER = logging.getLogger(__name__)
 
 
-class ServerConfig(BaseModel):
-    host: str = "0.0.0.0"
-    port: int = 8090
-
-
 class AdminConfig(BaseModel):
-    """没有任何用户时，用它创建第一个管理员；之后改密码在“用户”页面操作。"""
+    """没有任何用户时，用它创建第一个管理员；之后在“用户”页面管理账号。"""
 
     username: str = "admin"
     password: str = ""
 
 
-class LlmConfig(BaseModel):
-    """L2 默认使用的 OpenAI 兼容网关；配置中心没有 chat 模型路由时使用，为空则跳过 L2。"""
-
-    base_url: str = ""
-    api_key: str = ""
-    model: str = ""
-
-
 class Settings(BaseModel):
-    server: ServerConfig = ServerConfig()
+    """config.json 只有端口和初始管理员；代码仓、检查主题、模型都在网页的配置中心。"""
+
+    port: int = 8090
     admin: AdminConfig = AdminConfig()
-    llm: LlmConfig = LlmConfig()
-    # 模型路由引用的密钥：名称 → 密钥。配置中心只保存名称（路由的 key 字段），密钥不进数据库
-    keys: dict[str, str] = Field(default_factory=dict)
-    workers: int = 2               # 同时执行的扫描任务数；0 表示不启动工作线程（测试用）
-    codegraph: bool = False        # L3 前在 worktree 中建 codegraph 索引，供 Agent 检索调用关系
+    # 以下不写在 config.json 中，测试时覆盖
+    workers: int = 2               # 同时执行的扫描任务数；0 表示不启动工作线程
     data_dir: Path = ROOT / "data"
     topics_dir: Path = ROOT / "topics"
 

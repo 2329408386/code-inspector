@@ -8,7 +8,6 @@ from __future__ import annotations
 import re
 from fnmatch import fnmatch
 
-from ..model.config import path_under
 from ..util import git
 from ..util.lang import for_file
 from .context import Context, Stage
@@ -16,6 +15,11 @@ from .context import Context, Stage
 
 MAX_CALLERS = 50
 MAX_CALLER_SCAN_BYTES = 1_000_000
+
+
+def path_under(path: str, prefix: str) -> bool:
+    prefix = prefix.strip("/")
+    return not prefix or path == prefix or path.startswith(prefix + "/")
 
 
 def in_scope(path: str, include: list[str], exclude: list[str]) -> bool:

@@ -72,7 +72,7 @@ class Runtime:
         self.tasks = TaskStore(self.db)
         self.findings = FindingStore(self.db)
         self.runner = PipelineRunner(self.tasks, self.findings)
-        self.pool = ModelPool(settings)
+        self.pool = ModelPool()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
 

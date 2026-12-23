@@ -1,24 +1,20 @@
-"""配置中心：所有配置类型共用一套接口。登录用户可读，管理员可写，每次写入生成新版本。"""
+"""配置中心：代码仓、检查主题、模型共用一套接口。登录用户可读，管理员可写，每次写入生成新的配置版本。
+
+模型的 api_key 不返回给前端（返回 has_api_key），保存时留空表示不修改。
+"""
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ValidationError
 
-from ..model.config import KINDS, validate_doc
-from ..util.yamlio import dump_yaml, load_yaml
+from ..model.config import KINDS, SECRET_FIELDS, validate_doc
 from .deps import AdminUser, CurrentUser, RuntimeDep
 
 router = APIRouter()
 
 
 class ConfigWrite(BaseModel):
-    yaml: str | None = None
-    body: dict | None = None
-
-
-class ImportRequest(BaseModel):
-    yaml: str
+    body: dict
 
 
 def _check_kind(kind: str) -> None:
@@ -26,22 +22,11 @@ def _check_kind(kind: str) -> None:
         raise HTTPException(404, f"未知配置类型：{kind}")
 
 
-def _validate(kind: str, name: str, body: dict) -> dict:
-    try:
-        model = validate_doc(kind, name, body)
-    except ValidationError as exc:
-        errors = "；".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
-        raise HTTPException(422, f"配置不合法：{errors}") from exc
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    return model.model_dump(exclude={"name"})
-
-
-def _parse_yaml(text: str):
-    try:
-        return load_yaml(text) or {}
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+def _mask(doc: dict) -> dict:
+    body = dict(doc["body"])
+    for field in SECRET_FIELDS.get(doc["kind"], ()):
+        body[f"has_{field}"] = bool(body.pop(field, ""))
+    return doc | {"body": body}
 
 
 @router.get("/configs/kinds")
@@ -54,66 +39,43 @@ def config_revision(_: CurrentUser, runtime: RuntimeDep) -> dict:
     return {"revision": runtime.configs.revision()}
 
 
-@router.get("/configs/export", response_class=PlainTextResponse)
-def export_configs(_: CurrentUser, runtime: RuntimeDep) -> str:
-    data: dict[str, list] = {}
-    for doc in runtime.configs.list():
-        data.setdefault(doc["kind"], []).append({"name": doc["name"], **doc["body"]})
-    return dump_yaml(data)
-
-
-@router.post("/configs/import")
-def import_configs(body: ImportRequest, admin: AdminUser, runtime: RuntimeDep) -> dict:
-    data = _parse_yaml(body.yaml)
-    if not isinstance(data, dict):
-        raise HTTPException(422, "格式应为 {类型: [配置, ...]}")
-    validated = []
-    for kind, docs in data.items():
-        _check_kind(kind)
-        for doc in docs or []:
-            doc = dict(doc)
-            name = str(doc.pop("name", ""))
-            validated.append((kind, name, _validate(kind, name, doc)))
-    for kind, name, doc in validated:
-        runtime.configs.save(kind, name, doc, admin["username"])
-    return {"saved": len(validated), "revision": runtime.configs.revision()}
-
-
 @router.get("/configs/model-health")
 def model_health(_: CurrentUser, runtime: RuntimeDep) -> dict:
-    """模型路由的运行时健康状态（只列出近期失败过的路由）。"""
+    """模型的运行时健康状态（只列出近期失败过的）。"""
     return runtime.pool.health()
 
 
 @router.get("/configs/{kind}")
 def list_configs(kind: str, _: CurrentUser, runtime: RuntimeDep) -> list[dict]:
     _check_kind(kind)
-    return runtime.configs.list(kind)
+    return [_mask(doc) for doc in runtime.configs.list(kind)]
 
 
 @router.get("/configs/{kind}/{name}")
-def get_config(kind: str, name: str, _: CurrentUser, runtime: RuntimeDep, revision: int | None = None) -> dict:
+def get_config(kind: str, name: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
     _check_kind(kind)
-    doc = runtime.configs.get(kind, name, revision)
+    doc = runtime.configs.get(kind, name)
     if doc is None:
         raise HTTPException(404, "配置不存在")
-    return doc | {"yaml": dump_yaml(doc["body"])}
-
-
-@router.get("/configs/{kind}/{name}/history")
-def config_history(kind: str, name: str, _: CurrentUser, runtime: RuntimeDep) -> list[dict]:
-    _check_kind(kind)
-    return runtime.configs.history(kind, name)
+    return _mask(doc)
 
 
 @router.put("/configs/{kind}/{name}")
 def save_config(kind: str, name: str, body: ConfigWrite, admin: AdminUser, runtime: RuntimeDep) -> dict:
     _check_kind(kind)
-    data = _parse_yaml(body.yaml) if body.yaml is not None else body.body or {}
-    if not isinstance(data, dict):
-        raise HTTPException(422, "配置内容应为键值对象")
-    data.pop("name", None)
-    return {"revision": runtime.configs.save(kind, name, _validate(kind, name, data), admin["username"])}
+    data = {k: v for k, v in body.body.items() if k != "name" and not k.startswith("has_")}
+    current = runtime.configs.get(kind, name)
+    for field in SECRET_FIELDS.get(kind, ()):
+        if not data.get(field) and current:
+            data[field] = current["body"].get(field, "")
+    try:
+        model = validate_doc(kind, name, data)
+    except ValidationError as exc:
+        errors = "；".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
+        raise HTTPException(422, f"配置不合法：{errors}") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"revision": runtime.configs.save(kind, name, model.model_dump(exclude={"name"}), admin["username"])}
 
 
 @router.delete("/configs/{kind}/{name}")

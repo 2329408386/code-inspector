@@ -35,11 +35,12 @@ class FakeChat:
 class FakeAgent:
     """第一次输出非法内容，第二次给出结论。"""
 
-    def __init__(self, verdict="valid"):
+    def __init__(self, verdict="valid", scenario="两个请求线程同时调用 get，都未命中后各自 put，后写覆盖先写"):
         self.verdict = verdict
+        self.scenario = scenario
         self.prompts = []
 
-    def __call__(self, route, gateway, worktree, prompt, log_prefix, cancelled):
+    def __call__(self, route, gateway, worktree, prompt, log_prefix, cancelled, timeout):
         self.prompts.append(prompt)
         assert (worktree / "order" / "OrderCache.java").exists()
         if len(self.prompts) % 2 == 1:
@@ -47,15 +48,16 @@ class FakeAgent:
         fingerprints = re.findall(r"\[([0-9a-f]{16})\]", prompt)
         return AgentResult(json.dumps({"verdicts": [
             {"fingerprint": fp, "verdict": self.verdict, "reason": "单例 Bean 被多个请求线程调用",
-             "evidence": [{"file": "order/OrderCache.java", "line": "8", "note": "HashMap 成员"}], "fix": "改用 computeIfAbsent"}
+             "evidence": [{"file": "order/OrderCache.java", "line": "8", "note": "HashMap 成员"}],
+             "scenario": self.scenario, "fix": "改用 computeIfAbsent"}
             for fp in fingerprints]}), 50, 10, 0.2)
 
 
-def setup_stages(runtime, chat=None, agent=None):
+def setup_stages(runtime, chat=None, agent=None, l2_agent=None):
     stages = []
     for stage in default_stages():
         if stage.name == "l2":
-            stage = L2Stage(chat or FakeChat())
+            stage = L2Stage(chat or FakeChat(), *([l2_agent] if l2_agent else []))
         elif stage.name == "l3":
             stage = L3Stage(agent or FakeAgent())
         stages.append(stage)
@@ -65,10 +67,9 @@ def setup_stages(runtime, chat=None, agent=None):
 def configure(client, admin, git_repo):
     client.put("/api/configs/repo/demo", headers=admin,
                json={"body": {"url": str(git_repo), "browse_url": "https://git.example/{commit}/{file}#L{line}"}})
-    client.put("/api/configs/binding/demo", headers=admin,
-               json={"body": {"repo": "demo", "rulesets": ["concurrency-default"]}})
-    res = client.put("/api/configs/model/chat-a", headers=admin,
-                     json={"yaml": "engine: chat\nmodel: fake\nbase_url: http://fake.local/v1\n"})
+    # L2 用 chat 模型；L3 没配模型，兜底用本机 codex（测试中替换为假 Agent）
+    res = client.put("/api/configs/model/chat-a", headers=admin, json={"body": {
+        "use_for": ["l2"], "engine": "chat", "model": "fake", "base_url": "http://fake.local/v1"}})
     assert res.status_code == 200, res.text
 
 
@@ -81,7 +82,7 @@ def test_full_scan(client, git_repo):
     res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"]})
     assert res.status_code == 200, res.text
     task_id = res.json()["id"]
-    assert res.json()["branch"] == "master"
+    assert res.json()["branch"] == "master" and res.json()["topics"] == ["concurrency"]   # 代码仓默认主题
 
     runtime.execute(task_id)
 
@@ -103,7 +104,12 @@ def test_full_scan(client, git_repo):
     assert issue["method"] == "OrderCache.get" and issue["attrs"] == {"field": "cache"}
     assert issue["verdict"] == "valid" and issue["fix"] == "改用 computeIfAbsent"
     assert issue["evidence"] == [{"file": "order/OrderCache.java", "line": 8, "note": "HashMap 成员"}]
-    assert issue["needs_review"] and not issue["existing"]
+    assert issue["scenario"].startswith("两个请求线程") and issue["group"] == "shown" and not issue["existing"]
+
+    stats = detail["stats"]
+    assert stats["l2"]["candidates"] == 1 and stats["l2"]["issues"] == 1
+    assert stats["merged"]["new"] == len(issues) and stats["l3"]["shown"] == len(issues)
+    assert stats["l3"]["intercepted"] == 0 and stats["review"]["shown"]["total"] == len(issues)
 
     # 人工判断
     fp = issue["fingerprint"]
@@ -112,6 +118,13 @@ def test_full_scan(client, git_repo):
                        json={"decision": "confirmed", "comment": "确实有问题"}).status_code == 200
     issues = client.get(f"/api/tasks/{task_id}/issues", headers=admin).json()
     assert next(i for i in issues if i["fingerprint"] == fp)["review_decision"] == "confirmed"
+    stats = client.get(f"/api/tasks/{task_id}", headers=admin).json()["stats"]
+    assert stats["review"]["shown"]["confirmed"] == 1 and stats["review"]["shown"]["precision"] == 1.0
+    assert sum(stats["confirmed_by"].values()) == 1
+
+    summary = client.get("/api/stats?repo=demo", headers=admin).json()
+    assert summary["tasks"] == 1 and summary["funnel"]["l3"]["shown"] == len(issues)
+    assert any(r["rule_id"] == "L2-CHECK-THEN-ACT" and r["confirmed"] == 1 for r in summary["rules"])
 
     # worktree 已清理
     assert not (runtime.settings.data_dir / "worktrees" / task_id).exists()
@@ -121,8 +134,8 @@ def test_l2_failover_and_all_failed(client, git_repo):
     admin = login(client)
     runtime = client.app.state.runtime
     configure(client, admin, git_repo)
-    client.put("/api/configs/model/chat-b", headers=admin, json={"yaml": "engine: chat\nmodel: other\n"
-                                                                          "base_url: http://b.local/v1\n"})
+    client.put("/api/configs/model/chat-b", headers=admin, json={"body": {
+        "use_for": ["l2"], "engine": "chat", "model": "other", "base_url": "http://b.local/v1"}})
     used = []
 
     def flaky(gateway, model, system, user, timeout):
@@ -191,7 +204,7 @@ def test_incremental_scan(client, git_repo):
     assert "存量" in events["dedup"]["message"]
     issues = client.get(f"/api/tasks/{inc}/issues", headers=admin).json()
     cache_issue = next(i for i in issues if i["file"] == "order/OrderCache.java" and "l2:llm" in i["sources"])
-    assert cache_issue["existing"] and not cache_issue["needs_review"] and cache_issue["verdict"] is None
+    assert cache_issue["existing"] and cache_issue["group"] == "existing" and cache_issue["verdict"] is None
 
 
 def test_incremental_finds_callers(runtime, git_repo):
@@ -226,7 +239,7 @@ def test_eval_batch(client, git_repo):
     configure(client, admin, git_repo)
 
     res = client.post("/api/evals", headers=admin,
-                      json={"repo": "demo", "rulesets": ["concurrency-default"], "rounds": 2})
+                      json={"repo": "demo", "topics": ["concurrency"], "rounds": 2})
     assert res.status_code == 200, res.text
     batch = res.json()["batch"]
     while (task := runtime.tasks.claim_next()) is not None:
@@ -258,10 +271,48 @@ def test_failed_task_records_error(client, admin):
     assert detail["events"][-1]["status"] == "failed"
 
 
-@pytest.mark.parametrize("key, ok", [("gateway-a", True), ("", True), ("HOME", False),
-                                     ("sk-abcdefghijklmnopqrstuvwxyz0123456789", False)])
-def test_model_route_key_is_a_name(client, admin, key, ok):
-    """路由只保存密钥名称，像真实密钥的值（大写、很长）会被拒绝。"""
-    res = client.put("/api/configs/model/x", headers=admin,
-                     json={"body": {"engine": "chat", "model": "m", "key": key}})
-    assert (res.status_code == 200) is ok
+@pytest.mark.parametrize("verdict, scenario, group", [
+    ("valid", "", "uncertain"),            # 说不清触发场景的有效降为存疑
+    ("invalid", "", "intercepted"),
+    ("uncertain", "", "uncertain"),
+])
+def test_l3_groups(client, git_repo, verdict, scenario, group):
+    admin = login(client)
+    runtime = client.app.state.runtime
+    setup_stages(runtime, agent=FakeAgent(verdict, scenario))
+    configure(client, admin, git_repo)
+    task_id = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"]}).json()["id"]
+    runtime.execute(task_id)
+    issues = client.get(f"/api/tasks/{task_id}/issues", headers=admin).json()
+    assert issues and {i["group"] for i in issues} == {group}
+    stats = client.get(f"/api/tasks/{task_id}", headers=admin).json()["stats"]
+    assert stats["l3"]["shown"] == 0 and stats["l3"][group] == len(issues)
+    if group == "intercepted":
+        assert stats["l3"]["intercept_rate"] == 1.0
+        assert stats["review"]["audited"]["total"] == sum(i["audit"] for i in issues)
+
+
+def test_l2_with_agent(client, git_repo):
+    """L2 也可以用 Agent（codex / opencode）扫描。"""
+    admin = login(client)
+    runtime = client.app.state.runtime
+    client.put("/api/configs/repo/demo", headers=admin, json={"body": {"url": str(git_repo), "include": ["order/"]}})
+    assert client.put("/api/configs/model/codex", headers=admin, json={"body": {"use_for": ["l2"]}}).status_code == 200
+    prompts = []
+
+    def l2_agent(route, gateway, worktree, prompt, log_prefix, cancelled, timeout):
+        prompts.append(prompt)
+        assert route.name == "codex" and (worktree / "order").is_dir()
+        return AgentResult(json.dumps({"findings": [{"rule_id": "L2-CHECK-THEN-ACT", "line": 11, "title": "t"}]}
+                                      if "OrderCache.java" in prompt else {"findings": []}), 5, 1, 0.1)
+
+    def no_chat(*_):
+        raise AssertionError("不应调用 chat")
+
+    setup_stages(runtime, chat=no_chat, l2_agent=l2_agent)
+    task_id = client.post("/api/tasks", headers=admin, json={"repo": "demo"}).json()["id"]
+    runtime.execute(task_id)
+    detail = client.get(f"/api/tasks/{task_id}", headers=admin).json()
+    assert detail["task"]["status"] == "success", detail
+    assert prompts and "只输出要求的 JSON" in prompts[0]
+    assert detail["stats"]["l2"]["candidates"] == 1

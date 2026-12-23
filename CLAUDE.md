@@ -22,11 +22,13 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 
 ## 配置
 
-- 只有 `config/config.json`（不用环境变量、不用 .env），不入库；首次启动从 `config.example.json` 生成并填入随机管理员密码。
-  - `admin`：没有任何用户时用它创建第一个管理员，之后在“用户”页面管理。
-  - `llm`：L2 的默认网关；`keys`：模型路由引用的密钥（名称 → 密钥）。
-  - `workers`：同时执行的任务数；`codegraph`：L3 前是否建 codegraph 索引。
-- 规则、主题、代码仓、绑定、模型路由等业务配置都在网页的配置中心，带版本；调优常量放在使用它的模块顶部。
+- `config/config.json` 只有 `port` 和 `admin`（没有任何用户时用它创建第一个管理员），不入库、不用环境变量；
+  首次启动从 `config.example.json` 生成并填入随机管理员密码。
+- 业务配置都在网页的配置中心（表单编辑，带版本），只有三类：
+  - 代码仓：地址、默认分支、编译命令、默认检查主题、默认扫描 / 排除目录。新建任务时带出，可临时修改。
+  - 检查主题：L1 / L2 规则（在主题内启用 / 停用）、预筛关键字、驳回原因、提示词。
+  - 模型：用于 L2 / L3、类型（codex / opencode / OpenAI 兼容接口）、网关、api_key（存服务端，接口不返回，留空不修改）。
+- 调优常量（并发、批大小、超时、抽查比例）放在使用它的模块顶部。
 
 ## 结构
 
@@ -36,7 +38,7 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 - `src/engine/`：业务逻辑。流水线每个阶段一个文件（prepare → l1_scan → slicing → l2_scan → dedup → l3_judge），
   阶段顺序在 `runtime.default_stages()`；`tools.py` 是 L1 工具适配器；`evaluation.py` 是训练面。
 - `src/model/`：数据模型与 SQLite 存储；改表在 `schema.sql` 末尾追加一节 `-- @migration 名称`，已发布的不改。
-- `src/util/`：与业务无关的公共实现：配置读取、工具下载、git、模型调用、Agent、语言切片、YAML。
+- `src/util/`：与业务无关的公共实现：配置读取、工具下载、git、模型调用、Agent、语言切片。
 
 依赖方向：api → engine → model / util，model 与 util 不依赖 engine、api。
 其它目录：`web/` 原生 JS 前端（无构建步骤）；`topics/<主题>/` 内置检查主题，首次启动导入配置中心；`test/` 测试。
@@ -49,12 +51,18 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 - 配置每次保存都追加新版本，任务记录创建时的配置版本，全程使用该版本的快照。
 - 接口权限：`CurrentUser` 需要登录，`AdminUser` 需要管理员。依赖版本全部 `==` 固定；注释、文档、提交信息用中文。
 
+## 目标与统计
+
+- L1、L2 尽量多发现（宁多勿漏）；L3 尽量拦截非问题，只把有效且说得清触发场景的问题交给用户。
+- 问题分组（`store.group`）：交给用户（valid）/ 存疑（uncertain 或判别失败）/ 已拦截（invalid）/ 存量（增量扫描）。
+  已拦截的按指纹抽查约 10%（`SAMPLE_PERCENT`），人工复核用来统计误拦截。
+- 阶段漏斗与按规则统计在 `evaluation.funnel` / `rule_stats`，任务详情和“统计”页共用。
+
 ## 模型
 
-- 模型路由是配置中心的一种配置（类型 model）：engine 为 chat 的给 L2，codex / opencode 的给 L3。
-  未配置时兜底：L2 用 config.json 的 `llm`，L3 用本机 codex（~/.codex 的登录与配置）。
-- 密钥不进配置库：路由的 `key` 是 config.json 中 `keys` 的名称（小写短名，像真实密钥的值会被拒绝）。
-- 失败自动切换路由，连续失败的路由冷却 5 分钟（`src/util/llm.py`，状态只在内存中）。
+- 配置中心的“模型”：可用于 L2、L3；chat（OpenAI 兼容接口）只能用于 L2，L3 必须是 codex / opencode。
+  一个都没配时，L2、L3 都用本机 codex（~/.codex 的登录与配置）。
+- 同一层有多个模型时按名称排序优先，失败自动切换，连续失败的冷却 5 分钟（`src/util/llm.py`，状态只在内存中）。
 - 每次调用的 token 与耗时写入 model_calls，供任务详情和 L4 统计。
 
 ## 待实现

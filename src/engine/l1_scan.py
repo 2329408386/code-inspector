@@ -34,21 +34,18 @@ class L1Stage(Stage):
 
     def run(self, ctx: Context) -> str:
         by_tool: dict[str, dict[str, tuple[L1Rule, str]]] = {}   # 工具 → 规则 id → (规则, 主题)
-        allowed: dict[str, set[str]] = {}                        # 文件 → 适用的规则 id
-        for path in ctx.files:
-            for rules in ctx.rules_for(path):
-                for rule in rules.l1:
-                    by_tool.setdefault(rule.tool, {})[rule.id] = (rule, rules.topic.name)
-                    allowed.setdefault(path, set()).add(rule.id)
-        if not by_tool:
+        for rules in ctx.rules():
+            for rule in rules.l1:
+                by_tool.setdefault(rule.tool, {})[rule.id] = (rule, rules.topic.name)
+        in_scope = set(ctx.files)
+        if not by_tool or not ctx.files:
             raise StageSkipped("没有适用的 L1 规则")
 
         notes: list[str] = []
         runnable = []
         for tool, rules in by_tool.items():
             adapter = REGISTRY.get(tool)
-            files = [p for p, ids in allowed.items() if ids & rules.keys()]
-            job = ToolJob(ctx.workdir, files, [r for r, _ in rules.values()], ctx.work_root / "l1" / tool,
+            job = ToolJob(ctx.workdir, ctx.files, [r for r, _ in rules.values()], ctx.work_root / "l1" / tool,
                           ctx.repo.build_command)
             reason = "没有适配器" if adapter is None else adapter.unavailable_reason(job)
             if reason:
@@ -72,7 +69,7 @@ class L1Stage(Stage):
             built = built or adapter.needs_build or adapter.builds_itself
             count = 0
             for result in results:
-                if result.rule_id not in allowed.get(result.file, set()):
+                if result.file not in in_scope or result.rule_id not in rules:
                     continue
                 rule, topic = rules[result.rule_id]
                 ctx.candidates.append(Candidate(

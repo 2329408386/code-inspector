@@ -1,114 +1,262 @@
-// 配置中心：所有配置类型共用一个 YAML 编辑器；登录用户只读，管理员可保存、删除、导入
-import { api, fmtTime, h, isAdmin, table, toast } from './lib.js';
+// 配置中心：代码仓、检查主题、模型，都用表单编辑。登录用户只读，管理员可新建、保存、删除。
+import { api, h, isAdmin, lines, toast } from './lib.js';
 
 let currentKind = 'repo';
 
-const TEMPLATES = {
-  repo: 'url: https://example.com/group/repo.git\ndefault_branch: master\nlanguage: java\n'
-    + '# 编译命令，SpotBugs / Infer 需要；Infer 要求单条命令\nbuild_command: mvn -q -DskipTests compile\n'
-    + '# 问题跳转到代码的链接模板\nbrowse_url: https://example.com/group/repo/blob/{commit}/{file}#L{line}\nprefilter: true\n',
-  model: '# engine: chat 供 L2；codex / opencode 供 L3\nengine: codex\nmodel: ""   # codex 留空表示用本机 ~/.codex 的默认模型\n'
-    + 'reasoning_effort: medium\nconcurrency: 4\n'
-    + '# 留空：chat 用 config.json 的 llm 网关；codex / opencode 用 CLI 本机配置\nbase_url: ""\n'
-    + '# 密钥名称：对应 config/config.json 中 keys 的一项（密钥本身不写在这里）；留空用 llm.api_key\nkey: ""\n'
-    + 'repos: []   # 为空表示所有代码仓\ntimeout: 1800\n',
-  ruleset: 'topic: concurrency\nl1: []   # 为空表示主题中全部启用的 L1 规则\nl2: []\n',
-  binding: 'repo: backend\npath: ""   # 为空表示整仓；可细到目录，如 order/\nrulesets: [concurrency-default]\n',
-  scan_preset: 'repo: backend\nbranch: master\ninclude: [order/]\nexclude: ["**/test/**"]\n',
-  topic: '# 建议从已有主题复制后修改\ntitle: 新主题\nlanguages: [java]\nprompts:\n  l2_scan: |\n    {{ output_format }}\n',
+const TITLES = { repo: '代码仓', topic: '检查主题', model: '模型' };
+const HELP = {
+  repo: '要扫描的代码仓。新建扫描任务时会带出这里的检查主题和目录，可临时修改。',
+  topic: '一类要检查的问题：L1 工具规则 + L2 规则 + 提示词。内置的“多线程”没被改过时会随版本自动更新。',
+  model: 'L2 直扫、L3 判别调用的大模型。一个都不配时，L2、L3 都用服务器本机的 codex。同一用途有多个时按名称顺序优先，失败自动切换。',
 };
 
+// ---------------------------------------------------------------- 通用表单字段
+
+// 字段：{ key, label, type: text|lines|checks|select|number|password|textarea, hint, options, required }
+function field(def, value, readonly) {
+  let input;
+  let read;
+  const options = typeof def.options === 'function' ? def.options() : def.options || [];
+  if (def.type === 'checks') {
+    const boxes = options.map(([v, text]) => {
+      const box = h('input', { type: 'checkbox', disabled: readonly });
+      box.checked = (value || []).includes(v);
+      return [v, box, h('label', { class: 'check' }, box, text)];
+    });
+    input = h('div', { class: 'checks' }, boxes.map(([, , label]) => label), boxes.length ? null : h('span', { class: 'muted small' }, '暂无可选项'));
+    read = () => boxes.filter(([, box]) => box.checked).map(([v]) => v);
+  } else if (def.type === 'select') {
+    input = h('select', { disabled: readonly }, options.map(([v, text]) => h('option', { value: v }, text)));
+    input.value = value ?? options[0]?.[0];
+    read = () => input.value;
+  } else if (def.type === 'lines' || def.type === 'textarea') {
+    input = h('textarea', { rows: def.rows || 3, readonly, class: def.code ? 'code-sm' : '', placeholder: def.placeholder || '' });
+    input.value = def.type === 'lines' ? (value || []).join('\n') : value || '';
+    read = () => (def.type === 'lines' ? lines(input.value) : input.value);
+  } else {
+    input = h('input', { type: def.type || 'text', readonly, placeholder: def.placeholder || '' });
+    input.value = value ?? '';
+    read = () => (def.type === 'number' ? Number(input.value) : input.value.trim());
+  }
+  const el = h('div', { class: 'field' },
+    h('div', { class: 'field-label' }, def.label, def.required && h('span', { class: 'req' }, ' *')),
+    h('div', { class: 'field-input' }, input, def.hint && h('div', { class: 'hint' }, typeof def.hint === 'function' ? def.hint(value) : def.hint)));
+  return { el, read };
+}
+
+function form(defs, body, readonly) {
+  const fields = defs.map((def) => [def.key, field(def, body[def.key] ?? def.default, readonly)]);
+  return {
+    el: h('div', { class: 'form' }, fields.map(([, f]) => f.el)),
+    read: () => Object.fromEntries(fields.map(([k, f]) => [k, f.read()])),
+  };
+}
+
+// ---------------------------------------------------------------- 代码仓、模型
+
+let topicNames = [];
+
+const REPO_FIELDS = [
+  { key: 'url', label: '仓库地址', required: true, placeholder: 'https://git.example.com/group/repo.git 或 git@...' },
+  { key: 'default_branch', label: '默认分支', default: 'master' },
+  { key: 'topics', label: '检查主题', type: 'checks', default: ['concurrency'], options: () => topicNames.map((t) => [t, t]) },
+  { key: 'build_command', label: '编译命令', placeholder: 'mvn -q -DskipTests compile', hint: 'SpotBugs、Infer 需要先编译；Infer 要求单条命令（不能有 && 或管道）。留空则跳过这两个工具。' },
+  { key: 'include', label: '扫描目录', type: 'lines', placeholder: '每行一个，如 order/', hint: '留空表示整仓。' },
+  { key: 'exclude', label: '排除目录', type: 'lines', placeholder: '**/test/**', hint: '支持通配符。' },
+  { key: 'browse_url', label: '代码浏览链接', placeholder: 'https://git.example.com/group/repo/blob/{commit}/{file}#L{line}', hint: '可选。填写后可以从问题直接跳到代码。' },
+];
+
+const MODEL_FIELDS = [
+  { key: 'use_for', label: '用于', type: 'checks', default: ['l2', 'l3'], options: [['l2', 'L2 直扫（找问题）'], ['l3', 'L3 判别（拦截非问题）']] },
+  { key: 'engine', label: '类型', type: 'select', options: [['codex', 'codex（Agent，可自行查代码）'], ['opencode', 'opencode（Agent）'], ['chat', 'OpenAI 兼容接口（只看给定代码）']], hint: 'L3 需要自行查阅代码，只能用 codex / opencode；OpenAI 兼容接口只能用于 L2。' },
+  { key: 'model', label: '模型名', placeholder: '如 gpt-5.5', hint: 'Agent 留空则用本机默认模型；OpenAI 兼容接口必填。' },
+  { key: 'base_url', label: '网关地址', placeholder: 'https://gateway.example.com/v1', hint: 'Agent 留空则用本机登录（如 ~/.codex）；OpenAI 兼容接口必填。' },
+  { key: 'api_key', label: 'API Key', type: 'password', hint: '只保存在服务端，页面上不显示；已设置时留空表示不修改。' },
+  { key: 'concurrency', label: '并发数', type: 'number', default: 4 },
+  { key: 'reasoning_effort', label: '推理强度', type: 'select', default: 'medium', options: [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高']] },
+];
+
+// ---------------------------------------------------------------- 检查主题
+
+const TOOLS = [['semgrep', 'Semgrep'], ['pmd', 'PMD'], ['spotbugs', 'SpotBugs'], ['infer', 'Infer']];
+const SEVERITY = [['high', '高'], ['medium', '中'], ['low', '低']];
+const SEVERITY_TEXT = Object.fromEntries(SEVERITY);
+
+const L1_FIELDS = [
+  { key: 'id', label: '规则 id', required: true },
+  { key: 'tool', label: '工具', type: 'select', options: TOOLS },
+  { key: 'ref', label: '检测器', type: 'textarea', code: true, rows: 3, hint: 'SpotBugs 填 bug pattern，Infer 填 bug_type，PMD 填 category/java/xxx.xml/规则名，Semgrep 填规则 YAML 全文。' },
+  { key: 'title', label: '标题' },
+  { key: 'category', label: '问题类别', hint: '与 L2 规则的类别一致时，同一位置的结果会合并为一个问题。' },
+  { key: 'severity', label: '严重度', type: 'select', options: SEVERITY, default: 'medium' },
+];
+
+const L2_FIELDS = [
+  { key: 'id', label: '规则 id', required: true },
+  { key: 'name', label: '名称', required: true },
+  { key: 'category', label: '问题类别' },
+  { key: 'severity', label: '严重度', type: 'select', options: SEVERITY, default: 'medium' },
+  { key: 'description', label: '说明', type: 'textarea', rows: 3, required: true },
+  { key: 'positive', label: '应报出的写法', type: 'textarea', code: true, rows: 4 },
+  { key: 'negative', label: '不应报出的写法', type: 'textarea', code: true, rows: 4 },
+  { key: 'hint', label: '提示', type: 'textarea', rows: 2 },
+];
+
+// 规则表：每行一条，勾选启用，点“编辑”展开表单
+function ruleTable(title, rules, defs, columns, readonly) {
+  const wrap = h('div', { class: 'rules' });
+  let editing = -1;
+  let editor = null;
+  const commit = () => { if (editor && editing >= 0) Object.assign(rules[editing], editor.read()); };
+  const draw = () => {
+    wrap.replaceChildren(
+      h('div', { class: 'row' }, h('h3', { class: 'grow' }, `${title}（${rules.filter((r) => r.enabled !== false).length} / ${rules.length} 启用）`),
+        !readonly && h('button', { type: 'button', onclick: () => { commit(); rules.push({ enabled: true }); editing = rules.length - 1; draw(); } }, '+ 添加规则')),
+      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, '启用'), columns.map(([t]) => h('th', {}, t)), h('th', {}, ''))),
+        h('tbody', {}, rules.flatMap((rule, index) => {
+          const box = h('input', { type: 'checkbox', disabled: readonly, onchange: () => { rule.enabled = box.checked; draw(); } });
+          box.checked = rule.enabled !== false;
+          const row = h('tr', { class: rule.enabled === false ? 'disabled' : '' }, h('td', {}, box), columns.map(([, f]) => h('td', {}, f(rule))),
+            h('td', { class: 'nowrap' },
+              h('button', { type: 'button', class: 'link', onclick: () => { commit(); editing = editing === index ? -1 : index; draw(); } }, editing === index ? '收起' : (readonly ? '查看' : '编辑')),
+              !readonly && h('button', { type: 'button', class: 'link danger', onclick: () => { if (confirm(`删除规则 ${rule.id || ''}？`)) { commit(); rules.splice(index, 1); editing = -1; draw(); } } }, '删除')));
+          if (index !== editing) return [row];
+          editor = form(defs, rule, readonly);
+          return [row, h('tr', { class: 'editing' }, h('td', { colspan: columns.length + 2 }, editor.el))];
+        }))));
+    if (editing < 0) editor = null;
+  };
+  draw();
+  return { el: wrap, commit };
+}
+
+function topicForm(body, readonly) {
+  const languages = body.languages || ['java'];
+  const basics = form([
+    { key: 'title', label: '显示名称', required: true },
+    { key: 'description', label: '说明', type: 'textarea', rows: 2 },
+    { key: 'reject_reasons', label: '驳回原因', type: 'lines', hint: '人工驳回问题时可选的原因，每行一个；L4 会按原因给出改进建议。' },
+  ], body, readonly);
+  const prefilter = form(languages.map((lang) => ({
+    key: lang, label: `预筛关键字（${lang}）`, type: 'lines', rows: 4,
+    hint: '文件中出现任意一个才做 L2 直扫，用来节省模型调用；留空表示所有文件都扫。L1 工具不受影响。',
+  })), body.prefilter || {}, readonly);
+  const l1 = ruleTable('L1 工具规则', (body.l1_rules = (body.l1_rules || []).map((r) => ({ ...r }))), L1_FIELDS, [
+    ['工具', (r) => Object.fromEntries(TOOLS)[r.tool] || r.tool], ['规则 id', (r) => h('code', {}, r.id || '')],
+    ['标题', (r) => r.title], ['类别', (r) => r.category], ['严重度', (r) => SEVERITY_TEXT[r.severity] || ''],
+  ], readonly);
+  const l2 = ruleTable('L2 规则', (body.l2_rules = (body.l2_rules || []).map((r) => ({ ...r }))), L2_FIELDS, [
+    ['规则 id', (r) => h('code', {}, r.id || '')], ['名称', (r) => r.name], ['类别', (r) => r.category],
+    ['严重度', (r) => SEVERITY_TEXT[r.severity] || ''],
+  ], readonly);
+  const attrsText = Object.entries(body.attrs || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+  const advanced = form([
+    { key: 'attrs', label: 'L2 额外输出字段', type: 'textarea', rows: 3, hint: '每行“字段名: 说明”，L2 会在结果的 attrs 中输出这些字段。' },
+    { key: 'l2_scan', label: 'L2 提示词', type: 'textarea', code: true, rows: 14, hint: 'Jinja2 模板，必须包含 {{ output_format }}。' },
+    { key: 'l3_judge', label: 'L3 提示词', type: 'textarea', code: true, rows: 14, hint: 'Jinja2 模板，必须包含 {{ output_format }}。' },
+  ], { attrs: attrsText, ...body.prompts }, readonly);
+  return {
+    el: h('div', {}, basics.el, prefilter.el, l1.el, l2.el,
+      h('details', { class: 'advanced' }, h('summary', {}, '高级：输出字段与提示词'), advanced.el)),
+    read: () => {
+      l1.commit();
+      l2.commit();
+      const adv = advanced.read();
+      return {
+        ...body, ...basics.read(), languages, prefilter: prefilter.read(),
+        // 每行“字段名: 说明”，说明里可以有逗号，只按换行分
+        attrs: Object.fromEntries(adv.attrs.split('\n').filter((line) => line.trim())
+          .map((line) => line.split(/[:：]/)).map(([k, ...v]) => [k.trim(), v.join(':').trim()])),
+        prompts: { l2_scan: adv.l2_scan, l3_judge: adv.l3_judge },
+      };
+    },
+  };
+}
+
+// ---------------------------------------------------------------- 页面
+
+function summary(kind, d) {
+  const b = d.body;
+  if (kind === 'repo') return `${(b.topics || []).join('、') || '未选主题'} · ${b.include?.length ? b.include.join(', ') : '整仓'}`;
+  if (kind === 'model') return `${b.use_for.map((x) => x.toUpperCase()).join(' + ')} · ${b.engine}${b.model ? ` · ${b.model}` : ''}`;
+  return `${b.title} · L1 ${b.l1_rules.filter((r) => r.enabled).length} 条 · L2 ${b.l2_rules.filter((r) => r.enabled).length} 条`;
+}
+
 export async function render(view) {
-  const kinds = await api('/api/configs/kinds');
-  const { revision } = await api('/api/configs/revision');
-  const editor = h('div', { class: 'card' }, h('p', { class: 'muted' }, '选择左侧配置查看；管理员可新建或修改。'));
+  topicNames = (await api('/api/configs/topic')).map((d) => d.name);
   const list = h('div', { class: 'list' });
+  const editor = h('div', { class: 'card' });
+  const help = h('p', { class: 'muted small' });
 
   async function loadList(selected) {
     const docs = await api(`/api/configs/${currentKind}`);
-    list.replaceChildren(...[
-      ...docs.map((d) => h('a', { href: 'javascript:void 0', class: d.name === selected ? 'active' : '', onclick: () => open(d.name) }, d.name)),
-      docs.length ? null : h('p', { class: 'muted small' }, '暂无'),
-      isAdmin() && h('button', { style: 'margin-top:10px;width:100%', onclick: () => openNew() }, '+ 新建'),
-    ].filter(Boolean));
+    if (currentKind === 'topic') topicNames = docs.map((d) => d.name);
+    help.textContent = HELP[currentKind];
+    list.replaceChildren(
+      ...docs.map((d) => h('a', { href: 'javascript:void 0', class: d.name === selected ? 'active' : '', onclick: () => open(d.name) },
+        h('div', {}, d.name), h('div', { class: 'small muted' }, summary(currentKind, d)))),
+      ...(docs.length ? [] : [h('p', { class: 'muted small' }, '暂无')]),
+      ...(isAdmin() ? [h('button', { style: 'margin-top:10px;width:100%', onclick: openNew }, `+ 新建${TITLES[currentKind]}`)] : []),
+    );
+    if (!selected) editor.replaceChildren(h('p', { class: 'muted' }, docs.length ? '选择左侧的一项查看或修改。' : ''));
+    return docs;
   }
 
-  function showEditor({ name, text, readonly, meta, isNew }) {
-    const nameInput = h('input', { value: name || '', placeholder: '名称（字母、数字、- _ .）', disabled: !isNew });
-    const area = h('textarea', { class: 'code', spellcheck: 'false', readonly: readonly || !isAdmin() }, '');
-    area.value = text;
+  function show(name, body, isNew, meta) {
+    const readonly = !isAdmin();
+    const nameInput = h('input', { value: name, placeholder: '字母、数字、- _ .', disabled: !isNew });
+    const content = currentKind === 'topic' ? topicForm(structuredClone(body), readonly)
+      : form(currentKind === 'repo' ? REPO_FIELDS : MODEL_FIELDS, body, readonly);
+    if (currentKind === 'model' && body.has_api_key) content.el.querySelector('input[type=password]').placeholder = '已设置';
     const save = async () => {
+      const target = nameInput.value.trim();
       try {
-        const res = await api(`/api/configs/${currentKind}/${encodeURIComponent(nameInput.value.trim())}`, { method: 'PUT', body: { yaml: area.value } });
-        toast(`已保存，配置版本 #${res.revision}`);
-        await loadList(nameInput.value.trim());
-        open(nameInput.value.trim());
+        const res = await api(`/api/configs/${currentKind}/${encodeURIComponent(target)}`, { method: 'PUT', body: { body: content.read() } });
+        toast(`已保存（配置版本 #${res.revision}）`);
+        await loadList(target);
+        open(target);
       } catch (err) { toast(err.message, true); }
     };
     const remove = async () => {
-      if (!confirm(`删除 ${currentKind}/${name}？删除也会生成新版本，可在历史中查看。`)) return;
-      try { await api(`/api/configs/${currentKind}/${encodeURIComponent(name)}`, { method: 'DELETE' }); await loadList(); editor.replaceChildren(); }
-      catch (err) { toast(err.message, true); }
+      if (!confirm(`删除${TITLES[currentKind]} ${name}？已完成的扫描任务不受影响。`)) return;
+      try { await api(`/api/configs/${currentKind}/${encodeURIComponent(name)}`, { method: 'DELETE' }); await loadList(); } catch (err) { toast(err.message, true); }
     };
     editor.replaceChildren(
-      h('div', { class: 'row', style: 'margin-bottom:10px' },
-        h('label', { class: 'grow' }, '名称', nameInput),
-        meta && h('span', { class: 'muted small' }, meta),
-        !readonly && isAdmin() && h('button', { class: 'primary', onclick: save }, '保存'),
-        !readonly && !isNew && isAdmin() && h('button', { class: 'danger', onclick: remove }, '删除'),
-        !isNew && h('button', { onclick: () => showHistory(name) }, '历史')),
-      area);
+      h('div', { class: 'form' }, h('div', { class: 'field' },
+        h('div', { class: 'field-label' }, '名称', h('span', { class: 'req' }, ' *')), h('div', { class: 'field-input' }, nameInput))),
+      content.el,
+      h('div', { class: 'row actions' },
+        !readonly && h('button', { class: 'primary', onclick: save }, '保存'),
+        !readonly && !isNew && h('button', { class: 'danger', onclick: remove }, '删除'),
+        meta && h('span', { class: 'muted small' }, meta)));
   }
 
-  async function open(name, rev) {
-    const doc = await api(`/api/configs/${currentKind}/${encodeURIComponent(name)}${rev ? `?revision=${rev}` : ''}`);
-    showEditor({ name, text: doc.yaml, readonly: !!rev, meta: `版本 #${doc.revision} · ${doc.author} · ${fmtTime(doc.created_at)}${rev ? '（历史版本，只读）' : ''}` });
-    [...list.querySelectorAll('a')].forEach((a) => a.classList.toggle('active', a.textContent === name));
+  // 新建检查主题时沿用已有主题的提示词和驳回原因，只需填写规则
+  async function openNew() {
+    let body = {};
+    if (currentKind === 'topic' && topicNames.length) {
+      const base = (await api(`/api/configs/topic/${encodeURIComponent(topicNames[0])}`)).body;
+      body = { languages: base.languages, reject_reasons: base.reject_reasons, prompts: base.prompts, attrs: base.attrs };
+    }
+    show('', body, true);
   }
 
-  function openNew() {
-    showEditor({ name: '', text: TEMPLATES[currentKind] || '', isNew: true });
+  async function open(name) {
+    const doc = await api(`/api/configs/${currentKind}/${encodeURIComponent(name)}`);
+    show(name, doc.body, false, `配置版本 #${doc.revision} · ${doc.author}`);
+    [...list.querySelectorAll('a')].forEach((a) => a.classList.toggle('active', a.firstChild.textContent === name));
   }
 
-  async function showHistory(name) {
-    const items = await api(`/api/configs/${currentKind}/${encodeURIComponent(name)}/history`);
-    editor.replaceChildren(h('h3', { style: 'margin-top:0' }, `${name} 的历史版本`), table([
-      ['版本', (i) => (i.deleted ? `#${i.revision}（删除）` : h('a', { href: 'javascript:void 0', onclick: () => open(name, i.revision) }, `#${i.revision}`))],
-      ['修改人', (i) => i.author], ['时间', (i) => fmtTime(i.created_at)],
-    ], items), h('button', { style: 'margin-top:12px', onclick: () => open(name) }, '返回当前版本'));
-  }
-
-  const tabs = h('div', { class: 'tabs' }, kinds.map((k) => h('button', {
-    class: k.kind === currentKind ? 'active' : '',
+  const tabs = h('div', { class: 'tabs' }, Object.entries(TITLES).map(([kind, title]) => h('button', {
+    class: kind === currentKind ? 'active' : '',
     onclick: (event) => {
-      currentKind = k.kind;
+      currentKind = kind;
       tabs.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
       event.target.classList.add('active');
-      editor.replaceChildren();
       loadList();
     },
-  }, k.title)));
+  }, title)));
 
-  const importInput = h('input', { type: 'file', accept: '.yaml,.yml', hidden: true, onchange: async () => {
-    const file = importInput.files[0];
-    if (!file) return;
-    try {
-      const res = await api('/api/configs/import', { method: 'POST', body: { yaml: await file.text() } });
-      toast(`已导入 ${res.saved} 项，配置版本 #${res.revision}`);
-      loadList();
-    } catch (err) { toast(err.message, true); }
-    importInput.value = '';
-  } });
-  const exportAll = async () => {
-    const text = await api('/api/configs/export');
-    const link = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/yaml' })), download: `configs-r${revision}.yaml` });
-    link.click();
-  };
-
-  view.append(
-    h('div', { class: 'row' }, h('h2', { class: 'grow' }, '配置中心'), h('span', { class: 'muted' }, `当前配置版本 #${revision}`),
-      h('button', { onclick: exportAll }, '导出 YAML'), isAdmin() && h('button', { onclick: () => importInput.click() }, '导入 YAML'), importInput),
-    tabs,
-    h('div', { class: 'layout' }, h('div', { class: 'card' }, list), editor));
+  view.append(h('h2', {}, '配置中心'), tabs, help, h('div', { class: 'layout' }, h('div', { class: 'card' }, list), editor));
   await loadList();
 }

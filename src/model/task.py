@@ -20,7 +20,7 @@ class Task(BaseModel):
     base_sha: str = ""
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
-    rulesets: list[str] = Field(default_factory=list)   # 临时指定，覆盖绑定
+    topics: list[str] = Field(default_factory=list)     # 检查主题
     config_revision: int
     eval_batch: str | None = None
     round: int = 1
@@ -66,6 +66,7 @@ class Issue(BaseModel):
     verdict: Verdict | None = None
     verdict_reason: str = ""
     evidence: list[dict[str, Any]] = Field(default_factory=list)   # [{file, line, note}]
+    scenario: str = ""                # L3 给出的触发场景与后果（判为有效时必填）
     fix: str = ""
     verdict_model: str = ""
     existing: bool = False         # 增量扫描中，上次全量已报出（存量）
