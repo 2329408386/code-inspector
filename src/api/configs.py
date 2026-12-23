@@ -1,13 +1,13 @@
 """配置中心：代码仓、检查主题、模型共用一套接口。登录用户可读，管理员可写，每次写入生成新的配置版本。
 
-模型的 api_key 不返回给前端（返回 has_api_key），保存时留空表示不修改。
+模型每个 key 的 api_key 不返回给前端（返回 has_api_key），保存时留空表示沿用同名 key 已保存的值。
 """
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ValidationError
 
-from ..model.config import KINDS, SECRET_FIELDS, validate_doc
+from ..model.config import KINDS, validate_doc
 from .deps import AdminUser, CurrentUser, RuntimeDep
 
 router = APIRouter()
@@ -18,7 +18,7 @@ class ConfigWrite(BaseModel):
 
 
 class ModelTest(BaseModel):
-    name: str = ""                 # 已保存的模型名；api_key 留空时用它已保存的密钥
+    name: str = ""                 # 已保存的模型名；key 的 api_key 留空时用它同名 key 已保存的值
     body: dict
 
 
@@ -28,14 +28,27 @@ def _check_kind(kind: str) -> None:
 
 
 def _mask(doc: dict) -> dict:
-    """返回给前端的配置：补齐新增字段的默认值，去掉密钥（只返回 has_<字段>）。"""
+    """返回给前端的配置：补齐新增字段的默认值（旧格式转成新格式），去掉密钥（只返回 has_api_key）。"""
     try:
         body = validate_doc(doc["kind"], doc["name"], doc["body"]).model_dump(exclude={"name"})
     except (ValidationError, ValueError):     # 旧版本保存的不合法配置原样返回，由用户在表单里修正
         body = dict(doc["body"])
-    for field in SECRET_FIELDS.get(doc["kind"], ()):
-        body[f"has_{field}"] = bool(body.pop(field, ""))
+    if doc["kind"] == "model":
+        body.pop("api_key", None)
+        body["keys"] = [{k: v for k, v in key.items() if k != "api_key"} | {"has_api_key": bool(key.get("api_key"))}
+                        for key in body.get("keys") or [] if isinstance(key, dict)]
     return doc | {"body": body}
+
+
+def _saved_keys(current: dict | None) -> dict[str, str]:
+    """已保存的模型各 key 的 api_key（按 key 名称）；兼容旧的单 key 格式。"""
+    if not current:
+        return {}
+    try:
+        route = validate_doc("model", current["name"], current["body"])
+    except (ValidationError, ValueError):
+        return {}
+    return {key.name: key.api_key for key in route.keys}
 
 
 @router.get("/configs/kinds")
@@ -72,10 +85,15 @@ def get_config(kind: str, name: str, _: CurrentUser, runtime: RuntimeDep) -> dic
 def _validated(kind: str, name: str, body: dict, runtime) -> BaseModel:
     """校验表单提交的配置；密钥字段留空时沿用已保存的值。"""
     data = {k: v for k, v in body.items() if k != "name" and not k.startswith("has_")}
-    current = runtime.configs.get(kind, name) if name else None
-    for field in SECRET_FIELDS.get(kind, ()):
-        if not data.get(field) and current:
-            data[field] = current["body"].get(field, "")
+    if kind == "model":
+        if "keys" not in data and ("api_key" in data or "concurrency" in data):     # 旧格式：单个 key
+            data["keys"] = [{"name": "key-1", "api_key": data.pop("api_key", ""), "concurrency": data.pop("concurrency", 2)}]
+        if isinstance(data.get("keys"), list):
+            # api_key 留空：沿用已保存的同名 key（改了名称时前端带 saved_as 指向原名）
+            saved = _saved_keys(runtime.configs.get(kind, name) if name else None)
+            data["keys"] = [{k: v for k, v in key.items() if k not in ("has_api_key", "saved_as")}
+                            | ({} if key.get("api_key") else {"api_key": saved.get(key.get("saved_as") or key.get("name"), "")})
+                            for key in data["keys"] if isinstance(key, dict)]
     try:
         return validate_doc(kind, name or "probe", data)
     except ValidationError as exc:

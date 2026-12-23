@@ -234,3 +234,6 @@ button.ok:hover { background: var(--ok-soft); }
   .funnel, .info-grid, .task-form, .grid-2 { grid-template-columns: 1fr 1fr; }
   .layout { grid-template-columns: 1fr; }
 }
+table.keys td { padding: 6px 8px 6px 0; border: 0; vertical-align: middle; }
+table.keys th { padding: 0 8px 6px 0; border: 0; }
+table.keys tbody tr:hover td { background: none; }

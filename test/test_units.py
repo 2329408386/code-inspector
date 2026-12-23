@@ -191,7 +191,7 @@ def test_pool_failover_and_cooldown(monkeypatch):
     calls.clear()
     pool.call([a, b], fn)
     assert calls == [("b", "http://b/v1")]   # 冷却期间先试 b
-    assert not pool.health()["a"]["available"]
+    assert not pool.health()["a/key-1"]["available"]
     now[0] += llm.COOLDOWN_SECONDS + 1
     calls.clear()
     pool.call([a, b], fn)
@@ -214,18 +214,52 @@ def test_path_resolver(tmp_path):
 def test_pool_overflow_by_priority():
     """优先用排前面的模型，并发满了分给下一个。"""
     pool = ModelPool()
-    a = ModelRoute(name="a", concurrency=1)
-    b = ModelRoute(name="b", concurrency=1)
+    a = ModelRoute(name="a", keys=[{"name": "k", "concurrency": 1}])
+    b = ModelRoute(name="b", priority=2, keys=[{"name": "k", "concurrency": 1}])
     assert pool.call([a, b], lambda r, g: r.name) == (a, "a")
-    pool._slot(a).semaphore.acquire()                  # a 的并发占满
+    held = pool._acquire([(a, a.keys[0])])             # a 的并发占满
     assert pool.call([a, b], lambda r, g: r.name) == (b, "b")
-    pool._slot(a).semaphore.release()
+    pool._release(held)
     assert pool.call([a, b], lambda r, g: r.name) == (a, "a")
+
+
+def test_pool_spreads_over_keys_and_waits():
+    """同一优先级内按空闲并发最多的 key 分配；全部占满时等待任意一个空出来。"""
+    import threading
+
+    pool = ModelPool()
+    a = ModelRoute(name="a", keys=[{"name": "k1", "api_key": "s1", "concurrency": 2},
+                                   {"name": "k2", "api_key": "s2", "concurrency": 2},
+                                   {"name": "off", "concurrency": 5, "enabled": False}])
+    b = ModelRoute(name="b", keys=[{"name": "k1", "concurrency": 1}])            # 同级的另一个模型
+    assert (a.capacity, len(a.active_keys)) == (4, 2)
+    slots = [(r, k) for r in (a, b) for k in r.active_keys]
+    taken = [pool._acquire(slots) for _ in range(5)]
+    assert [f"{r.name}/{k.name}" for r, k in taken] == ["a/k1", "a/k2", "b/k1", "a/k1", "a/k2"]
+    got = []
+    waiter = threading.Thread(target=lambda: got.append(pool.call([a, b], lambda r, g: g.slot)))
+    waiter.start()
+    waiter.join(0.3)
+    assert waiter.is_alive()                          # 全满，排队
+    pool._release(taken[1])                           # a/k2 空出一个
+    waiter.join(2)
+    assert got == [(a, "a/k2")]
+    assert ModelPool.gateway(a, a.keys[1]).api_key == "s2"
+
+
+def test_model_route_keys():
+    old = ModelRoute.model_validate({"name": "m", "api_key": "sk", "concurrency": 3})     # 旧格式
+    assert [(k.name, k.api_key, k.concurrency) for k in old.keys] == [("key-1", "sk", 3)]
+    assert ModelRoute(name="d").capacity == 2                                            # 默认一个 key，并发 2
+    with pytest.raises(ValueError):
+        ModelRoute(name="x", keys=[{"name": "k"}, {"name": "k"}])                        # 名称重复
+    with pytest.raises(ValueError):
+        ModelRoute(name="x", keys=[{"name": "k", "enabled": False}])                     # 至少启用一个
 
 
 def test_pool_gateway():
-    gw = ModelPool.gateway(ModelRoute(name="b", engine="codex", base_url="http://b/v1/", api_key="kb"))
-    assert (gw.base_url, gw.api_key) == ("http://b/v1", "kb") and gw.configured
+    gw = ModelPool.gateway(ModelRoute(name="b", engine="codex", base_url="http://b/v1/", keys=[{"name": "k", "api_key": "kb"}]))
+    assert (gw.base_url, gw.api_key, gw.slot) == ("http://b/v1", "kb", "b/k") and gw.configured
     with pytest.raises(ValueError):
         ModelRoute(name="c", engine="chat", model="m")             # chat 必须有地址
 

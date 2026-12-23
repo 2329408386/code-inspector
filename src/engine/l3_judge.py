@@ -26,7 +26,6 @@ LOGGER = logging.getLogger(__name__)
 
 
 L3_BATCH_SIZE = 8
-L3_CONCURRENCY = 8             # 线程数上限；实际并发由各模型的并发度决定
 CALL_TIMEOUT = 1800            # 单次会话最长秒数
 VERDICTS = ("valid", "uncertain", "invalid")
 SEVERITIES = ("high", "medium", "low")      # low 只出现在旧数据中：现在影响轻微的直接拦截
@@ -115,7 +114,7 @@ class L3Stage(Stage):
                    for i in range(0, len(items), L3_BATCH_SIZE)]
         same_as: dict[str, str] = {}           # 各批次认定的同一根因：指纹 → 同根因的另一个指纹
         tick = ctx.counter("l3", len(batches))
-        with ThreadPoolExecutor(L3_CONCURRENCY) as pool:
+        with ThreadPoolExecutor(max(1, min(len(batches), ctx.capacity("l3")))) as pool:
             outcomes = list(pool.map(lambda pair: tick(self._judge(ctx, pair[0], pair[1], indexed, same_as)),
                                      enumerate(batches)))
         if ctx.cancelled() or "cancelled" in outcomes:

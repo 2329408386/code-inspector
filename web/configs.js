@@ -7,7 +7,7 @@ const TITLES = { repo: '代码仓', topic: '检查主题', model: '模型' };
 const HELP = {
   repo: '要扫描的代码仓。新建扫描任务时会带出这里的检查主题和目录，可临时修改。',
   topic: '一类要检查的问题：L1 工具规则 + L2 规则 + 提示词。内置的“多线程”没被改过时会随版本自动更新。',
-  model: '模型是全局的，所有代码仓共用，不按代码仓绑定。同一层（L2 或 L3）有多个模型时：按优先级先用排前面的，它的并发满了就分给下一个；调用失败自动换下一个，连续失败 2 次的冷却 5 分钟。一个都不配时，L2、L3 都用服务器本机的 codex。',
+  model: '模型是全局的，所有代码仓共用。一个模型可以配多个 API Key，每个 key 单独设置并发数（如公司网关每个 key 只允许 2 个并发）；所有启用的 key 一起分担调用，总并发越大 L2 / L3 越快。分配：按优先级先用排前面的，同级的 key 之间均匀分摊，都满了排队；调用失败换别的 key 或模型，连续失败 2 次的 key 冷却 5 分钟。一个都不配时，L2、L3 都用服务器本机的 codex。',
 };
 
 // ---------------------------------------------------------------- 通用表单字段
@@ -29,6 +29,8 @@ function field(def, value, readonly) {
     input = h('select', { disabled: readonly }, options.map(([v, text]) => h('option', { value: v }, text)));
     input.value = value ?? options[0]?.[0];
     read = () => (typeof options[0]?.[0] === 'number' ? Number(input.value) : input.value);
+  } else if (def.type === 'keys') {
+    ({ el: input, read } = keysEditor(value || [], readonly));
   } else if (def.type === 'lines' || def.type === 'textarea') {
     input = h('textarea', { rows: def.rows || 3, readonly, class: def.code ? 'code-sm' : '', placeholder: def.placeholder || '' });
     input.value = def.type === 'lines' ? (value || []).join('\n') : value || '';
@@ -71,11 +73,49 @@ const MODEL_FIELDS = [
   { key: 'engine', label: '类型', type: 'select', options: [['codex', 'codex（Agent，可自行查代码）'], ['opencode', 'opencode（Agent）'], ['chat', 'OpenAI 兼容接口（只看给定代码）']], hint: 'L3 需要自行查阅代码，只能用 codex / opencode；OpenAI 兼容接口只能用于 L2。' },
   { key: 'model', label: '模型名', placeholder: '如 gpt-5.5', hint: 'Agent 留空则用本机默认模型；OpenAI 兼容接口必填。' },
   { key: 'base_url', label: '网关地址', placeholder: 'https://gateway.example.com/v1', hint: 'Agent 留空则用本机登录（如 ~/.codex）；OpenAI 兼容接口必填。' },
-  { key: 'api_key', label: 'API Key', type: 'password', hint: '只保存在服务端，页面上不显示；已设置时留空表示不修改。' },
-  { key: 'concurrency', label: '并发数', type: 'number', default: 4, hint: '同时进行的调用数；满了之后新的调用分给下一个模型。' },
-  { key: 'priority', label: '优先级', type: 'select', default: 1, options: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n === 1 ? '1（最高）' : String(n)]), hint: '同一层有多个模型时数字小的先用；同级按名称排序。' },
+  { key: 'keys', label: 'API Key', type: 'keys', hint: '每个 key 的并发数按网关的限制填写；密钥只保存在服务端，页面上不显示，留空表示不修改。Agent 留空则用本机登录。' },
+  { key: 'priority', label: '优先级', type: 'select', default: 1, options: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n === 1 ? '1（最高）' : String(n)]), hint: '数字小的先用，满了才用下一级。想让几个模型一起分担，设成同一优先级。' },
   { key: 'reasoning_effort', label: '推理强度', type: 'select', default: 'medium', options: [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高']] },
 ];
+
+// 模型的 key 列表：名称、密钥、并发数、启用；改名时带上 saved_as，服务端据此沿用已保存的密钥
+function keysEditor(value, readonly) {
+  const rows = (value.length ? value : [{ name: 'key-1', concurrency: 2, enabled: true }])
+    .map((k) => ({ ...k, api_key: '', saved_as: k.has_api_key ? k.name : undefined }));
+  const body = h('tbody');
+  const total = h('span', { class: 'small muted' });
+  const sum = () => {
+    const on = rows.filter((r) => r.enabled !== false);
+    total.textContent = `启用 ${on.length} 个 key，总并发 ${on.reduce((n, r) => n + (Number(r.concurrency) || 0), 0)}`;
+  };
+  const draw = () => {
+    body.replaceChildren(...rows.map((row, i) => {
+      const name = h('input', { value: row.name, readonly, style: 'width:130px' });
+      name.addEventListener('input', () => { row.name = name.value.trim(); });
+      const secret = h('input', { type: 'password', readonly, autocomplete: 'new-password', style: 'width:100%',
+        placeholder: row.has_api_key ? '已设置，留空表示不修改' : '填写密钥（Agent 可留空用本机登录）' });
+      secret.addEventListener('input', () => { row.api_key = secret.value.trim(); });
+      const conc = h('input', { type: 'number', min: 1, max: 64, value: row.concurrency ?? 2, readonly, style: 'width:80px' });
+      conc.addEventListener('input', () => { row.concurrency = Number(conc.value); sum(); });
+      const on = h('input', { type: 'checkbox', disabled: readonly });
+      on.checked = row.enabled !== false;
+      on.addEventListener('change', () => { row.enabled = on.checked; sum(); });
+      return h('tr', {}, h('td', {}, name), h('td', {}, secret), h('td', {}, conc), h('td', {}, on),
+        h('td', {}, !readonly && rows.length > 1 && h('button', { type: 'button', class: 'link danger', onclick: () => { rows.splice(i, 1); draw(); } }, '删除')));
+    }));
+    sum();
+  };
+  const nextName = () => { let n = rows.length + 1; while (rows.some((r) => r.name === `key-${n}`)) n += 1; return `key-${n}`; };
+  draw();
+  return {
+    el: h('div', {},
+      h('table', { class: 'keys' }, h('thead', {}, h('tr', {}, ['名称', '密钥', '并发', '启用', ''].map((t) => h('th', {}, t)))), body),
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        !readonly && h('button', { type: 'button', class: 'small-btn', onclick: () => { rows.push({ name: nextName(), concurrency: 2, enabled: true }); draw(); } }, '+ 添加 key'),
+        total)),
+    read: () => rows.map(({ has_api_key: _, ...r }) => r),
+  };
+}
 
 // ---------------------------------------------------------------- 检查主题
 
@@ -179,7 +219,10 @@ function topicForm(body, readonly) {
 function summary(kind, d) {
   const b = d.body;
   if (kind === 'repo') return `${(b.topics || []).join('、') || '未选主题'} · ${b.include?.length ? b.include.join(', ') : '整仓'}`;
-  if (kind === 'model') return `${b.use_for.map((x) => x.toUpperCase()).join(' + ')} · 优先级 ${b.priority} · ${b.engine}${b.model ? ` · ${b.model}` : ''}`;
+  if (kind === 'model') {
+    const on = (b.keys || []).filter((k) => k.enabled !== false);
+    return `${b.use_for.map((x) => x.toUpperCase()).join(' + ')} · 优先级 ${b.priority} · ${b.engine}${b.model ? ` · ${b.model}` : ''} · ${on.length} 个 key，并发 ${on.reduce((n, k) => n + k.concurrency, 0)}`;
+  }
   return `${b.title} · L1 ${b.l1_rules.filter((r) => r.enabled).length} 条 · L2 ${b.l2_rules.filter((r) => r.enabled).length} 条`;
 }
 
@@ -208,16 +251,16 @@ export async function render(view) {
     const nameInput = h('input', { value: name, placeholder: '字母、数字、- _ .', disabled: !isNew });
     const content = currentKind === 'topic' ? topicForm(structuredClone(body), readonly)
       : form(currentKind === 'repo' ? REPO_FIELDS : MODEL_FIELDS, body, readonly);
-    if (currentKind === 'model' && body.has_api_key) content.el.querySelector('input[type=password]').placeholder = '已设置';
-    const result = h('span', { class: 'small' });
+    const result = h('div', { class: 'small' });
     const test = async (event) => {
       event.target.disabled = true;
       result.className = 'small muted';
-      result.textContent = '测试中…（Agent 可能需要几十秒）';
+      result.textContent = '测试中…（每个启用的 key 各发一次请求，Agent 可能需要几十秒）';
       try {
         const res = await api('/api/configs/model-test', { method: 'POST', body: { name: isNew ? '' : name, body: content.read() } });
-        result.className = `small ${res.ok ? 'ok-text' : 'bad-text'}`;
-        result.textContent = res.ok ? `可用，${res.seconds}s，回复：${res.reply}` : `不可用（${res.seconds}s）：${res.error}`;
+        result.className = 'small';
+        result.replaceChildren(...res.results.map((r) => h('div', { class: r.ok ? 'ok-text' : 'bad-text' },
+          `${r.key}：${r.ok ? `可用，${r.seconds}s，回复：${r.reply}` : `不可用（${r.seconds}s）：${r.error}`}`)));
       } catch (err) {
         result.className = 'small bad-text';
         result.textContent = err.message;

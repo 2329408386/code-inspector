@@ -29,13 +29,22 @@ class Repo(BaseModel):
     browse_url: str = ""
 
 
+class ModelKey(BaseModel):
+    """模型的一个 API Key。公司网关通常按 key 限并发，每个 key 单独设置并发数，模型池按 key 分配调用。"""
+
+    name: str = Field(min_length=1, max_length=40)   # 便于识别，如 key-1、team-a
+    api_key: str = ""              # 为空：codex / opencode 用 CLI 本机的登录；存在服务端，接口不返回
+    concurrency: int = Field(default=2, ge=1, le=64)
+    enabled: bool = True
+
+
 class ModelRoute(BaseModel):
-    """模型：L2 / L3 调用的大模型，全局共用（不按代码仓绑定）。同一层有多个时：按优先级选并发没满的，
-    满了溢出到下一个，调用失败换下一个，连续失败的冷却 5 分钟（见 util/llm.py ModelPool.call）。
+    """模型：L2 / L3 调用的大模型，全局共用（不按代码仓绑定）。一个模型可以配多个 key，每个 key 有自己的并发数；
+    模型池以“模型 × key”为单位分配：按优先级选，同级挑空闲并发最多的 key，满了溢出到下一级，
+    调用失败换别的 key / 模型，连续失败的 key 冷却 5 分钟（见 util/llm.py ModelPool.call）。
 
     engine 为 chat 时调用 OpenAI 兼容接口（需要 base_url）；codex / opencode 时运行 Agent CLI，
     base_url 为空则用 CLI 本机的登录与配置（如 ~/.codex）。一个模型也没配时，L2、L3 都用本机 codex。
-    api_key 存在服务端，接口不返回。
     """
 
     name: str
@@ -43,13 +52,27 @@ class ModelRoute(BaseModel):
     engine: Literal["chat", "codex", "opencode"] = "codex"
     model: str = ""                # 为空表示用 CLI 本机配置的默认模型（chat 必填）
     base_url: str = Field(default="", pattern=r"^(https?://\S+)?$")
-    api_key: str = ""
-    concurrency: int = Field(default=4, ge=1, le=64)
-    priority: int = Field(default=1, ge=1, le=9)   # 同一层有多个模型时数字小的优先，同级按名称
+    keys: list[ModelKey] = Field(default_factory=lambda: [ModelKey(name="key-1")], min_length=1)
+    priority: int = Field(default=1, ge=1, le=9)   # 同一层有多个模型时数字小的优先，同级按空闲并发分配
     reasoning_effort: Literal["low", "medium", "high", "xhigh"] = "medium"
 
+    @model_validator(mode="before")
+    @classmethod
+    def _single_key(cls, data: object) -> object:
+        """旧版本每个模型只有一个 api_key 和 concurrency，读取时转成只有一个 key 的列表。"""
+        if isinstance(data, dict) and "keys" not in data and ("api_key" in data or "concurrency" in data):
+            data = dict(data)
+            data["keys"] = [{"name": "key-1", "api_key": data.pop("api_key", ""),
+                             "concurrency": data.pop("concurrency", 2)}]
+        return data
+
     @model_validator(mode="after")
-    def _check_chat(self) -> ModelRoute:
+    def _check(self) -> ModelRoute:
+        names = [k.name for k in self.keys]
+        if len(set(names)) != len(names):
+            raise ValueError("key 的名称不能重复")
+        if not any(k.enabled for k in self.keys):
+            raise ValueError("至少启用一个 key")
         if self.engine == "chat":
             if not self.base_url or not self.model:
                 raise ValueError("OpenAI 兼容接口需要填写网关地址和模型名")
@@ -57,13 +80,21 @@ class ModelRoute(BaseModel):
                 raise ValueError("L3 需要自行查阅代码，只能用 codex / opencode")
         return self
 
+    @property
+    def active_keys(self) -> list[ModelKey]:
+        return [k for k in self.keys if k.enabled]
+
+    @property
+    def capacity(self) -> int:
+        """所有启用的 key 的并发数之和。"""
+        return sum(k.concurrency for k in self.active_keys)
+
 
 KINDS: dict[str, tuple[str, type[BaseModel]]] = {
     "repo": ("代码仓", Repo),
     "topic": ("检查主题", Topic),
     "model": ("模型", ModelRoute),
 }
-SECRET_FIELDS = {"model": ("api_key",)}       # 接口不返回、留空表示不修改的字段
 
 
 def validate_doc(kind: str, name: str, body: dict) -> BaseModel:

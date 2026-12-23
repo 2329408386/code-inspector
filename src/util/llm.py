@@ -1,7 +1,7 @@
-"""模型调用：路由池（并发槽位、失败切换与冷却）、OpenAI 兼容对话接口、输出解析与提示词渲染。
+"""模型调用：模型池（按 key 的并发槽位、失败切换与冷却）、OpenAI 兼容对话接口、输出解析与提示词渲染。
 
-路由配置本身在配置中心（类型 model），随配置版本走；这里只保存进程内的运行时状态，
-按路由名称记账，配置修改后并发度立即生效。
+模型配置本身在配置中心（类型 model），随配置版本走；这里只保存进程内的运行时状态，
+按“模型/key”记账（同一个 key 被多个任务同时使用时共享并发），配置修改后并发数立即生效。
 """
 from __future__ import annotations
 
@@ -16,10 +16,11 @@ from typing import TypeVar
 import httpx
 from jinja2 import Environment, StrictUndefined
 
-from ..model.config import ModelRoute
+from ..model.config import ModelKey, ModelRoute
 
 LOGGER = logging.getLogger(__name__)
-FAILURE_THRESHOLD = 2          # 连续失败多少次后判定路由异常
+FAILURE_THRESHOLD = 2          # 连续失败多少次后判定这个 key 异常
+MAX_FAILOVER = 4               # 一次调用最多换几个 key / 模型
 COOLDOWN_SECONDS = 300.0       # 判定异常后的冷却时间，到期后重新优先尝试
 CHAT_ATTEMPTS = 2
 _clock = time.monotonic
@@ -39,6 +40,7 @@ class ModelCancelled(RuntimeError):
 class Gateway:
     base_url: str = ""
     api_key: str = ""
+    slot: str = ""                 # “模型/key”，记账和日志用
 
     @property
     def configured(self) -> bool:
@@ -53,87 +55,109 @@ class _Health:
 
 
 @dataclass
-class _Slot:
+class _Usage:
     size: int
-    semaphore: threading.BoundedSemaphore = field(init=False)
+    used: int = 0
 
-    def __post_init__(self) -> None:
-        self.semaphore = threading.BoundedSemaphore(self.size)
+
+Slot = tuple[ModelRoute, ModelKey]
+
+
+def slot_name(route: ModelRoute, key: ModelKey) -> str:
+    return f"{route.name}/{key.name}"
 
 
 class ModelPool:
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._slots: dict[str, _Slot] = {}
+        self._cond = threading.Condition()
+        self._usage: dict[str, _Usage] = {}
         self._health: dict[str, _Health] = {}
 
     @staticmethod
-    def gateway(route: ModelRoute) -> Gateway:
-        """路由的网关；codex / opencode 未填地址时为空网关，表示用 CLI 本机的登录与配置。"""
-        return Gateway(route.base_url.rstrip("/"), route.api_key)
+    def gateway(route: ModelRoute, key: ModelKey | None = None) -> Gateway:
+        """某个 key 的网关；codex / opencode 未填地址时为空网关，表示用 CLI 本机的登录与配置。"""
+        key = key or route.active_keys[0]
+        return Gateway(route.base_url.rstrip("/"), key.api_key, slot_name(route, key))
 
-    def _cooling(self, route: ModelRoute) -> bool:
-        with self._lock:
-            return self._health.get(route.name, _Health()).down_until > _clock()
+    def _cooling(self, name: str) -> bool:
+        return self._health.get(name, _Health()).down_until > _clock()
 
-    def _slot(self, route: ModelRoute) -> _Slot:
-        with self._lock:
-            slot = self._slots.get(route.name)
-            if slot is None or slot.size != route.concurrency:
-                slot = self._slots[route.name] = _Slot(route.concurrency)
-            return slot
+    def _free(self, slot: Slot) -> int:
+        route, key = slot
+        usage = self._usage.setdefault(slot_name(route, key), _Usage(key.concurrency))
+        usage.size = key.concurrency                       # 配置改了并发数立即生效
+        return usage.size - usage.used
 
-    def _acquire(self, routes: list[ModelRoute]) -> ModelRoute:
-        """按优先级取第一个有空闲并发槽位的模型；都满时等待优先级最高的。冷却中的只在没有健康模型时使用。"""
-        healthy = [r for r in routes if not self._cooling(r)] or routes
-        for route in healthy:
-            if self._slot(route).semaphore.acquire(blocking=False):
-                return route
-        self._slot(healthy[0]).semaphore.acquire()
-        return healthy[0]
+    def _acquire(self, slots: list[Slot]) -> Slot:
+        """按优先级分组，在第一个有空闲的组里挑空闲并发最多的 key（同样多时挑正在用得少的，再取排前面的），
+        让调用均匀分摊到各个 key；冷却中的只在没有健康的 key 时使用。
+        全部占满时等待，任何一个 key 空出来就重新挑。"""
+        with self._cond:
+            while True:
+                healthy = [s for s in slots if not self._cooling(slot_name(*s))] or slots
+                for priority in sorted({route.priority for route, _ in healthy}):
+                    group = [s for s in healthy if s[0].priority == priority]
+                    free, _, index = max((self._free(s), -self._usage[slot_name(*s)].used, -i)
+                                         for i, s in enumerate(group))
+                    if free > 0:
+                        slot = group[-index]
+                        self._usage[slot_name(*slot)].used += 1
+                        return slot
+                self._cond.wait(timeout=5)
 
-    def report(self, route: ModelRoute, error: str | None) -> None:
-        with self._lock:
+    def _release(self, slot: Slot) -> None:
+        with self._cond:
+            self._usage[slot_name(*slot)].used -= 1
+            self._cond.notify_all()
+
+    def report(self, name: str, error: str | None) -> None:
+        """记录某个“模型/key”的一次结果：成功清除失败记录，连续失败达到阈值后冷却。"""
+        with self._cond:
             if error is None:
-                self._health.pop(route.name, None)
+                self._health.pop(name, None)
                 return
-            health = self._health.setdefault(route.name, _Health())
+            health = self._health.setdefault(name, _Health())
             health.failures += 1
             health.last_error = error[:500]
             if health.failures >= FAILURE_THRESHOLD:
                 if health.down_until <= _clock():
-                    LOGGER.warning("模型路由 %s 冷却 %.0fs：%s", route.name, COOLDOWN_SECONDS, error)
+                    LOGGER.warning("模型 key %s 冷却 %.0fs：%s", name, COOLDOWN_SECONDS, error)
                 health.down_until = _clock() + COOLDOWN_SECONDS
 
     def health(self) -> dict[str, dict]:
         now = _clock()
-        with self._lock:
+        with self._cond:
             return {name: {"available": h.down_until <= now, "failures": h.failures, "last_error": h.last_error,
                            "retry_in_seconds": max(0, round(h.down_until - now))}
                     for name, h in self._health.items()}
 
     def call(self, routes: list[ModelRoute], fn: Callable[[ModelRoute, Gateway], T]) -> tuple[ModelRoute, T]:
         """调用一次模型。分配规则：
-        1. 按优先级（数字小的优先，同级按名称）选第一个并发没满的模型；都满时排队等优先级最高的；
-        2. 调用失败（ModelUnavailable）换下一个还没试过的模型；全部失败抛出最后的错误；
-        3. 连续失败 2 次的模型冷却 5 分钟，期间只在没有健康模型时使用。
+        1. 每个模型的每个启用的 key 是一个分配单位，并发数按 key 计；
+        2. 按优先级（数字小的优先）分组，组内选空闲并发最多的 key，均匀分摊；这一组都满了溢出到下一组；
+           全部占满时排队，任何一个 key 空出来就分给它；
+        3. 调用失败（ModelUnavailable）换一个还没试过的 key / 模型，最多换 MAX_FAILOVER 次，仍失败抛出最后的错误；
+        4. 连续失败 2 次的 key 冷却 5 分钟，期间只在没有健康的 key 时使用。
         """
-        if not routes:
+        remaining: list[Slot] = [(route, key) for route in routes for key in route.active_keys]
+        if not remaining:
             raise ModelUnavailable("没有可用的模型")
-        remaining = list(routes)
         error: ModelUnavailable | None = None
-        while remaining:
-            route = self._acquire(remaining)
-            remaining.remove(route)
+        for _ in range(MAX_FAILOVER):
+            if not remaining:
+                break
+            slot = self._acquire(remaining)
+            remaining.remove(slot)
+            route, key = slot
             try:
-                result = fn(route, self.gateway(route))
+                result = fn(route, self.gateway(route, key))
             except ModelUnavailable as exc:
-                self.report(route, str(exc))
+                self.report(slot_name(route, key), str(exc))
                 error = exc
                 continue
             finally:
-                self._slot(route).semaphore.release()
-            self.report(route, None)
+                self._release(slot)
+            self.report(slot_name(route, key), None)
             return route, result
         raise error  # type: ignore[misc]
 

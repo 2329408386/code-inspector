@@ -91,6 +91,10 @@ class Context:
             return value
         return tick
 
+    def capacity(self, layer: str) -> int:
+        """某层所有模型、所有启用的 key 的并发数之和：L2 / L3 的线程数按它来，key 越多并行度越高。"""
+        return sum(route.capacity for route in self.routes(layer))
+
     def read(self, path: str) -> str:
         assert self.workdir is not None
         return (self.workdir / path).read_text(encoding="utf-8", errors="replace")
@@ -129,12 +133,14 @@ def ask(ctx: Context, call: Invoke, *, layer: str, label: str, log_name: str, pr
     调用本身失败（ModelUnavailable）由模型池换下一个模型；全部失败时抛出。
     """
     def attempt(route: ModelRoute, gateway: Gateway) -> T | None:
+        slot = (gateway.slot or route.name).replace("/", "_")
         for n in (1, 2):
             started = time.monotonic()
-            record = dict(layer=layer, label=label, route=route.name, engine=route.engine, model=route.model)
+            record = dict(layer=layer, label=label, route=gateway.slot or route.name, engine=route.engine,
+                          model=route.model)
             try:
                 reply = call(route, gateway, prompt + (retry_hint if n > 1 else ""), system=system,
-                             workdir=ctx.workdir, log_prefix=ctx.work_root / layer / f"{log_name}-{route.name}-{n}",
+                             workdir=ctx.workdir, log_prefix=ctx.work_root / layer / f"{log_name}-{slot}-{n}",
                              cancelled=ctx.cancelled, timeout=timeout)
             except ModelUnavailable as exc:
                 ctx.record_call(**record, ok=False, error=str(exc), duration=time.monotonic() - started)

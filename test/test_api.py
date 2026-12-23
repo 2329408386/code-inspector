@@ -46,23 +46,33 @@ def test_config_api_validation(client, admin):
 
 
 def test_model_api_key_hidden_and_kept(client, admin):
-    body = {"use_for": ["l2"], "engine": "chat", "model": "m", "base_url": "http://gw/v1", "api_key": "sk-secret"}
+    keys = [{"name": "k1", "api_key": "sk-one", "concurrency": 2}, {"name": "k2", "api_key": "sk-two", "concurrency": 2}]
+    body = {"use_for": ["l2"], "engine": "chat", "model": "m", "base_url": "http://gw/v1", "keys": keys}
     assert client.put("/api/configs/model/gw", headers=admin, json={"body": body}).status_code == 200
     got = client.get("/api/configs/model/gw", headers=admin).json()["body"]
-    assert "api_key" not in got and got["has_api_key"] is True
-    assert "sk-secret" not in client.get("/api/configs/model", headers=admin).text
+    assert [k["has_api_key"] for k in got["keys"]] == [True, True] and all("api_key" not in k for k in got["keys"])
+    assert "sk-one" not in client.get("/api/configs/model", headers=admin).text
 
-    # 前端原样提交（api_key 留空、带 has_api_key）不会清掉已保存的密钥
-    assert client.put("/api/configs/model/gw", headers=admin, json={"body": got | {"api_key": "", "concurrency": 2}}).status_code == 200
-    stored = client.app.state.runtime.configs.get("model", "gw")["body"]
-    assert stored["api_key"] == "sk-secret" and stored["concurrency"] == 2
-    assert client.put("/api/configs/model/gw", headers=admin, json={"body": got | {"api_key": "sk-new"}}).status_code == 200
-    assert client.app.state.runtime.configs.get("model", "gw")["body"]["api_key"] == "sk-new"
+    # 前端原样提交（api_key 留空）沿用已保存的；改名时 saved_as 指向原名；新增的 key 填新值
+    edited = [got["keys"][0] | {"concurrency": 3},
+              got["keys"][1] | {"name": "k2-renamed", "saved_as": "k2"},
+              {"name": "k3", "api_key": "sk-three", "concurrency": 1}]
+    assert client.put("/api/configs/model/gw", headers=admin, json={"body": got | {"keys": edited}}).status_code == 200
+    stored = client.app.state.runtime.configs.get("model", "gw")["body"]["keys"]
+    assert [(k["name"], k["api_key"], k["concurrency"]) for k in stored] == [
+        ("k1", "sk-one", 3), ("k2-renamed", "sk-two", 2), ("k3", "sk-three", 1)]
 
-    # 测试连接：网关不通时返回不可用及原因；api_key 留空时用已保存的
+    # 旧格式（单个 api_key）仍可读写
+    client.app.state.runtime.configs.save("model", "old", {"engine": "codex", "api_key": "sk-old", "concurrency": 4}, "t")
+    old = client.get("/api/configs/model/old", headers=admin).json()["body"]
+    assert [(k["name"], k["concurrency"], k["has_api_key"]) for k in old["keys"]] == [("key-1", 4, True)]
+
+    # 测试连接：每个 key 一个结果；网关不通时返回不可用及原因；api_key 留空时用已保存的
     res = client.post("/api/configs/model-test", headers=admin,
-                      json={"name": "gw", "body": got | {"api_key": "", "base_url": "http://127.0.0.1:9/v1"}})
-    assert res.status_code == 200 and res.json()["ok"] is False and res.json()["error"]
+                      json={"name": "gw", "body": got | {"base_url": "http://127.0.0.1:9/v1"}})
+    data = res.json()
+    assert res.status_code == 200 and data["ok"] is False
+    assert [r["key"] for r in data["results"]] == ["k1", "k2"] and all(r["error"] for r in data["results"])
 
     # chat 必须有地址和模型名，且不能用于 L3
     for bad in ({"engine": "chat", "model": "m"}, {"engine": "chat", "model": "m", "base_url": "http://gw/v1"}):

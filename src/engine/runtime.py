@@ -6,9 +6,10 @@ import shutil
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from ..model.config import ModelRoute
+from ..model.config import ModelKey, ModelRoute
 from ..model.seed import seed_topics
 from ..model.store import ConfigStore, Database, FindingStore, TaskStore, UserStore
 from ..util.llm import ModelCancelled, ModelPool, ModelUnavailable
@@ -120,17 +121,27 @@ class Runtime:
         return True
 
     def probe_model(self, route: ModelRoute) -> dict:
-        """检查模型是否可用：发一条最简单的请求，返回是否成功、耗时和回复（或错误）。成功会清除该模型的冷却状态。"""
-        started = time.monotonic()
-        try:
-            with tempfile.TemporaryDirectory(prefix="probe-") as tmp:
-                text = invoke(route, ModelPool.gateway(route), PROBE_PROMPT, system="", workdir=Path(tmp),
-                              log_prefix=Path(tmp) / "logs" / "probe", cancelled=lambda: False,
-                              timeout=PROBE_TIMEOUT).text
-        except (ModelUnavailable, ModelCancelled) as exc:
-            return {"ok": False, "seconds": round(time.monotonic() - started, 1), "error": str(exc)[:1000]}
-        self.pool.report(route, None)
-        return {"ok": True, "seconds": round(time.monotonic() - started, 1), "reply": text.strip()[:200]}
+        """检查模型是否可用：每个启用的 key 并行发一条最简单的请求，返回每个 key 是否成功、耗时和回复（或错误）。
+        成功的 key 清除冷却状态。"""
+        def probe(key: ModelKey) -> dict:
+            started = time.monotonic()
+            gateway = ModelPool.gateway(route, key)
+            try:
+                with tempfile.TemporaryDirectory(prefix="probe-") as tmp:
+                    text = invoke(route, gateway, PROBE_PROMPT, system="", workdir=Path(tmp),
+                                  log_prefix=Path(tmp) / "logs" / "probe", cancelled=lambda: False,
+                                  timeout=PROBE_TIMEOUT).text
+            except (ModelUnavailable, ModelCancelled) as exc:
+                return {"key": key.name, "ok": False, "seconds": round(time.monotonic() - started, 1),
+                        "error": str(exc)[:1000]}
+            self.pool.report(gateway.slot, None)
+            return {"key": key.name, "ok": True, "seconds": round(time.monotonic() - started, 1),
+                    "reply": text.strip()[:200]}
+
+        keys = route.active_keys
+        with ThreadPoolExecutor(len(keys)) as pool:
+            results = list(pool.map(probe, keys))
+        return {"ok": all(r["ok"] for r in results), "results": results}
 
     def execute(self, task_id: str) -> None:
         task = self.tasks.get(task_id)
