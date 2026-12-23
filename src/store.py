@@ -1,0 +1,501 @@
+"""SQLite 存储：连接与迁移、用户与会话、配置文档、扫描任务、问题与模型调用记录。
+
+每次操作用独立的短连接，API 线程和工作线程之间不共享连接。表结构在 schema.sql。
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from .config import now_iso
+from .models import Candidate, Issue, Snapshot, Task
+
+SCHEMA_FILE = Path(__file__).with_name("schema.sql")
+ROLES = ("admin", "user")
+SESSION_HOURS = 72
+# L3 判为无效的问题，按指纹抽取约 10% 交人工抽查（同一问题每轮的抽查结果一致）
+SAMPLE_PERCENT = 10
+
+
+class Database:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+
+    def migrate(self) -> None:
+        """按顺序执行 schema.sql 中尚未执行的迁移。"""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        parts = re.split(r"^-- @migration (\S+)\s*$", SCHEMA_FILE.read_text(encoding="utf-8"), flags=re.M)
+        with self.connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+            )
+            applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
+            for version, sql in zip(parts[1::2], parts[2::2]):
+                if version not in applied:
+                    conn.executescript(
+                        f"BEGIN;\n{sql}\nINSERT INTO schema_migrations VALUES ('{version}', '{now_iso()}');\nCOMMIT;"
+                    )
+
+
+# ---------------------------------------------------------------- 用户与会话
+
+def _scrypt(password: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    return f"scrypt${salt.hex()}${_scrypt(password, salt).hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        algo, salt, digest = stored.split("$")
+    except ValueError:
+        return False
+    return algo == "scrypt" and hmac.compare_digest(_scrypt(password, bytes.fromhex(salt)).hex(), digest)
+
+
+def token_digest(token: str) -> str:
+    """库里只存令牌的摘要，数据库泄露也拿不到可用令牌。"""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+class UserStore:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def count(self) -> int:
+        with self.db.connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+    def create(self, username: str, password: str, role: str) -> None:
+        if role not in ROLES:
+            raise ValueError(f"未知角色：{role}")
+        try:
+            with self.db.connect() as conn:
+                conn.execute(
+                    "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
+                    (username, hash_password(password), role, now_iso()),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"用户已存在：{username}") from exc
+
+    def get(self, username: str) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT username, role, disabled, created_at FROM users WHERE username = ?", (username,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list(self) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT username, role, disabled, created_at FROM users ORDER BY username").fetchall()
+        return [dict(row) for row in rows]
+
+    def update(self, username: str, *, password: str | None = None, role: str | None = None,
+               disabled: bool | None = None) -> None:
+        if role is not None and role not in ROLES:
+            raise ValueError(f"未知角色：{role}")
+        with self.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone() is None:
+                raise KeyError(username)
+            if password is not None:
+                conn.execute("UPDATE users SET password_hash = ? WHERE username = ?", (hash_password(password), username))
+                conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
+            if role is not None:
+                conn.execute("UPDATE users SET role = ? WHERE username = ?", (role, username))
+            if disabled is not None:
+                conn.execute("UPDATE users SET disabled = ? WHERE username = ?", (int(disabled), username))
+                if disabled:
+                    conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
+
+    def authenticate(self, username: str, password: str) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT username, role, password_hash FROM users WHERE username = ? AND disabled = 0", (username,)
+            ).fetchone()
+        if row is None or not verify_password(password, row["password_hash"]):
+            return None
+        return {"username": row["username"], "role": row["role"]}
+
+    def create_session(self, username: str) -> tuple[str, str]:
+        token = secrets.token_urlsafe(32)
+        expires_at = (datetime.now(UTC) + timedelta(hours=SESSION_HOURS)).isoformat(timespec="seconds")
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now_iso(),))
+            conn.execute(
+                "INSERT INTO sessions (token_digest, username, expires_at) VALUES (?, ?, ?)",
+                (token_digest(token), username, expires_at),
+            )
+        return token, expires_at
+
+    def session_user(self, token: str) -> dict | None:
+        if not token:
+            return None
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """SELECT u.username, u.role FROM sessions s JOIN users u ON u.username = s.username
+                   WHERE s.token_digest = ? AND s.expires_at > ? AND u.disabled = 0""",
+                (token_digest(token), now_iso()),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_session(self, token: str) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE token_digest = ?", (token_digest(token),))
+
+
+# ---------------------------------------------------------------- 配置文档
+# 所有配置对象都是“类型 + 名称 + JSON 内容”的文档。每次保存追加一行，行号 revision 就是全局配置版本号；
+# 读取某个版本时，取每个文档版本号不大于它的最新一行。
+
+_LATEST = """
+SELECT c.* FROM config_docs c
+JOIN (SELECT kind, name, MAX(revision) AS r FROM config_docs
+      WHERE revision <= :rev {kind_filter} GROUP BY kind, name) m
+  ON c.kind = m.kind AND c.name = m.name AND c.revision = m.r
+WHERE c.deleted = 0
+ORDER BY c.kind, c.name
+"""
+
+
+def _doc(row) -> dict:
+    data = dict(row)
+    data["body"] = json.loads(data["body"])
+    data["deleted"] = bool(data["deleted"])
+    return data
+
+
+class ConfigStore:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def revision(self) -> int:
+        with self.db.connect() as conn:
+            return conn.execute("SELECT COALESCE(MAX(revision), 0) FROM config_docs").fetchone()[0]
+
+    def save(self, kind: str, name: str, body: dict, author: str) -> int:
+        with self.db.connect() as conn:
+            cursor = conn.execute(
+                "INSERT INTO config_docs (kind, name, body, author, created_at) VALUES (?, ?, ?, ?, ?)",
+                (kind, name, json.dumps(body, ensure_ascii=False), author, now_iso()),
+            )
+            return cursor.lastrowid
+
+    def delete(self, kind: str, name: str, author: str) -> int:
+        if self.get(kind, name) is None:
+            raise KeyError(f"{kind}/{name}")
+        with self.db.connect() as conn:
+            cursor = conn.execute(
+                "INSERT INTO config_docs (kind, name, body, deleted, author, created_at) VALUES (?, ?, '{}', 1, ?, ?)",
+                (kind, name, author, now_iso()),
+            )
+            return cursor.lastrowid
+
+    def get(self, kind: str, name: str, revision: int | None = None) -> dict | None:
+        rev = self.revision() if revision is None else revision
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM config_docs WHERE kind = ? AND name = ? AND revision <= ? ORDER BY revision DESC LIMIT 1",
+                (kind, name, rev),
+            ).fetchone()
+        if row is None or row["deleted"]:
+            return None
+        return _doc(row)
+
+    def known(self, kind: str, name: str) -> bool:
+        """是否曾经存在过（包括已删除），用于避免内置主题被删除后又被重新导入。"""
+        with self.db.connect() as conn:
+            return conn.execute(
+                "SELECT 1 FROM config_docs WHERE kind = ? AND name = ? LIMIT 1", (kind, name)
+            ).fetchone() is not None
+
+    def list(self, kind: str | None = None, revision: int | None = None) -> list[dict]:
+        rev = self.revision() if revision is None else revision
+        sql = _LATEST.format(kind_filter="AND kind = :kind" if kind else "")
+        with self.db.connect() as conn:
+            rows = conn.execute(sql, {"rev": rev, "kind": kind}).fetchall()
+        return [_doc(row) for row in rows]
+
+    def history(self, kind: str, name: str) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT revision, deleted, author, created_at FROM config_docs WHERE kind = ? AND name = ? "
+                "ORDER BY revision DESC",
+                (kind, name),
+            ).fetchall()
+        return [dict(row) | {"deleted": bool(row["deleted"])} for row in rows]
+
+    def snapshot(self, revision: int | None = None) -> Snapshot:
+        rev = self.revision() if revision is None else revision
+        docs: dict[str, dict[str, dict]] = {}
+        for doc in self.list(revision=rev):
+            docs.setdefault(doc["kind"], {})[doc["name"]] = doc["body"]
+        return Snapshot(rev, docs)
+
+
+# ---------------------------------------------------------------- 扫描任务与执行事件
+
+def _task(row) -> Task:
+    data = dict(row)
+    data["include"] = json.loads(data.pop("include_paths"))
+    data["exclude"] = json.loads(data.pop("exclude_paths"))
+    data["rulesets"] = json.loads(data["rulesets"])
+    data.pop("cancel_requested", None)
+    return Task.model_validate(data)
+
+
+class TaskStore:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def create(self, task: Task) -> Task:
+        with self.db.connect() as conn:
+            conn.execute(
+                """INSERT INTO tasks (id, kind, repo, branch, commit_sha, base_branch, base_sha, include_paths,
+                   exclude_paths, rulesets, config_revision, eval_batch, round, status, created_by, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (task.id, task.kind, task.repo, task.branch, task.commit_sha, task.base_branch, task.base_sha,
+                 json.dumps(task.include), json.dumps(task.exclude), json.dumps(task.rulesets),
+                 task.config_revision, task.eval_batch, task.round, task.created_by, task.created_at),
+            )
+        return task
+
+    def get(self, task_id: str) -> Task | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return _task(row) if row else None
+
+    def list(self, limit: int = 100, batch: str | None = None) -> list[Task]:
+        sql, args = "SELECT * FROM tasks", []
+        if batch:
+            sql, args = sql + " WHERE eval_batch = ?", [batch]
+        with self.db.connect() as conn:
+            rows = conn.execute(sql + " ORDER BY created_at DESC, round LIMIT ?", (*args, limit)).fetchall()
+        return [_task(row) for row in rows]
+
+    def batches(self, limit: int = 50) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """SELECT eval_batch AS batch, MIN(repo) AS repo, MIN(branch) AS branch, MIN(commit_sha) AS commit_sha,
+                          MIN(config_revision) AS config_revision, COUNT(*) AS rounds, MIN(created_at) AS created_at,
+                          SUM(status IN ('success', 'failed', 'cancelled')) AS finished
+                   FROM tasks WHERE eval_batch IS NOT NULL GROUP BY eval_batch ORDER BY created_at DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def claim_next(self) -> Task | None:
+        """取最早的排队任务并置为执行中；多个工作线程并发调用也只会有一个拿到。"""
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE status = 'pending' ORDER BY created_at, round LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute("UPDATE tasks SET status = 'running', started_at = ? WHERE id = ?", (now_iso(), row["id"]))
+        return self.get(row["id"])
+
+    def finish(self, task_id: str, status: str, error: str = "") -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET status = ?, error = ?, finished_at = ? WHERE id = ?",
+                (status, error[:4000], now_iso(), task_id),
+            )
+
+    def set_commit(self, task_id: str, sha: str, base_sha: str = "") -> None:
+        with self.db.connect() as conn:
+            conn.execute("UPDATE tasks SET commit_sha = ?, base_sha = ? WHERE id = ?", (sha, base_sha, task_id))
+
+    def latest_full(self, repo: str, branch: str, before: str) -> Task | None:
+        """增量扫描的基线：同一代码仓最近一次成功的全量扫描，优先同一分支。"""
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM tasks WHERE repo = ? AND kind = 'full' AND status = 'success' AND created_at <= ?
+                   ORDER BY branch = ? DESC, finished_at DESC LIMIT 1""",
+                (repo, before, branch),
+            ).fetchone()
+        return _task(row) if row else None
+
+    def cancel(self, task_id: str) -> str | None:
+        """排队中的直接取消；执行中的打上取消标记，由流水线在阶段间检查。返回取消后的状态。"""
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            if row["status"] == "pending":
+                conn.execute(
+                    "UPDATE tasks SET status = 'cancelled', finished_at = ? WHERE id = ?", (now_iso(), task_id)
+                )
+                return "cancelled"
+            if row["status"] == "running":
+                conn.execute("UPDATE tasks SET cancel_requested = 1 WHERE id = ?", (task_id,))
+            return row["status"]
+
+    def cancel_requested(self, task_id: str) -> bool:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT cancel_requested FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return bool(row and row[0])
+
+    def recover(self) -> int:
+        """服务重启后，把中断的执行中任务放回队列。"""
+        with self.db.connect() as conn:
+            return conn.execute(
+                "UPDATE tasks SET status = 'pending', started_at = NULL WHERE status = 'running'"
+            ).rowcount
+
+    def add_event(self, task_id: str, stage: str, status: str, message: str = "",
+                  duration: float | None = None) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO task_events (task_id, stage, status, message, duration, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (task_id, stage, status, message[:4000], duration, now_iso()),
+            )
+
+    def events(self, task_id: str) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT stage, status, message, duration, created_at FROM task_events WHERE task_id = ? ORDER BY id",
+                (task_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+
+# ---------------------------------------------------------------- 候选问题、问题、人工结论、模型调用记录
+
+_JSON_FIELDS = ("rule_ids", "sources", "attrs", "evidence")
+
+
+def needs_review(issue: dict) -> bool:
+    if issue["existing"]:
+        return False
+    if issue["verdict"] != "invalid":
+        return True
+    return int(issue["fingerprint"][:8], 16) % 100 < SAMPLE_PERCENT
+
+
+class FindingStore:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def save(self, task_id: str, candidates: list[Candidate], issues: list[Issue]) -> None:
+        """整体覆盖某个任务的结果。"""
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM candidates WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM issues WHERE task_id = ?", (task_id,))
+            conn.executemany(
+                """INSERT INTO candidates (task_id, layer, source, topic, rule_id, category, file, line, method,
+                   title, reason, attrs, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [(task_id, c.layer, c.source, c.topic, c.rule_id, c.category, c.file, c.line, c.method, c.title,
+                  c.reason, json.dumps(c.attrs, ensure_ascii=False), c.fingerprint) for c in candidates],
+            )
+            conn.executemany(
+                """INSERT INTO issues (task_id, fingerprint, topic, category, file, line, method, title, reason,
+                   rule_ids, sources, attrs, verdict, verdict_reason, evidence, fix, verdict_model, existing)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [(task_id, i.fingerprint, i.topic, i.category, i.file, i.line, i.method, i.title, i.reason,
+                  json.dumps(i.rule_ids), json.dumps(i.sources), json.dumps(i.attrs, ensure_ascii=False),
+                  i.verdict, i.verdict_reason, json.dumps(i.evidence, ensure_ascii=False), i.fix, i.verdict_model,
+                  int(i.existing)) for i in issues],
+            )
+
+    def issues(self, task_id: str) -> list[dict]:
+        """任务的问题列表，附带该指纹最近一次人工结论，以及是否需要人工复核。"""
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """SELECT i.*, r.decision AS review_decision, r.reason AS review_reason,
+                          r.comment AS review_comment, r.reviewer AS reviewer
+                   FROM issues i
+                   LEFT JOIN reviews r ON r.id = (SELECT MAX(id) FROM reviews WHERE fingerprint = i.fingerprint)
+                   WHERE i.task_id = ? ORDER BY i.file, i.line""",
+                (task_id,),
+            ).fetchall()
+        result = []
+        for row in rows:
+            data = dict(row)
+            for key in _JSON_FIELDS:
+                data[key] = json.loads(data[key])
+            data["existing"] = bool(data["existing"])
+            data["needs_review"] = needs_review(data)
+            result.append(data)
+        return result
+
+    def fingerprints(self, task_id: str, layer: str | None = None) -> set[str]:
+        """任务的问题指纹；指定 layer 时为该层候选的指纹。"""
+        with self.db.connect() as conn:
+            if layer:
+                rows = conn.execute("SELECT DISTINCT fingerprint FROM candidates WHERE task_id = ? AND layer = ?",
+                                    (task_id, layer)).fetchall()
+            else:
+                rows = conn.execute("SELECT fingerprint FROM issues WHERE task_id = ?", (task_id,)).fetchall()
+        return {row[0] for row in rows}
+
+    def counts(self, task_id: str) -> dict:
+        with self.db.connect() as conn:
+            candidates = conn.execute("SELECT COUNT(*) FROM candidates WHERE task_id = ?", (task_id,)).fetchone()[0]
+            issues = conn.execute("SELECT COUNT(*) FROM issues WHERE task_id = ?", (task_id,)).fetchone()[0]
+        return {"candidates": candidates, "issues": issues}
+
+    def add_review(self, fingerprint: str, decision: str, reason: str, comment: str, reviewer: str) -> None:
+        with self.db.connect() as conn:
+            if conn.execute("SELECT 1 FROM issues WHERE fingerprint = ? LIMIT 1", (fingerprint,)).fetchone() is None:
+                raise KeyError(fingerprint)
+            conn.execute(
+                "INSERT INTO reviews (fingerprint, decision, reason, comment, reviewer, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (fingerprint, decision, reason, comment, reviewer, now_iso()),
+            )
+
+    def record_call(self, task_id: str, *, layer: str, label: str, route: str, engine: str, model: str, ok: bool,
+                    error: str = "", input_tokens: int = 0, output_tokens: int = 0, duration: float = 0.0) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                """INSERT INTO model_calls (task_id, layer, label, route, engine, model, ok, error, input_tokens,
+                   output_tokens, duration, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (task_id, layer, label[:200], route, engine, model, int(ok), error[:2000], input_tokens,
+                 output_tokens, round(duration, 2), now_iso()),
+            )
+
+    def call_stats(self, task_ids: list[str]) -> list[dict]:
+        """按层汇总调用次数、失败次数、token 与耗时。"""
+        if not task_ids:
+            return []
+        marks = ",".join("?" * len(task_ids))
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                f"""SELECT layer, COUNT(*) AS calls, SUM(ok = 0) AS failed, SUM(input_tokens) AS input_tokens,
+                           SUM(output_tokens) AS output_tokens, ROUND(SUM(duration), 1) AS duration
+                    FROM model_calls WHERE task_id IN ({marks}) GROUP BY layer ORDER BY layer""",
+                task_ids,
+            ).fetchall()
+        return [dict(row) for row in rows]

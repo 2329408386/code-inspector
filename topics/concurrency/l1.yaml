@@ -1,0 +1,141 @@
+# L1 工具规则。tool 对应 src/scanners.py 中的适配器；ref 为工具内的检测器标识，Semgrep 为规则 YAML 全文。
+# category 与 L2 规则对齐，去重时同类别、同方法的结果会合并为一个问题。
+
+# ---- spotbugs
+- id: SB-IS2_INCONSISTENT_SYNC
+  tool: spotbugs
+  ref: IS2_INCONSISTENT_SYNC
+  category: inconsistent-sync
+  title: 字段加锁不一致
+  severity: high
+- id: SB-DC_DOUBLECHECK
+  tool: spotbugs
+  ref: DC_DOUBLECHECK
+  category: double-checked-locking
+  title: 双重检查锁写法错误
+  severity: high
+- id: SB-LI_LAZY_INIT_STATIC
+  tool: spotbugs
+  ref: LI_LAZY_INIT_STATIC
+  category: lazy-init
+  title: 静态字段延迟初始化不安全
+- id: SB-STCAL_STATIC_SIMPLE_DATE_FORMAT
+  tool: spotbugs
+  ref: STCAL_STATIC_SIMPLE_DATE_FORMAT_INSTANCE
+  category: thread-unsafe-static
+  title: 静态 SimpleDateFormat 线程不安全
+- id: SB-VO_VOLATILE_INCREMENT
+  tool: spotbugs
+  ref: VO_VOLATILE_INCREMENT
+  category: non-atomic-update
+  title: volatile 字段自增不是原子操作
+  severity: high
+- id: SB-UL_UNRELEASED_LOCK
+  tool: spotbugs
+  ref: UL_UNRELEASED_LOCK
+  category: lock-leak
+  title: 锁未在所有路径上释放
+  severity: high
+- id: SB-SWL_SLEEP_WITH_LOCK_HELD
+  tool: spotbugs
+  ref: SWL_SLEEP_WITH_LOCK_HELD
+  category: lock-blocking
+  title: 持锁期间 sleep
+
+# ---- infer
+- id: INFER-THREAD_SAFETY_VIOLATION
+  tool: infer
+  ref: THREAD_SAFETY_VIOLATION
+  category: data-race
+  title: 读写竞争
+  severity: high
+- id: INFER-LOCK_CONSISTENCY_VIOLATION
+  tool: infer
+  ref: LOCK_CONSISTENCY_VIOLATION
+  category: inconsistent-sync
+  title: 加锁不一致
+  severity: high
+- id: INFER-DEADLOCK
+  tool: infer
+  ref: DEADLOCK
+  category: deadlock
+  title: 可能死锁
+  severity: high
+
+# ---- pmd
+- id: PMD-DoubleCheckedLocking
+  tool: pmd
+  ref: category/java/multithreading.xml/DoubleCheckedLocking
+  category: double-checked-locking
+  title: 双重检查锁写法错误
+- id: PMD-NonThreadSafeSingleton
+  tool: pmd
+  ref: category/java/multithreading.xml/NonThreadSafeSingleton
+  category: lazy-init
+  title: 非线程安全的单例
+- id: PMD-UnsynchronizedStaticFormatter
+  tool: pmd
+  ref: category/java/multithreading.xml/UnsynchronizedStaticFormatter
+  category: thread-unsafe-static
+  title: 静态格式化器未同步
+- id: PMD-DontCallThreadRun
+  tool: pmd
+  ref: category/java/multithreading.xml/DontCallThreadRun
+  category: thread-misuse
+  title: 直接调用 Thread.run()
+  severity: low
+
+# ---- semgrep
+- id: check-then-act-map
+  tool: semgrep
+  category: check-then-act
+  title: Map 先查后改
+  severity: high
+  ref: |
+    rules:
+      - id: check-then-act-map
+        languages: [java]
+        severity: WARNING
+        message: 先判断 key 是否存在再写入，两步之间没有原子性保证；共享 Map 应改用 computeIfAbsent / putIfAbsent
+        metadata:
+          category: check-then-act
+          title: Map 先查后改
+          severity: high
+        pattern-either:
+          - pattern: |
+              if (!$M.containsKey($K)) { ... $M.put($K, $V); ... }
+          - pattern: |
+              if ($M.get($K) == null) { ... $M.put($K, $V); ... }
+
+- id: singleton-hashmap
+  tool: semgrep
+  category: shared-mutable-state
+  title: 单例 Bean 中的非线程安全集合
+  severity: medium
+  ref: |
+    rules:
+      - id: singleton-hashmap
+        languages: [java]
+        severity: WARNING
+        message: Spring 单例 Bean 中的 HashMap / ArrayList 成员会被多个请求线程共享，存在并发修改风险
+        metadata:
+          category: shared-mutable-state
+          title: 单例 Bean 中的非线程安全集合
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @Service
+                  class $C { ... }
+              - pattern-inside: |
+                  @Component
+                  class $C { ... }
+              - pattern-inside: |
+                  @RestController
+                  class $C { ... }
+              - pattern-inside: |
+                  @Controller
+                  class $C { ... }
+          - pattern-either:
+              - pattern: $T $F = new HashMap<$K, $V>();
+              - pattern: $T $F = new ArrayList<$E>();
+              - pattern: $T $F = new HashSet<$E>();

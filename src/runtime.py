@@ -1,0 +1,124 @@
+"""运行时：组装存储、模型路由池与流水线，用工作线程执行排队的扫描任务。"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+
+from .config import Settings
+from .llm import ModelPool
+from .stages import (Cancelled, Context, DedupStage, L1Stage, L2Stage, L3Stage, PrepareStage, SliceStage, Stage,
+                     StageSkipped)
+from .store import ConfigStore, Database, FindingStore, TaskStore, UserStore
+from .topics import seed_topics
+
+LOGGER = logging.getLogger(__name__)
+POLL_SECONDS = 2.0
+
+
+def default_stages() -> list[Stage]:
+    return [PrepareStage(), L1Stage(), SliceStage(), L2Stage(), DedupStage(), L3Stage()]
+
+
+class PipelineRunner:
+    """按顺序执行各阶段，记录事件和耗时；无论成败都保存已有结果并清理 worktree。"""
+
+    def __init__(self, tasks: TaskStore, findings: FindingStore, stages: list[Stage] | None = None):
+        self.tasks = tasks
+        self.findings = findings
+        self.stages = stages if stages is not None else default_stages()
+
+    def run(self, ctx: Context) -> None:
+        task_id = ctx.task.id
+        stage: Stage | None = None
+        try:
+            for stage in self.stages:
+                if ctx.cancelled():
+                    raise Cancelled
+                started = time.monotonic()
+                try:
+                    message, status = stage.run(ctx) or "", "success"
+                except StageSkipped as exc:
+                    message, status = str(exc), "skipped"
+                self.tasks.add_event(task_id, stage.name, status, message, round(time.monotonic() - started, 2))
+                if ctx.task.commit_sha:
+                    self.tasks.set_commit(task_id, ctx.task.commit_sha, ctx.task.base_sha)
+        except Cancelled:
+            self.tasks.add_event(task_id, stage.name if stage else "-", "cancelled", "已取消")
+            raise
+        except Exception as exc:
+            self.tasks.add_event(task_id, stage.name if stage else "-", "failed", f"{type(exc).__name__}: {exc}")
+            raise
+        finally:
+            self.findings.save(task_id, ctx.candidates, ctx.issues)
+            for cleanup in reversed(ctx.cleanups):
+                try:
+                    cleanup()
+                except Exception:
+                    LOGGER.exception("清理失败 task=%s", task_id)
+
+
+class Runtime:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.db = Database(settings.db_path)
+        self.users = UserStore(self.db)
+        self.configs = ConfigStore(self.db)
+        self.tasks = TaskStore(self.db)
+        self.findings = FindingStore(self.db)
+        self.runner = PipelineRunner(self.tasks, self.findings)
+        self.pool = ModelPool(settings)
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+
+    def start(self) -> None:
+        self.db.migrate()
+        seed_topics(self.configs, self.settings.topics_dir)
+        admin = self.settings.admin
+        if self.users.count() == 0 and admin.password:
+            self.users.create(admin.username, admin.password, "admin")
+            LOGGER.info("已创建初始管理员 %s", admin.username)
+        recovered = self.tasks.recover()
+        if recovered:
+            LOGGER.info("重新排队 %d 个中断的任务", recovered)
+        for index in range(self.settings.workers):
+            thread = threading.Thread(target=self._work, name=f"worker-{index}", daemon=True)
+            thread.start()
+            self._threads.append(thread)
+
+    def stop(self) -> None:
+        self._stop.set()
+        for thread in self._threads:
+            thread.join(timeout=5)
+
+    def _work(self) -> None:
+        while not self._stop.is_set():
+            task = self.tasks.claim_next()
+            if task is None:
+                self._stop.wait(POLL_SECONDS)
+                continue
+            self.execute(task.id)
+
+    def execute(self, task_id: str) -> None:
+        task = self.tasks.get(task_id)
+
+        def baseline() -> set[str] | None:
+            base = self.tasks.latest_full(task.repo, task.base_branch, task.created_at)
+            return self.findings.fingerprints(base.id) if base else None
+
+        ctx = Context(
+            task=task, config=self.configs.snapshot(task.config_revision), settings=self.settings,
+            work_root=self.settings.data_dir / "runs" / task.id, pool=self.pool,
+            cancelled=lambda: self.tasks.cancel_requested(task.id),
+            record_call=lambda **call: self.findings.record_call(task.id, **call),
+            baseline=baseline,
+        )
+        try:
+            self.runner.run(ctx)
+        except Cancelled:
+            self.tasks.finish(task.id, "cancelled")
+        except Exception as exc:
+            LOGGER.exception("任务失败 task=%s", task.id)
+            self.tasks.finish(task.id, "failed", f"{type(exc).__name__}: {exc}")
+        else:
+            self.tasks.finish(task.id, "success")

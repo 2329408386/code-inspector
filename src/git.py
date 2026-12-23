@@ -1,0 +1,108 @@
+"""git：镜像 clone 与隔离 worktree。同一代码仓的镜像只保留一份，每个任务检出独立的 worktree。"""
+from __future__ import annotations
+
+import hashlib
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+
+TIMEOUT_SECONDS = 1800
+
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+class GitError(RuntimeError):
+    pass
+
+
+def _git(*args: str, cwd: Path | None = None) -> str:
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+    if proc.returncode != 0:
+        raise GitError(f"git {args[0]} 失败：{proc.stderr.strip()[-2000:]}")
+    return proc.stdout
+
+
+def _lock(path: Path) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(str(path), threading.Lock())
+
+
+def mirror_path(url: str, cache_dir: Path) -> Path:
+    return cache_dir / f"{hashlib.sha1(url.encode()).hexdigest()[:16]}.git"
+
+
+def ensure_mirror(url: str, cache_dir: Path) -> Path:
+    mirror = mirror_path(url, cache_dir)
+    with _lock(mirror):
+        if mirror.exists():
+            _git("-C", str(mirror), "remote", "update", "--prune")
+        else:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            _git("clone", "--mirror", url, str(mirror))
+    return mirror
+
+
+def resolve(mirror: Path, ref: str) -> str:
+    return _git("-C", str(mirror), "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
+
+
+def ls_remote(url: str, branch: str) -> str:
+    output = _git("ls-remote", url, f"refs/heads/{branch}").split()
+    if not output:
+        raise GitError(f"分支不存在：{branch}")
+    return output[0]
+
+
+def add_worktree(mirror: Path, path: Path, sha: str) -> None:
+    with _lock(mirror):
+        if path.exists():
+            remove_worktree(mirror, path, locked=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _git("-C", str(mirror), "worktree", "add", "--detach", "--force", str(path), sha)
+
+
+def remove_worktree(mirror: Path, path: Path, locked: bool = False) -> None:
+    def remove() -> None:
+        try:
+            _git("-C", str(mirror), "worktree", "remove", "--force", str(path))
+        except GitError:
+            shutil.rmtree(path, ignore_errors=True)
+            _git("-C", str(mirror), "worktree", "prune")
+
+    if locked:
+        remove()
+    else:
+        with _lock(mirror):
+            remove()
+
+
+def list_files(path: Path) -> list[str]:
+    return [p for p in _git("-C", str(path), "ls-files", "-z").split("\0") if p]
+
+
+def merge_base(path: Path, a: str, b: str) -> str:
+    return _git("-C", str(path), "merge-base", a, b).strip()
+
+
+def changed_files(path: Path, base: str, head: str) -> list[str]:
+    """base 到 head 之间新增、修改、重命名的文件（不含删除）。"""
+    output = _git("-C", str(path), "diff", "--name-only", "--diff-filter=AMR", "-z", base, head)
+    return [p for p in output.split("\0") if p]
+
+
+def build_codegraph(worktree: Path) -> str | None:
+    """可选：在 worktree 中建 codegraph 索引，供 L3 Agent 检索调用关系。成功返回 None，失败返回原因（不影响任务）。"""
+    if shutil.which("codegraph") is None:
+        return "未安装 codegraph"
+    try:
+        proc = subprocess.run(["codegraph", "init"], cwd=worktree, capture_output=True, text=True,
+                              timeout=TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return f"codegraph init 超时（{TIMEOUT_SECONDS}s）"
+    except OSError as exc:
+        return f"codegraph 无法启动：{exc}"
+    if proc.returncode != 0:
+        return f"codegraph init 失败：{(proc.stderr or proc.stdout).strip()[-300:]}"
+    return None
