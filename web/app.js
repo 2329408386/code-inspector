@@ -1,5 +1,5 @@
 // 入口：登录状态、路由、登录页与用户管理页。其余页面各是一个模块，导出 render(view, ...参数)。
-import { api, fmtTime, h, state, table, toast } from './lib.js';
+import { api, fmtTime, h, pageHead, section, state, table, toast } from './lib.js';
 import * as tasks from './tasks.js';
 import * as configs from './configs.js';
 import * as evals from './evals.js';
@@ -25,7 +25,9 @@ function renderLogin(view) {
   h('label', {}, '账号', username),
   h('label', {}, '密码', password),
   h('button', { class: 'primary', type: 'submit' }, '登录'));
-  view.append(h('div', { class: 'card login' }, h('h2', {}, '登录 code-inspector'), form));
+  view.append(h('div', { class: 'login-wrap' }, h('div', { class: 'card login' },
+    h('div', { class: 'logo', style: 'margin-bottom:18px' }, 'code-inspector'),
+    h('h2', {}, '欢迎回来'), h('p', {}, '工具扫描 + LLM 直扫 + Agent 复核，只把真正有意义的问题交给你。'), form)));
   username.focus();
 }
 
@@ -40,7 +42,7 @@ async function renderUsers(view) {
   const role = h('select', {}, h('option', { value: 'user' }, '普通用户'), h('option', { value: 'admin' }, '管理员'));
 
   view.append(
-    h('h2', {}, '用户'),
+    pageHead('用户', '管理员可以新建账号、调整角色、停用账号和重置密码。'),
     h('form', {
       class: 'card row',
       onsubmit: async (event) => {
@@ -51,8 +53,8 @@ async function renderUsers(view) {
         } catch (err) { toast(err.message, true); }
       },
     }, username, password, role, h('button', { class: 'primary', type: 'submit' }, '新建用户')),
-    h('div', { class: 'card' }, table([
-      ['账号', (u) => u.username],
+    section('全部用户', `${users.length} 个`, table([
+      ['账号', (u) => h('b', {}, u.username)],
       ['角色', (u) => (u.role === 'admin' ? '管理员' : '普通用户')],
       ['状态', (u) => (u.disabled ? '已停用' : '正常')],
       ['创建时间', (u) => fmtTime(u.created_at)],
@@ -60,7 +62,7 @@ async function renderUsers(view) {
         h('button', { onclick: () => update(u.username, { role: u.role === 'admin' ? 'user' : 'admin' }) }, u.role === 'admin' ? '设为普通用户' : '设为管理员'),
         h('button', { onclick: () => update(u.username, { disabled: !u.disabled }) }, u.disabled ? '启用' : '停用'),
         h('button', { onclick: () => { const p = prompt('新密码（至少 8 位）'); if (p) update(u.username, { password: p }); } }, '重置密码')))],
-    ], users)));
+    ], users), { flush: true }));
 }
 
 const routes = {
@@ -82,7 +84,8 @@ function renderHeader() {
   document.querySelectorAll('[data-admin]').forEach((el) => { el.hidden = state.user?.role !== 'admin'; });
   if (!state.user) return;
   who.append(
-    h('span', {}, `${state.user.username}（${state.user.role === 'admin' ? '管理员' : '用户'}）`),
+    h('span', { class: 'avatar' }, state.user.username.slice(0, 1).toUpperCase()),
+    h('span', {}, state.user.username, h('span', { class: 'muted' }, ` · ${state.user.role === 'admin' ? '管理员' : '用户'}`)),
     h('button', {
       onclick: async () => {
         await api('/api/auth/logout', { method: 'POST' }).catch(() => {});

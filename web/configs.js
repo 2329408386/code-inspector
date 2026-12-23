@@ -1,5 +1,5 @@
 // 配置中心：代码仓、检查主题、模型，都用表单编辑。登录用户只读，管理员可新建、保存、删除。
-import { api, h, isAdmin, lines, toast } from './lib.js';
+import { api, h, isAdmin, lines, pageHead, toast } from './lib.js';
 
 let currentKind = 'repo';
 
@@ -274,6 +274,6 @@ export async function render(view) {
     },
   }, title)));
 
-  view.append(h('h2', {}, '配置中心'), tabs, help, h('div', { class: 'layout' }, h('div', { class: 'card' }, list), editor));
+  view.append(pageHead('配置中心', '代码仓、检查主题（规则与提示词）、模型与网关。每次保存生成新的配置版本，已有任务按创建时的版本执行。'), tabs, help, h('div', { class: 'layout' }, h('div', { class: 'card' }, list), editor));
   await loadList();
 }

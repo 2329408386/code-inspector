@@ -47,18 +47,41 @@ export function toast(message, error = false) {
 }
 
 export const fmtTime = (s) => (s ? new Date(s).toLocaleString('zh-CN', { hour12: false }) : '');
+// 简短时间：12-26 周六 08:00
+export const fmtShort = (s) => {
+  if (!s) return '';
+  const d = new Date(s);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} 周${'日一二三四五六'[d.getDay()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
 export const lines = (text) => text.split(/[\n,，]/).map((s) => s.trim()).filter(Boolean);
 
 export const STATUS = {
   pending: '排队中', running: '执行中', success: '成功', failed: '失败', cancelled: '已取消', skipped: '跳过',
   confirmed: '已确认', rejected: '已驳回', valid: '有效', uncertain: '存疑', invalid: '无效',
-  high: '严重', medium: '中等', low: '轻微',
+  high: '严重', medium: '中等', low: '轻微', scheduled: '定时',
 };
 export const badge = (status) => h('span', { class: `badge ${status}` }, STATUS[status] || status);
 
+// ---------------------------------------------------------------- 页面结构
+
+// 页头：标题 + 一句说明，右侧放筛选或按钮
+export const pageHead = (title, desc, ...right) => h('div', { class: 'page-head' },
+  h('div', { class: 'titles' }, h('h2', {}, title), desc && h('p', {}, desc)), ...right);
+
+// 带标题的分区卡片；flush 时表格贴边
+export const section = (title, sub, body, { extra = null, flush = false } = {}) => h('div', { class: 'section' },
+  h('div', { class: 'section-head' }, h('h3', {}, title), sub && h('span', { class: 'sub' }, sub), extra && h('span', { class: 'grow' }), extra),
+  h('div', { class: `section-body${flush ? ' flush' : ''}` }, body));
+
+// 指标卡：color 为左侧色条（与图表系列一致时传 var(--series-n)）
+export const kpi = (label, value, note, color) => h('div', { class: 'kpi', style: color ? `--kpi-color:${color}` : null },
+  h('div', { class: 'label' }, color && h('span', { class: 'swatch', style: `--c:${color}` }), label),
+  h('div', { class: 'value' }, value), note && h('div', { class: 'note' }, note));
+
 // 表格：columns = [[标题, row => 内容], ...]
 export function table(columns, rows, empty = '暂无数据') {
-  if (!rows.length) return h('p', { class: 'muted' }, empty);
+  if (!rows.length) return h('div', { class: 'empty' }, empty);
   return h('table', {},
     h('thead', {}, h('tr', {}, columns.map(([title]) => h('th', {}, title)))),
     h('tbody', {}, rows.map((row) => h('tr', {}, columns.map(([, render]) => h('td', {}, render(row)))))));
@@ -76,5 +99,6 @@ export const ruleTable = (rules) => table([
 // 模型成本（FindingStore.call_stats）
 export const costTable = (calls) => table([
   ['层', (c) => c.layer.toUpperCase()], ['调用次数', (c) => c.calls], ['失败', (c) => c.failed],
-  ['输入 tokens', (c) => c.input_tokens], ['输出 tokens', (c) => c.output_tokens], ['累计耗时', (c) => `${c.duration}s`],
+  ['输入 tokens', (c) => c.input_tokens.toLocaleString()], ['输出 tokens', (c) => c.output_tokens.toLocaleString()],
+  ['累计耗时', (c) => `${Math.round(c.duration).toLocaleString()}s`],
 ], calls, '没有模型调用记录');

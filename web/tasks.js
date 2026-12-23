@@ -1,7 +1,36 @@
 // 扫描任务：列表、新建（管理员）、详情（阶段漏斗 + 执行过程 + 问题 + 人工判断）
-import { api, badge, fmtTime, h, isAdmin, lines, pct, table, toast } from './lib.js';
+import { api, badge, fmtShort, fmtTime, h, isAdmin, kpi, lines, pageHead, pct, section, table, toast } from './lib.js';
 
-// 新建扫描 / 评测的表单。选代码仓后带出它的默认检查主题和目录，可临时修改。
+// 新建扫描 / 评测的表单。选代码仓后带出它的默认检查主题和目录，可临时修改；可勾选“夜间扫描”定时开始。
+const pad = (n) => String(n).padStart(2, '0');
+const localValue = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+// 下一个 weekday（0=周日；null 表示今天或明天）的 hour 点；已过去则顺延
+function nextAt(hour, weekday = null) {
+  const d = new Date();
+  d.setHours(hour, 0, 0, 0);
+  if (weekday == null) { if (d <= new Date()) d.setDate(d.getDate() + 1); return d; }
+  d.setDate(d.getDate() + ((weekday - d.getDay() + 7) % 7));
+  if (d <= new Date()) d.setDate(d.getDate() + 7);
+  return d;
+}
+
+function scheduleBox() {
+  const enabled = h('input', { type: 'checkbox' });
+  const at = h('input', { type: 'datetime-local', value: localValue(nextAt(21)) });
+  const presets = [['今晚 21:00', () => nextAt(21)], ['周六 08:00', () => nextAt(8, 6)], ['周日 02:00', () => nextAt(2, 0)]];
+  const chips = presets.map(([text, when]) => h('button', { type: 'button', class: 'chip', onclick: () => { at.value = localValue(when()); mark(); } }, text));
+  const mark = () => chips.forEach((c, i) => c.classList.toggle('active', at.value === localValue(presets[i][1]())));
+  const detail = h('span', { class: 'row', hidden: true }, h('span', { class: 'muted small' }, '开始时间'), at, ...chips);
+  enabled.addEventListener('change', () => { detail.hidden = !enabled.checked; mark(); });
+  at.addEventListener('input', mark);
+  return {
+    el: h('div', { class: 'schedule' }, h('label', { class: 'check' }, enabled, h('b', {}, '夜间扫描'),
+      h('span', { class: 'muted small' }, '定时开始，默认今晚 21:00，避开白天占用模型额度')), detail),
+    value: () => (enabled.checked && at.value ? new Date(at.value).toISOString() : null),
+  };
+}
+
 export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const [repos, topics] = await Promise.all([api('/api/configs/repo'), api('/api/configs/topic')]);
   if (!repos.length) {
@@ -12,11 +41,12 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const branch = h('input', {});
   const base = h('input', { placeholder: '如 master' });
   const baseLabel = h('label', { hidden: true }, '目标分支', base);
-  const commit = h('input', { placeholder: '可选，不填则用分支最新提交' });
+  const commit = h('input', { placeholder: '可选，默认分支最新提交' });
   const include = h('textarea', { rows: 2, placeholder: '每行一个，留空表示整仓' });
   const exclude = h('textarea', { rows: 2, placeholder: '如 **/test/**' });
   const topicBoxes = topics.map((t) => [t.name, h('input', { type: 'checkbox' })]);
-  const rounds = h('input', { type: 'number', min: 2, max: 10, value: 3, style: 'width:90px' });
+  const rounds = h('input', { type: 'number', min: 2, max: 10, value: 3 });
+  const schedule = scheduleBox();
   const button = h('button', { class: 'primary', type: 'submit' }, withRounds ? '开始评测' : '开始扫描');
 
   const fill = () => {
@@ -31,7 +61,6 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   fill();
 
   return h('form', {
-    class: 'card',
     onsubmit: async (event) => {
       event.preventDefault();
       button.disabled = true;
@@ -39,7 +68,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
         await onSubmit({
           kind: withRounds ? 'full' : kind.value, repo: repo.value, branch: branch.value.trim(), commit_sha: commit.value.trim(),
           base_branch: base.value.trim(), include: lines(include.value), exclude: lines(exclude.value),
-          topics: topicBoxes.filter(([, box]) => box.checked).map(([name]) => name),
+          topics: topicBoxes.filter(([, box]) => box.checked).map(([name]) => name), scheduled_at: schedule.value(),
           ...(withRounds ? { rounds: Number(rounds.value) } : {}),
         });
       } catch (err) {
@@ -49,35 +78,61 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
       }
     },
   },
-  h('h3', { style: 'margin-top:0' }, withRounds ? '新建评测（同一全量任务重复执行 N 轮，看结果是否稳定）' : '新建扫描'),
-  h('div', { class: 'row' },
-    !withRounds && h('label', {}, '类型', kind), h('label', {}, '代码仓', repo), h('label', {}, '分支', branch),
-    !withRounds && baseLabel, withRounds && h('label', {}, '轮数', rounds),
-    h('label', {}, '检查主题', h('div', { class: 'checks' }, topicBoxes.map(([name, box]) => h('label', { class: 'check' }, box, name))))),
-  h('div', { class: 'row', style: 'margin-top:10px;align-items:flex-start' },
-    h('label', { class: 'grow' }, '扫描目录', include), h('label', { class: 'grow' }, '排除目录', exclude), h('label', {}, 'commit', commit)),
-  h('div', { style: 'margin-top:12px' }, button));
+  h('div', { class: 'task-form' },
+    h('label', {}, '代码仓', repo),
+    withRounds ? h('label', {}, '轮数（同一 commit 重复执行）', rounds) : h('label', {}, '类型', kind),
+    h('label', {}, '分支', branch),
+    withRounds ? h('label', {}, 'commit', commit) : baseLabel,
+    h('label', { class: 'span-2' }, '扫描目录', include), h('label', { class: 'span-2' }, '排除目录', exclude),
+    !withRounds && h('label', {}, 'commit', commit),
+    h('label', { class: withRounds ? 'span-4' : 'span-2' }, '检查主题', h('div', { class: 'checks' }, topicBoxes.map(([name, box]) => h('label', { class: 'check' }, box, name)))),
+    h('div', { class: 'span-4' }, schedule.el)),
+  h('div', { class: 'form-foot' }, button, h('span', { class: 'muted small' }, '未填写的项使用代码仓的默认配置')));
+}
+
+// 折叠的新建面板：页头右侧按钮展开
+export function createPanel(title, form) {
+  const panel = h('div', { class: 'section', hidden: true }, h('div', { class: 'section-head' }, h('h3', {}, title)), h('div', { class: 'section-body' }, form));
+  const toggle = h('button', { class: 'primary', onclick: () => { panel.hidden = !panel.hidden; toggle.textContent = panel.hidden ? `＋ ${title}` : '收起'; } }, `＋ ${title}`);
+  return { panel, toggle };
+}
+
+// 状态：排队中且定时未到的显示“定时 + 开始时间”
+export function statusBadge(task) {
+  if (task.status === 'pending' && task.scheduled_at && new Date(task.scheduled_at) > new Date()) {
+    return h('span', { class: 'badge scheduled', title: `定时开始：${fmtTime(task.scheduled_at)}` }, `定时 ${fmtShort(task.scheduled_at)}`);
+  }
+  return badge(task.status);
 }
 
 export async function render(view) {
-  view.append(h('h2', {}, '扫描任务'));
-  if (isAdmin()) {
-    view.append(await taskForm(async (body) => {
-      const task = await api('/api/tasks', { method: 'POST', body });
-      location.hash = `#/task/${task.id}`;
-    }));
-  }
   const tasks = await api('/api/tasks');
-  view.append(h('div', { class: 'card' }, table([
-    ['任务', (t) => h('a', { href: `#/task/${t.id}` }, t.id.slice(0, 8))],
-    ['类型', (t) => (t.kind === 'incremental' ? `增量 → ${t.base_branch}` : '全量')],
-    ['代码仓', (t) => t.repo],
-    ['分支 / commit', (t) => `${t.branch}${t.commit_sha ? ' @ ' + t.commit_sha.slice(0, 8) : ''}`],
-    ['检查主题', (t) => t.topics.join('、')],
-    ['状态', (t) => badge(t.status)],
-    ['创建', (t) => `${t.created_by} · ${fmtTime(t.created_at)}`],
-    ['', (t) => taskActions(t, () => { view.replaceChildren(); render(view); })],
-  ], tasks, '还没有扫描任务')));
+  const form = isAdmin() && createPanel('新建扫描', await taskForm(async (body) => {
+    const task = await api('/api/tasks', { method: 'POST', body });
+    if (task.scheduled_at) { toast(`已定时：${fmtTime(task.scheduled_at)} 开始`); view.replaceChildren(); render(view); return; }
+    location.hash = `#/task/${task.id}`;
+  }));
+  const count = (f) => tasks.filter(f).length;
+  const scheduled = (t) => t.status === 'pending' && t.scheduled_at && new Date(t.scheduled_at) > new Date();
+  const next = tasks.filter(scheduled).sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at))[0];
+  view.append(
+    pageHead('扫描任务', '全量或增量扫描代码仓：L1 工具、L2 LLM 尽量多发现，L3 Agent 拦截非问题，最后交给人确认。', form && form.toggle),
+    form ? form.panel : '',
+    h('div', { class: 'kpis' },
+      kpi('全部任务', tasks.length, `成功 ${count((t) => t.status === 'success')} · 失败 ${count((t) => t.status === 'failed')}`),
+      kpi('执行中', count((t) => t.status === 'running'), `排队 ${count((t) => t.status === 'pending' && !scheduled(t))}`, 'var(--info)'),
+      kpi('定时等待', count(scheduled), next ? `下一个 ${fmtShort(next.scheduled_at)}` : '没有定时任务', '#6a4ce2'),
+      kpi('评测任务', count((t) => t.eval_batch), '同一 commit 重复执行，看稳定性')),
+    section('任务列表', '最近 100 个', table([
+      ['任务', (t) => h('a', { href: `#/task/${t.id}` }, h('code', {}, t.id.slice(0, 8)))],
+      ['状态', statusBadge],
+      ['代码仓', (t) => h('b', {}, t.repo)],
+      ['类型', (t) => (t.kind === 'incremental' ? `增量 → ${t.base_branch}` : t.eval_batch ? `评测 · 第 ${t.round} 轮` : '全量')],
+      ['分支 / commit', (t) => h('span', {}, t.branch, t.commit_sha ? h('code', { class: 'muted' }, ` @ ${t.commit_sha.slice(0, 8)}`) : '')],
+      ['检查主题', (t) => t.topics.join('、')],
+      ['创建', (t) => h('span', { class: 'small muted' }, `${t.created_by} · ${fmtShort(t.created_at)}`)],
+      ['', (t) => taskActions(t, () => { view.replaceChildren(); render(view); })],
+    ], tasks, '还没有扫描任务'), { flush: true }));
 }
 
 // ---------------------------------------------------------------- 阶段漏斗（任务详情和统计页共用）
@@ -89,20 +144,31 @@ function stage(title, main, ...notes) {
 
 const decided = (d) => (d.confirmed + d.rejected ? `人工确认 ${d.confirmed}，驳回 ${d.rejected}` : '尚无人工结论');
 
-export function funnelCard(s) {
+// 三个比例（evaluation.rates）：颜色与统计页折线一致
+export function rateKpis(r) {
+  return [
+    kpi('L1 拦截率', pct(r.l1_intercept), `L1 发现 ${r.l1_found} 个，L3 拦截 ${r.l1_intercepted} 个`, 'var(--series-1)'),
+    kpi('L2 拦截率', pct(r.l2_intercept), `L2 发现 ${r.l2_found} 个，L3 拦截 ${r.l2_intercepted} 个`, 'var(--series-2)'),
+    kpi('有效率', pct(r.valid), `交给用户 ${r.shown} 个，人工驳回 ${r.rejected} 个（未判断的算有效）`, 'var(--series-3)'),
+  ];
+}
+
+export function funnelCard(s, bare = false) {
   const tools = Object.entries(s.l1.by_tool).map(([k, v]) => `${k} ${v}`).join('，');
   const review = s.review;
-  return h('div', { class: 'card' },
+  const content = [
     h('div', { class: 'funnel' },
-      stage('L1 工具扫描', `${s.l1.candidates} 条`, tools, `去重后 ${s.l1.issues} 个，其中只有 L1 发现 ${s.l1.only} 个`),
-      stage('L2 LLM 直扫', `${s.l2.candidates} 条`, `去重后 ${s.l2.issues} 个，其中只有 L2 发现 ${s.l2.only} 个`),
+      stage('L1 工具扫描', `${s.l1.candidates} 条`, tools, `去重后 ${s.l1.issues} 个，只有 L1 发现 ${s.l1.only} 个`),
+      stage('L2 LLM 直扫', `${s.l2.candidates} 条`, `去重后 ${s.l2.issues} 个，只有 L2 发现 ${s.l2.only} 个`),
       stage('归一去重', `${s.merged.new} 个问题`, `L1、L2 都发现 ${s.merged.both} 个`, s.merged.existing ? `另有存量 ${s.merged.existing} 个（不再提示）` : ''),
       stage('L3 判别', `拦截 ${s.l3.intercepted} 个`, `拦截率 ${pct(s.l3.intercept_rate)}`, `存疑 ${s.l3.uncertain} 个`),
       stage('交给用户', `${s.l3.shown} 个`, decided(review.shown), review.shown.precision != null ? `准确率 ${pct(review.shown.precision)}` : '')),
-    h('div', { class: 'small muted', style: 'margin-top:10px' },
+    h('div', { class: 'funnel-foot' },
       `拦截抽查：抽出 ${review.audited.total} 个，已复核 ${review.audited.confirmed + review.audited.rejected} 个，误拦截 ${review.audited.confirmed} 个`,
       s.confirmed_by.l1_only + s.confirmed_by.l2_only + s.confirmed_by.both
-        ? `；人工确认的问题中，只有 L1 发现 ${s.confirmed_by.l1_only} 个，只有 L2 发现 ${s.confirmed_by.l2_only} 个，两者都发现 ${s.confirmed_by.both} 个` : ''));
+        ? `；人工确认的问题中，只有 L1 发现 ${s.confirmed_by.l1_only} 个，只有 L2 发现 ${s.confirmed_by.l2_only} 个，两者都发现 ${s.confirmed_by.both} 个` : ''),
+  ];
+  return bare ? h('div', {}, content) : h('div', { class: 'card' }, content);
 }
 
 // ---------------------------------------------------------------- 任务详情
@@ -170,7 +236,7 @@ function issueCard(issue, link, onReviewed) {
   const evidence = issue.evidence || [];
   const original = issue.original || {};
   const duplicates = issue.duplicates || [];
-  return h('div', { class: 'issue' },
+  return h('div', { class: `issue${issue.severity ? ' sev-' + issue.severity : ''}` },
     h('div', { class: 'issue-head' },
       h('div', { class: 'issue-title' },
         issue.verdict ? badge(issue.verdict) : h('span', { class: 'badge' }, issue.existing ? '存量' : '未判别'),
@@ -212,7 +278,7 @@ let currentFilter = 'shown';
 const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };   // 问题按严重程度排序，同级保持文件、行号顺序
 
 function infoCard(task) {
-  const item = (k, v) => v && h('div', {}, h('div', { class: 'small muted' }, k), h('div', {}, v));
+  const item = (k, v) => v && h('div', {}, h('div', { class: 'k' }, k), h('div', {}, v));
   const seconds = task.started_at && task.finished_at ? Math.round((new Date(task.finished_at) - new Date(task.started_at)) / 1000) : null;
   return h('div', { class: 'card info-grid' },
     item('代码仓', task.repo),
@@ -221,6 +287,7 @@ function infoCard(task) {
     item('检查主题', task.topics.join('、')),
     item('扫描范围', h('span', { class: 'small' }, [task.include.join(', ') || '整仓', task.exclude.length ? `排除 ${task.exclude.join(', ')}` : ''].filter(Boolean).join('；'))),
     item('创建', `${task.created_by} · ${fmtTime(task.created_at)}`),
+    task.scheduled_at && item('定时开始', fmtTime(task.scheduled_at)),
     item('耗时', seconds != null ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
       : task.started_at ? '执行中' : RUNNING.includes(task.status) ? '排队中' : '未开始'),
     item('配置版本', `#${task.config_revision}`));
@@ -256,10 +323,10 @@ export async function renderDetail(view, id) {
     if (deleted === true) { location.hash = '#/tasks'; return; }
     if (location.hash === route) { view.replaceChildren(); renderDetail(view, id); }
   };
-  const status = h('span', {}, badge(task.status));
-  view.append(h('div', { class: 'row' },
-    h('h2', { class: 'grow' }, `扫描任务 ${task.id.slice(0, 8)} `, status), taskActions(task, reload)),
-  infoCard(task),
+  const status = h('span', {}, statusBadge(task));
+  const head = pageHead(h('span', { class: 'row' }, `扫描任务 ${task.id.slice(0, 8)}`, status),
+    `${task.repo} · ${task.branch}${task.commit_sha ? ' @ ' + task.commit_sha.slice(0, 8) : ''}`, taskActions(task, reload));
+  view.append(head, infoCard(task),
   task.error ? h('div', { class: 'card error-box' }, task.error) : '');
 
   const progress = h('div', {}, progressTable(task, detail.events, detail.progress));
@@ -269,14 +336,15 @@ export async function renderDetail(view, id) {
 
   if (RUNNING.includes(task.status)) {
     // 执行中：只轮询并原地更新进度，不重绘整页；结束后整页刷新一次
-    view.append(h('h3', {}, '执行进度'), h('div', { class: 'card' }, progress, cost),
-      h('p', { class: 'muted small' }, '任务结束后显示问题列表。本页每 3 秒自动更新进度。'));
+    const waiting = task.status === 'pending' && task.scheduled_at && new Date(task.scheduled_at) > new Date();
+    view.append(section('执行进度', waiting ? `定时任务，将在 ${fmtTime(task.scheduled_at)} 开始` : '任务结束后显示问题列表，本页每 3 秒自动更新',
+      h('div', {}, progress, cost), { flush: false }));
     const poll = async () => {
       if (location.hash !== route) return;
       try {
         const d = await api(`/api/tasks/${id}`);
         if (!RUNNING.includes(d.task.status)) { reload(); return; }
-        status.replaceChildren(badge(d.task.status));
+        status.replaceChildren(statusBadge(d.task));
         progress.replaceChildren(progressTable(d.task, d.events, d.progress));
         cost.replaceChildren(costLine(d.calls));
       } catch { /* 网络抖动时下次再试 */ }
@@ -288,8 +356,10 @@ export async function renderDetail(view, id) {
 
   if (!task.started_at) return;                     // 排队中就被停止：没有执行记录和问题
   const link = (file, line) => codeLink(detail.browse_url, task.commit_sha, file, line);
-  const funnel = h('div', {}, funnelCard(detail.stats));
-  view.append(h('h3', {}, '各阶段'), funnel,
+  const overview = (stats) => [h('div', { class: 'kpis' }, rateKpis(stats.rates)),
+    section('阶段漏斗', '各层发现与拦截', funnelCard(stats, true))];
+  const funnel = h('div', {}, overview(detail.stats));
+  view.append(funnel,
     h('details', { class: 'card' }, h('summary', {}, '执行过程与模型调用'), h('div', { style: 'margin-top:12px' }, progress, cost)));
 
   const issues = await api(`/api/tasks/${id}/issues`);
@@ -298,7 +368,7 @@ export async function renderDetail(view, id) {
   const help = h('p', { class: 'small muted' });
   const onReviewed = async () => {
     show();
-    funnel.replaceChildren(funnelCard((await api(`/api/tasks/${id}`)).stats));
+    funnel.replaceChildren(...overview((await api(`/api/tasks/${id}`)).stats));
   };
   const show = () => {
     const match = FILTERS.find(([key]) => key === currentFilter)[2];
@@ -307,8 +377,8 @@ export async function renderDetail(view, id) {
     }, `${title}（${issues.filter(f).length}）`)));
     help.textContent = FILTER_HELP[currentFilter];
     const rows = issues.filter(match).sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 3) - (SEVERITY_ORDER[b.severity] ?? 3));
-    list.replaceChildren(...(rows.length ? rows.map((i) => issueCard(i, link, onReviewed)) : [h('div', { class: 'card muted' }, '没有问题')]));
+    list.replaceChildren(...(rows.length ? rows.map((i) => issueCard(i, link, onReviewed)) : [h('div', { class: 'card empty' }, '没有问题')]));
   };
   show();
-  view.append(h('h3', {}, '问题'), tabs, help, list);
+  view.append(h('h3', { style: 'font-size:17px;color:var(--ink)' }, '问题'), tabs, help, list);
 }

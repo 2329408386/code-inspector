@@ -9,7 +9,7 @@ from ..model.task import Task
 from ..util import git
 from ..util.settings import new_id, now_iso
 from .deps import AdminUser, CurrentUser, RuntimeDep
-from .tasks import TaskCreate, resolve_request
+from .tasks import TaskCreate, resolve_request, schedule_time
 
 router = APIRouter()
 
@@ -35,12 +35,12 @@ def create_eval(body: EvalCreate, admin: AdminUser, runtime: RuntimeDep) -> dict
             commit = git.ls_remote(runtime.configs.snapshot(revision).repo(request.repo).url, request.branch)
         except git.GitError as exc:
             raise HTTPException(422, f"无法解析分支 {request.branch}：{exc}") from exc
-    batch, created_at = new_id(), now_iso()
+    batch, created_at, scheduled = new_id(), now_iso(), schedule_time(body.scheduled_at)
     for index in range(1, body.rounds + 1):
         runtime.tasks.create(Task(
             id=new_id(), repo=request.repo, branch=request.branch, commit_sha=commit, include=request.include,
             exclude=request.exclude, topics=request.topics, config_revision=revision, eval_batch=batch,
-            round=index, created_by=admin["username"], created_at=created_at,
+            round=index, created_by=admin["username"], created_at=created_at, scheduled_at=scheduled,
         ))
     return {"batch": batch}
 

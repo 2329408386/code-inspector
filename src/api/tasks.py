@@ -1,6 +1,7 @@
 """扫描任务（管理员新建、取消，登录用户查看）与人工判断（登录用户提交，结论按指纹记录，跨轮次、跨版本复用）。"""
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
@@ -25,6 +26,17 @@ class TaskCreate(BaseModel):
     include: list[str] | None = None
     exclude: list[str] | None = None
     topics: list[str] | None = None
+    scheduled_at: datetime | None = None   # 定时扫描的开始时间（带时区）；为空或已过去则立即执行
+
+
+def schedule_time(value: datetime | None) -> str | None:
+    """开始时间转成 UTC ISO 字符串（与 now_iso 同格式，可直接比较）；已过去的视为立即执行。"""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        raise HTTPException(422, "开始时间需要带时区")
+    text = value.astimezone(UTC).replace(microsecond=0).isoformat()
+    return text if text > now_iso() else None
 
 
 def resolve_request(body: TaskCreate, runtime: Runtime) -> tuple[TaskCreate, int]:
@@ -62,6 +74,7 @@ def create_task(body: TaskCreate, admin: AdminUser, runtime: RuntimeDep) -> Task
         id=new_id(), kind=body.kind, repo=body.repo, branch=body.branch, commit_sha=body.commit_sha,
         base_branch=body.base_branch, include=body.include, exclude=body.exclude, topics=body.topics,
         config_revision=revision, created_by=admin["username"], created_at=now_iso(),
+        scheduled_at=schedule_time(body.scheduled_at),
     )
     return runtime.tasks.create(task)
 

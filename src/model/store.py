@@ -285,11 +285,13 @@ class TaskStore:
         with self.db.connect() as conn:
             conn.execute(
                 """INSERT INTO tasks (id, kind, repo, branch, commit_sha, base_branch, base_sha, include_paths,
-                   exclude_paths, topics, config_revision, eval_batch, round, status, created_by, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                   exclude_paths, topics, config_revision, eval_batch, round, status, created_by, created_at,
+                   scheduled_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)""",
                 (task.id, task.kind, task.repo, task.branch, task.commit_sha, task.base_branch, task.base_sha,
                  json.dumps(task.include), json.dumps(task.exclude), json.dumps(task.topics),
-                 task.config_revision, task.eval_batch, task.round, task.created_by, task.created_at),
+                 task.config_revision, task.eval_batch, task.round, task.created_by, task.created_at,
+                 task.scheduled_at),
             )
         return task
 
@@ -318,10 +320,11 @@ class TaskStore:
         return [dict(row) for row in rows]
 
     def claim_next(self) -> Task | None:
-        """取最早的排队任务并置为执行中；多个工作线程并发调用也只会有一个拿到。"""
+        """取最早的、已到开始时间的排队任务并置为执行中；多个工作线程并发调用也只会有一个拿到。"""
         with self.db.transaction() as conn:
             row = conn.execute(
-                "SELECT * FROM tasks WHERE status = 'pending' ORDER BY created_at, round LIMIT 1"
+                "SELECT * FROM tasks WHERE status = 'pending' AND (scheduled_at IS NULL OR scheduled_at <= ?) "
+                "ORDER BY COALESCE(scheduled_at, created_at), round LIMIT 1", (now_iso(),)
             ).fetchone()
             if row is None:
                 return None

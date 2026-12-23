@@ -143,3 +143,29 @@ def test_config_file_generated_from_example(tmp_path):
     assert len(settings.admin.password) >= 12 and data["admin"]["password"] == settings.admin.password
     assert settings.port == 8090 and set(data) == {"port", "admin"}
     assert load_settings(path).admin.password == settings.admin.password      # 已存在时不再改写
+
+
+def test_scheduled_task_waits(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    import pytest
+    from fastapi import HTTPException
+
+    from src.api.tasks import schedule_time
+    from src.model.store import Database, TaskStore
+    from src.model.task import Task
+
+    db = Database(tmp_path / "t.db")
+    db.migrate()
+    store = TaskStore(db)
+    later = schedule_time(datetime.now(UTC) + timedelta(hours=2))
+    assert later and later.endswith("+00:00")
+    assert schedule_time(datetime.now(UTC) - timedelta(minutes=1)) is None       # 已过去：立即执行
+    with pytest.raises(HTTPException):
+        schedule_time(datetime(2030, 1, 1, 21))                                   # 不带时区
+    base = dict(repo="demo", branch="main", config_revision=1, created_by="t")
+    store.create(Task(id="night", created_at="2026-01-01T00:00:00+00:00", scheduled_at=later, **base))
+    store.create(Task(id="now", created_at="2026-01-02T00:00:00+00:00", **base))
+    assert store.claim_next().id == "now"
+    assert store.claim_next() is None                                             # 没到时间不执行
+    assert store.get("night").scheduled_at == later

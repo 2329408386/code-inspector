@@ -29,6 +29,7 @@ class Task(BaseModel):
     error: str = ""
     created_by: str
     created_at: str
+    scheduled_at: str | None = None   # 定时扫描：到这个时间（UTC，ISO 格式）才开始执行
     started_at: str | None = None
     finished_at: str | None = None
 

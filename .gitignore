@@ -8,3 +8,6 @@ logs/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# 打包文件
+*.tar.gz

@@ -29,6 +29,26 @@ def _origin(issue: dict) -> str:
     return "both" if layers == {"l1", "l2"} else f"{layers.pop()}_only" if layers else "none"
 
 
+def rates(issues: list[dict]) -> dict:
+    """一次扫描（或一组问题）的三个比例：
+    - l1_intercept / l2_intercept：该层发现的问题（去重后，L1、L2 都发现的两边都算）中被 L3 拦截的比例
+    - valid：交给用户的问题中，没有被人工驳回的比例（未判断的也算有效）
+    """
+    new = [i for i in issues if i["group"] != "existing"]
+    found = {layer: [i for i in new if any(s.startswith(layer + ":") for s in i["sources"])]
+             for layer in ("l1", "l2")}
+    shown = [i for i in new if i["group"] == "shown"]
+    rejected = sum(i.get("review_decision") == "rejected" for i in shown)
+    result = {}
+    for layer, items in found.items():
+        intercepted = sum(i["group"] == "intercepted" for i in items)
+        result[f"{layer}_found"] = len(items)
+        result[f"{layer}_intercepted"] = intercepted
+        result[f"{layer}_intercept"] = _rate(intercepted, len(items))
+    result.update(shown=len(shown), rejected=rejected, valid=_rate(len(shown) - rejected, len(shown)))
+    return result
+
+
 def funnel(issues: list[dict], candidates: dict[str, dict[str, int]]) -> dict:
     """一组问题的阶段漏斗。issues 来自 FindingStore.issues（带 group、audit、人工结论），
     candidates 来自 FindingStore.candidate_counts。"""
@@ -52,6 +72,7 @@ def funnel(issues: list[dict], candidates: dict[str, dict[str, int]]) -> dict:
             "uncertain": _decisions(groups["uncertain"]),
             "audited": _decisions(audited),                  # 拦截抽查：confirmed 即误拦截
         },
+        "rates": rates(issues),
         # 人工确认的真问题由哪一层发现：衡量 L1、L2 各自的有效贡献
         "confirmed_by": {k: sum(_origin(i) == k for i in confirmed) for k in ("l1_only", "l2_only", "both")},
     }

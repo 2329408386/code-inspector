@@ -148,3 +148,7 @@ ALTER TABLE issues ADD COLUMN scenario TEXT NOT NULL DEFAULT '';
 ALTER TABLE issues ADD COLUMN severity TEXT CHECK (severity IN ('high', 'medium', 'low'));
 ALTER TABLE issues ADD COLUMN original TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE issues ADD COLUMN duplicates TEXT NOT NULL DEFAULT '[]';
+
+-- @migration 005_schedule
+-- 定时扫描：到了这个时间（UTC）才开始执行；为空表示立即执行
+ALTER TABLE tasks ADD COLUMN scheduled_at TEXT;

@@ -2,7 +2,7 @@
 import pytest
 
 from src.engine.dedup import merge
-from src.engine.evaluation import Round, analyze, consistency, funnel, l3_accuracy, rule_stats
+from src.engine.evaluation import Round, analyze, consistency, funnel, l3_accuracy, rates, rule_stats
 from src.engine.l3_judge import merge_same_cause, parse_verdicts
 from src.engine.prepare import in_scope
 from src.engine.tools import PathResolver, SarifResult, describe_infer, describe_spotbugs, parse_sarif
@@ -324,3 +324,19 @@ def test_progress_counter():
     with ThreadPoolExecutor(3) as pool:
         assert list(pool.map(lambda n: tick(n * 2), range(5))) == [0, 2, 4, 6, 8]
     assert seen[0] == ("l2", 0, 5) and sorted(seen)[-1] == ("l2", 5, 5) and len(seen) == 6
+
+
+def test_rates():
+    def issue(sources, group, decision=None):
+        return {"sources": sources, "group": group, "review_decision": decision}
+
+    issues = [
+        issue(["l1:infer"], "intercepted"), issue(["l1:pmd", "l2:llm"], "shown", "rejected"),
+        issue(["l2:llm"], "shown"), issue(["l2:llm"], "intercepted"), issue(["l2:llm"], "uncertain"),
+        issue(["l1:pmd"], "existing"),                                   # 存量不计
+    ]
+    r = rates(issues)
+    assert (r["l1_found"], r["l1_intercepted"], r["l1_intercept"]) == (2, 1, 0.5)
+    assert (r["l2_found"], r["l2_intercepted"], r["l2_intercept"]) == (4, 1, 0.25)
+    assert (r["shown"], r["rejected"], r["valid"]) == (2, 1, 0.5)      # 未判断的算有效
+    assert rates([])["valid"] is None

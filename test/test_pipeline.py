@@ -123,6 +123,10 @@ def test_full_scan(client, git_repo):
     assert next(i for i in issues if i["fingerprint"] == fp)["review_decision"] == "confirmed"
     stats = client.get(f"/api/tasks/{task_id}", headers=admin).json()["stats"]
     assert stats["review"]["shown"]["confirmed"] == 1 and stats["review"]["shown"]["precision"] == 1.0
+
+    # 趋势：每次扫描一个点
+    [point] = client.get("/api/stats/trend?repo=demo", headers=admin).json()
+    assert point["task"] == task_id and point["valid"] == 1.0 and point["l2_found"] == 1
     assert sum(stats["confirmed_by"].values()) == 1
 
     summary = client.get("/api/stats?repo=demo", headers=admin).json()
