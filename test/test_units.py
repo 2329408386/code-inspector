@@ -9,7 +9,8 @@ from src.engine.tools import PathResolver, SarifResult, describe_infer, describe
 from src.model.config import ModelRoute
 from src.model.task import Candidate, Issue
 from src.util import lang, llm
-from src.util.lang import JavaSlicer, for_file, parse
+from src.engine.slicing import numbered
+from src.util.lang import JavaLanguage, for_file, parse
 from src.util.llm import ModelPool, ModelUnavailable, extract_json
 
 
@@ -35,10 +36,10 @@ def test_enclosing_method():
         "    }\n"
         "}\n"
     )
-    slicer = for_file("a/A.java")
-    assert slicer.enclosing_method(text, 5) == "A.inc"
-    assert slicer.enclosing_method(text, 9) == "A.A"
-    assert slicer.enclosing_method(text, 2) == ""
+    java = for_file("a/A.java")
+    assert java.enclosing_method(text, 5) == "A.inc"
+    assert java.enclosing_method(text, 9) == "A.A"
+    assert java.enclosing_method(text, 2) == ""
     assert for_file("a.py") is None
 
 
@@ -120,28 +121,16 @@ def test_java_structure():
     assert (a.name, a.start, a.end) == ("A", 5, 23)
     methods = {m.name: (m.start, m.end) for m in a.children if m.kind == "method"}
     assert methods == {"put": (12, 18), "A": (19, 19)}
-    slicer = JavaSlicer()
-    assert slicer.enclosing_method(SOURCE, 17) == "A.put"
-    assert slicer.enclosing_method(SOURCE, 9) == ""          # 字段初始化里的匿名类不算方法
-    assert slicer.enclosing_method(SOURCE, 21) == "Inner.go"
-    assert slicer.declared_types(SOURCE) == {"A", "Inner"}
+    java = JavaLanguage()
+    assert java.enclosing_method(SOURCE, 17) == "A.put"
+    assert java.enclosing_method(SOURCE, 9) == ""          # 字段初始化里的匿名类不算方法
+    assert java.enclosing_method(SOURCE, 21) == "Inner.go"
+    assert java.declared_types(SOURCE) == {"A", "Inner"}
 
 
-def test_java_split(monkeypatch):
-    slicer = JavaSlicer()
-    [whole] = slicer.split("a/A.java", SOURCE)
-    assert (whole.name, whole.start_line, whole.end_line) == ("A", 5, 23)
-    assert whole.code.splitlines()[0] == "    1 | package a;"
-
-    monkeypatch.setattr(lang, "MAX_LINES", 14)
-    units = slicer.split("a/A.java", SOURCE)
-    assert len(units) > 1
-    for unit in units:
-        assert "    7 |     private final Map" in unit.code      # 每片都带字段声明
-        assert "  ... |" in unit.code
-    assert any("   15 |             m.put" in u.code for u in units)
-    assert any("   21 |         void go" in u.code for u in units)
-
+def test_numbered():
+    code = numbered(SOURCE)
+    assert code.splitlines()[0] == "    1 | package a;" and code.splitlines()[-1] == "   23 | }"
 
 def test_parse_verdicts():
     text = 'xx {"verdicts": [{"fingerprint": "aa", "verdict": "Invalid", "reason": "有锁", ' \
@@ -322,3 +311,16 @@ def test_merge_same_cause():
     assert keep.duplicates == [{"fingerprint": "b", "file": "A.java", "line": 5, "method": "mb", "title": "b"}]
     assert keep.rule_ids == ["Ra", "Rb"] and keep.sources == ["l2:a", "l2:b"]
     assert merge_same_cause(issues, {}) == 0
+
+
+def test_progress_counter():
+    from concurrent.futures import ThreadPoolExecutor
+    from src.engine.context import Context
+
+    seen = []
+    ctx = Context(task=None, config=None, settings=None, work_root=None, pool=None,
+                  progress=lambda stage, done, total: seen.append((stage, done, total)))
+    tick = ctx.counter("l2", 5)
+    with ThreadPoolExecutor(3) as pool:
+        assert list(pool.map(lambda n: tick(n * 2), range(5))) == [0, 2, 4, 6, 8]
+    assert seen[0] == ("l2", 0, 5) and sorted(seen)[-1] == ("l2", 5, 5) and len(seen) == 6

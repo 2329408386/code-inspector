@@ -52,9 +52,9 @@ def to_candidates(data: dict, piece: Slice, rules: list[L2Rule]) -> list[Candida
         if not isinstance(item, dict) or (rule := by_id.get(str(item.get("rule_id", "")))) is None:
             continue
         try:
-            line = int(item.get("line") or piece.unit.start_line)
+            line = int(item.get("line") or 1)
         except (TypeError, ValueError):
-            line = piece.unit.start_line
+            line = 1
         attrs = item.get("attrs")
         found.append(Candidate(
             layer="l2", source="llm", topic=piece.topic, rule_id=rule.id, category=rule.category, file=piece.file,
@@ -78,8 +78,9 @@ class L2Stage(Stage):
                 for i in range(0, len(s.l2_rules), L2_RULES_PER_CALL)]
         found: list[Candidate] = []
         failed = 0
+        tick = ctx.counter("l2", len(jobs))
         with ThreadPoolExecutor(L2_CONCURRENCY) as pool:
-            for result in pool.map(lambda pair: self._scan(ctx, pair[0], *pair[1]), enumerate(jobs)):
+            for result in pool.map(lambda pair: tick(self._scan(ctx, pair[0], *pair[1])), enumerate(jobs)):
                 if result is None:
                     failed += 1
                 else:
@@ -99,9 +100,9 @@ class L2Stage(Stage):
         hints = [c for c in ctx.candidates if c.layer == "l1" and c.file == piece.file and c.topic == piece.topic]
         prompt = render(
             topic.prompts.l2_scan, topic_title=topic.title, rules=rules, file=piece.file, language=piece.language,
-            code=piece.unit.code, hints=hints, output_format=output_format(topic),
+            code=piece.code, hints=hints, output_format=output_format(topic),
         )
-        label = f"{piece.file}:{piece.unit.name}"
+        label = piece.file
         try:
             _, data = ask(ctx, self.call, layer="l2", label=label, log_name=f"{index:05d}", prompt=prompt,
                           parse=extract_json, retry_hint=RETRY_HINT, system=SYSTEM_PROMPT, timeout=CALL_TIMEOUT)

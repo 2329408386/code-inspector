@@ -1,39 +1,20 @@
-"""语言切片：把源文件切成适合一次 LLM 调用的片段，定位某一行所在的方法，列出文件声明的类型名。
+"""语言支持：定位某一行所在的方法（去重指纹用）、列出文件声明的类型名（增量扫描找调用方）。
 
-新增语言：实现一个 Slicer 子类并用 @register 注册。
+新增语言：实现一个 Language 子类并用 @register 注册。
 
-Java 用轻量的括号扫描识别类型与方法（先把注释、字符串替换成空白），不依赖编译：
-- 一个顶层类型一个切片，带上 package / import。
-- 类型超过阈值时按方法拆分，每片都附上类的“骨架”（类声明、字段、初始化块）。
-- 单个方法仍超过阈值时按行数分段。
+Java 用轻量的括号扫描识别类型与方法（先把注释、字符串替换成空白），不依赖编译。
 """
 from __future__ import annotations
 
 import re
-from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import PurePosixPath
 
-MAX_LINES = 600
-MAX_IMPORT_LINES = 80
 
-
-@dataclass
-class Unit:
-    name: str          # 如 OrderService、OrderService#2
-    start_line: int
-    end_line: int
-    code: str          # 带真实行号的代码；不连续的行之间用 “...” 分隔
-
-
-class Slicer(ABC):
+class Language:
     language: str
     extensions: tuple[str, ...]
-
-    @abstractmethod
-    def split(self, path: str, text: str) -> list[Unit]:
-        """切分一个源文件。"""
 
     def enclosing_method(self, text: str, line: int) -> str:
         """返回某一行所在的方法名，找不到时返回空字符串。用于去重指纹，让 L1 与 L2 的结果能合并。"""
@@ -44,32 +25,17 @@ class Slicer(ABC):
         return set()
 
 
-_REGISTRY: list[Slicer] = []
+_REGISTRY: list[Language] = []
 
 
-def register(cls: type[Slicer]) -> type[Slicer]:
+def register(cls: type[Language]) -> type[Language]:
     _REGISTRY.append(cls())
     return cls
 
 
-def for_file(path: str) -> Slicer | None:
+def for_file(path: str) -> Language | None:
     suffix = PurePosixPath(path).suffix
     return next((s for s in _REGISTRY if suffix in s.extensions), None)
-
-
-def numbered(lines: list[str], ranges: list[tuple[int, int]]) -> str:
-    """按行号区间（1 起、闭区间）输出带行号的代码，区间之间不连续时插入 “...”。"""
-    out: list[str] = []
-    last = 0
-    for start, end in sorted(ranges):
-        start = max(start, last + 1)
-        if start > end:
-            continue
-        if last and start > last + 1:
-            out.append("  ... |")
-        out += [f"{n:>5} | {lines[n - 1]}" for n in range(start, min(end, len(lines)) + 1)]
-        last = end
-    return "\n".join(out)
 
 
 # ---------------------------------------------------------------- Java
@@ -201,63 +167,12 @@ def _innermost_method(members: list[Member], line: int, owner: str = "") -> str:
 
 
 @register
-class JavaSlicer(Slicer):
+class JavaLanguage(Language):
     language = "java"
     extensions = (".java",)
-
-    def split(self, path: str, text: str) -> list[Unit]:
-        lines = text.splitlines()
-        if not lines:
-            return []
-        types = parse(text)
-        if not types:
-            return [Unit(PurePosixPath(path).stem, 1, len(lines), numbered(lines, [(1, len(lines))]))]
-        prelude_end = min(types[0].start - 1, MAX_IMPORT_LINES)
-        prelude = [(1, prelude_end)] if prelude_end >= 1 else []
-        units: list[Unit] = []
-        for t in types:
-            if t.end - t.start + 1 <= MAX_LINES:
-                units.append(Unit(t.name, t.start, t.end, numbered(lines, prelude + [(t.start, t.end)])))
-                continue
-            units += self._split_type(t, lines, prelude)
-        return units
-
-    def _split_type(self, t: Member, lines: list[str], prelude: list[tuple[int, int]]) -> list[Unit]:
-        """大类型：骨架（类声明、字段、初始化块）+ 若干方法为一片。"""
-        pieces = [m for m in t.children if m.kind in ("method", "type")]
-        covered = {n for m in pieces for n in range(m.start, m.end + 1)}
-        skeleton = _ranges([n for n in range(t.start, t.end + 1) if n not in covered])
-        budget = max(MAX_LINES - sum(b - a + 1 for a, b in skeleton), MAX_LINES // 3)
-
-        groups: list[list[tuple[int, int]]] = [[]]
-        used = 0
-        for m in pieces:
-            chunks = [(a, min(a + budget - 1, m.end)) for a in range(m.start, m.end + 1, budget)]
-            for chunk in chunks:
-                chunk_size = chunk[1] - chunk[0] + 1
-                if used and used + chunk_size > budget:
-                    groups.append([])
-                    used = 0
-                groups[-1].append(chunk)
-                used += chunk_size
-        units = []
-        for index, group in enumerate(g for g in groups if g):
-            start, end = group[0][0], group[-1][1]
-            units.append(Unit(f"{t.name}#{index + 1}", start, end, numbered(lines, prelude + skeleton + group)))
-        return units
 
     def enclosing_method(self, text: str, line: int) -> str:
         return _innermost_method(parse(text), line)
 
     def declared_types(self, text: str) -> set[str]:
         return {m.name for m in _walk(parse(text)) if m.kind == "type"}
-
-
-def _ranges(numbers: list[int]) -> list[tuple[int, int]]:
-    result: list[tuple[int, int]] = []
-    for n in numbers:
-        if result and result[-1][1] == n - 1:
-            result[-1] = (result[-1][0], n)
-        else:
-            result.append((n, n))
-    return result

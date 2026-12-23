@@ -41,7 +41,7 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
   L2、L3 调模型都走 `context.ask()`（分派 chat / Agent、模型池分配、输出不合法重试一次、记录成本），
   测试里给 `L2Stage(call)` / `L3Stage(call)` 传假的 `invoke` 即可。
 - `src/model/`：数据模型与 SQLite 存储；改表在 `schema.sql` 末尾追加一节 `-- @migration 名称`，已发布的不改。
-- `src/util/`：与业务无关的公共实现：配置读取、工具下载、git、模型调用、Agent、语言切片。
+- `src/util/`：与业务无关的公共实现：配置读取、工具下载、git、模型调用、Agent、语言支持（定位方法、类型名）。
 
 依赖方向：api → engine → model / util，model 与 util 不依赖 engine、api。
 其它目录：`web/` 原生 JS 前端（无构建步骤）；`topics/<主题>/` 内置检查主题，首次启动导入配置中心；`test/` 测试。

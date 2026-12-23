@@ -49,11 +49,11 @@ class DedupStage(Stage):
             raise StageSkipped("没有候选问题")
         texts: dict[str, str] = {}
         for c in ctx.candidates:
-            slicer = for_file(c.file)
-            if slicer and ctx.workdir and (ctx.workdir / c.file).exists():
+            language = for_file(c.file)
+            if language and ctx.workdir and (ctx.workdir / c.file).exists():
                 if c.file not in texts:
                     texts[c.file] = ctx.read(c.file)
-                c.method = slicer.enclosing_method(texts[c.file], c.line) or c.method
+                c.method = language.enclosing_method(texts[c.file], c.line) or c.method
         ctx.issues = merge(ctx.candidates, ctx.config.topics)
         message = f"{len(ctx.candidates)} 条候选合并为 {len(ctx.issues)} 个问题"
         if ctx.task.kind != "incremental":

@@ -109,8 +109,9 @@ class L3Stage(Stage):
         batches = [items[i:i + L3_BATCH_SIZE] for items in by_file.values()
                    for i in range(0, len(items), L3_BATCH_SIZE)]
         same_as: dict[str, str] = {}           # 各批次认定的同一根因：指纹 → 同根因的另一个指纹
+        tick = ctx.counter("l3", len(batches))
         with ThreadPoolExecutor(L3_CONCURRENCY) as pool:
-            outcomes = list(pool.map(lambda pair: self._judge(ctx, pair[0], pair[1], indexed, same_as),
+            outcomes = list(pool.map(lambda pair: tick(self._judge(ctx, pair[0], pair[1], indexed, same_as)),
                                      enumerate(batches)))
         if ctx.cancelled() or "cancelled" in outcomes:
             raise Cancelled

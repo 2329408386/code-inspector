@@ -34,9 +34,9 @@ def find_callers(ctx: Context, changed: list[str], candidates: list[str]) -> lis
     """在候选文件中查找引用了改动文件所声明类型的文件（按单词匹配类型名）。"""
     names: set[str] = set()
     for path in changed:
-        slicer = for_file(path)
-        if slicer and (ctx.workdir / path).exists():
-            names |= slicer.declared_types(ctx.read(path))
+        language = for_file(path)
+        if language and (ctx.workdir / path).exists():
+            names |= language.declared_types(ctx.read(path))
     if not names:
         return []
     pattern = re.compile(r"\b(" + "|".join(sorted(map(re.escape, names))) + r")\b")

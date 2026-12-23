@@ -131,3 +131,6 @@ button.ok { color: var(--ok); border-color: #bfe8d6; }
 .badge.low { background: #eef1f6; color: var(--muted); }
 .duplicates { font-size: 13px; margin-top: 6px; color: var(--muted); }
 .duplicates code { margin-right: 4px; }
+.progress { display: flex; align-items: center; gap: 10px; min-width: 260px; }
+.progress-track { flex: 1; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.progress-fill { height: 100%; background: var(--primary); transition: width .4s; }

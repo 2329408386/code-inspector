@@ -226,15 +226,24 @@ function infoCard(task) {
     item('配置版本', `#${task.config_revision}`));
 }
 
-// 各阶段进度：已完成的显示结果，执行中的标出当前阶段
-function progressTable(task, events) {
+// 进度条：L2、L3 按已完成的调用 / 会话数显示百分比
+function progressBar(p) {
+  const percent = p.total ? Math.floor((p.done / p.total) * 100) : 0;
+  return h('div', { class: 'progress' },
+    h('div', { class: 'progress-track' }, h('div', { class: 'progress-fill', style: `width:${percent}%` })),
+    h('span', { class: 'small' }, `${percent}%（${p.done} / ${p.total}${p.stage === 'l3' ? ' 次会话' : ' 次调用'}）`));
+}
+
+// 各阶段进度：已完成的显示结果，执行中的标出当前阶段（L2、L3 带进度条）
+function progressTable(task, events, live) {
   const done = Object.fromEntries(events.map((e) => [e.stage, e]));
   const current = RUNNING.includes(task.status) ? STAGES.find(([name]) => !done[name])?.[0] : null;
   return table([
     ['阶段', ([name]) => STAGE_TITLE[name]],
     ['状态', ([name]) => (done[name] ? badge(done[name].status) : name === current
       ? h('span', { class: 'badge running' }, task.status === 'pending' ? '排队中' : '进行中') : h('span', { class: 'muted small' }, '等待'))],
-    ['结果', ([name]) => h('span', { class: 'small' }, done[name]?.message || '')],
+    ['结果', ([name]) => (name === current && live?.stage === name ? progressBar(live)
+      : h('span', { class: 'small' }, done[name]?.message || ''))],
     ['耗时', ([name]) => (done[name]?.duration != null ? `${done[name].duration}s` : '')],
   ], STAGES);
 }
@@ -253,7 +262,7 @@ export async function renderDetail(view, id) {
   infoCard(task),
   task.error ? h('div', { class: 'card error-box' }, task.error) : '');
 
-  const progress = h('div', {}, progressTable(task, detail.events));
+  const progress = h('div', {}, progressTable(task, detail.events, detail.progress));
   const costLine = (calls) => (calls.length ? h('p', { class: 'small muted', style: 'margin:10px 0 0' }, calls.map((c) =>
     `${c.layer.toUpperCase()}：${c.calls} 次调用（失败 ${c.failed}），输入 ${c.input_tokens} / 输出 ${c.output_tokens} tokens，累计 ${c.duration}s`).join('；')) : '');
   const cost = h('div', {}, costLine(detail.calls));
@@ -268,7 +277,7 @@ export async function renderDetail(view, id) {
         const d = await api(`/api/tasks/${id}`);
         if (!RUNNING.includes(d.task.status)) { reload(); return; }
         status.replaceChildren(badge(d.task.status));
-        progress.replaceChildren(progressTable(d.task, d.events));
+        progress.replaceChildren(progressTable(d.task, d.events, d.progress));
         cost.replaceChildren(costLine(d.calls));
       } catch { /* 网络抖动时下次再试 */ }
       setTimeout(poll, 3000);

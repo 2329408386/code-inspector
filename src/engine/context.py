@@ -5,6 +5,7 @@ L2、L3 都通过 ask() 调用模型：经模型池分配，输出不合法时�
 """
 from __future__ import annotations
 
+import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -16,7 +17,6 @@ from ..model.config import ModelRoute, Repo, ResolvedRules, Snapshot
 from ..model.task import Candidate, Issue, Task
 from ..model.topic import L2Rule
 from ..util import agent, llm
-from ..util.lang import Unit
 from ..util.llm import Gateway, ModelPool, ModelUnavailable, Reply
 from ..util.settings import Settings
 
@@ -33,10 +33,12 @@ class Cancelled(Exception):
 
 @dataclass
 class Slice:
+    """一次 L2 调用看到的代码：一个完整的文件。"""
+
     file: str
     language: str
     topic: str
-    unit: Unit
+    code: str                                         # 带行号的代码
     l2_rules: list[L2Rule]
 
 
@@ -53,6 +55,7 @@ class Context:
     pool: ModelPool
     cancelled: Callable[[], bool] = lambda: False
     record_call: Callable[..., None] = _no_record     # 记录一次模型调用（层、路由、token、耗时……）
+    progress: Callable[[str, int, int], None] = lambda stage, done, total: None   # 阶段进度（L2、L3 页面进度条）
     baseline: Callable[[], set[str] | None] = lambda: None   # 增量扫描的基线指纹（上次全量）
     workdir: Path | None = None                       # 代码 worktree
     files: list[str] = field(default_factory=list)   # 扫描范围内的文件
@@ -73,6 +76,20 @@ class Context:
     def routes(self, layer: str) -> list[ModelRoute]:
         """某层的模型；配置中心一个也没配时用本机 codex（~/.codex 的登录与配置）。"""
         return self.config.routes(layer) or [ModelRoute(name="codex-local", engine="codex")]
+
+    def counter(self, stage: str, total: int) -> Callable[[T], T]:
+        """返回一个计数函数：线程池中每完成一项调用一次（原样返回参数），更新阶段进度 done / total。"""
+        done = 0
+        lock = threading.Lock()
+        self.progress(stage, 0, total)
+
+        def tick(value: T) -> T:
+            nonlocal done
+            with lock:
+                done += 1
+                self.progress(stage, done, total)
+            return value
+        return tick
 
     def read(self, path: str) -> str:
         assert self.workdir is not None

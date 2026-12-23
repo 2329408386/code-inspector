@@ -74,7 +74,8 @@ def get_task(task_id: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
     repo = runtime.configs.snapshot(task.config_revision).repos.get(task.repo)
     stats = evaluation.funnel(runtime.findings.issues(task_id), runtime.findings.candidate_counts([task_id]))
     return {"task": task, "events": runtime.tasks.events(task_id), "stats": stats,
-            "calls": runtime.findings.call_stats([task_id]), "browse_url": repo.browse_url if repo else ""}
+            "calls": runtime.findings.call_stats([task_id]), "browse_url": repo.browse_url if repo else "",
+            "progress": runtime.progress.get(task_id)}
 
 
 @router.delete("/tasks/{task_id}")

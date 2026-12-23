@@ -80,6 +80,7 @@ class Runtime:
         self.runner = PipelineRunner(self.tasks, self.findings)
         self.pool = ModelPool()
         self._stop = threading.Event()
+        self.progress: dict[str, dict] = {}         # 执行中任务的阶段进度，只在内存中（任务结束即删除）
         self._threads: list[threading.Thread] = []
 
     def start(self) -> None:
@@ -143,6 +144,8 @@ class Runtime:
             work_root=self.settings.data_dir / "runs" / task.id, pool=self.pool,
             cancelled=lambda: self.tasks.cancel_requested(task.id),
             record_call=lambda **call: self.findings.record_call(task.id, **call),
+            progress=lambda stage, done, total: self.progress.__setitem__(
+                task.id, {"stage": stage, "done": done, "total": total}),
             baseline=baseline,
         )
         try:
@@ -154,3 +157,5 @@ class Runtime:
             self.tasks.finish(task.id, "failed", f"{type(exc).__name__}: {exc}")
         else:
             self.tasks.finish(task.id, "success")
+        finally:
+            self.progress.pop(task.id, None)
