@@ -221,6 +221,18 @@ def test_path_resolver(tmp_path):
     assert resolve("y/B.java") is None
 
 
+def test_pool_overflow_by_priority():
+    """优先用排前面的模型，并发满了分给下一个。"""
+    pool = ModelPool()
+    a = ModelRoute(name="a", concurrency=1)
+    b = ModelRoute(name="b", concurrency=1)
+    assert pool.call([a, b], lambda r, g: r.name) == (a, "a")
+    pool._slot(a).semaphore.acquire()                  # a 的并发占满
+    assert pool.call([a, b], lambda r, g: r.name) == (b, "b")
+    pool._slot(a).semaphore.release()
+    assert pool.call([a, b], lambda r, g: r.name) == (a, "a")
+
+
 def test_pool_gateway():
     gw = ModelPool.gateway(ModelRoute(name="b", engine="codex", base_url="http://b/v1/", api_key="kb"))
     assert (gw.base_url, gw.api_key) == ("http://b/v1", "kb") and gw.configured

@@ -371,6 +371,13 @@ class TaskStore:
                 conn.execute("UPDATE tasks SET cancel_requested = 1 WHERE id = ?", (task_id,))
             return row["status"]
 
+    def delete(self, task_id: str) -> bool:
+        """删除已结束的任务及其事件、候选、问题、模型调用记录（外键级联）。人工结论按指纹保存，不删。"""
+        with self.db.transaction() as conn:
+            return conn.execute(
+                "DELETE FROM tasks WHERE id = ? AND status NOT IN ('pending', 'running')", (task_id,)
+            ).rowcount > 0
+
     def cancel_requested(self, task_id: str) -> bool:
         with self.db.connect() as conn:
             row = conn.execute("SELECT cancel_requested FROM tasks WHERE id = ?", (task_id,)).fetchone()

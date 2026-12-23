@@ -77,6 +77,16 @@ def get_task(task_id: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
             "calls": runtime.findings.call_stats([task_id]), "browse_url": repo.browse_url if repo else ""}
 
 
+@router.delete("/tasks/{task_id}")
+def delete_task(task_id: str, _: AdminUser, runtime: RuntimeDep) -> dict:
+    task = runtime.tasks.get(task_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    if not runtime.delete_task(task_id):
+        raise HTTPException(409, "排队中或执行中的任务不能删除，请先停止")
+    return {"deleted": task_id}
+
+
 @router.post("/tasks/{task_id}/cancel")
 def cancel_task(task_id: str, _: AdminUser, runtime: RuntimeDep) -> dict:
     status = runtime.tasks.cancel(task_id)

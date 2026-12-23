@@ -78,6 +78,7 @@ export async function render(view) {
     ['检查主题', (t) => t.topics.join('、')],
     ['状态', (t) => badge(t.status)],
     ['创建', (t) => `${t.created_by} · ${fmtTime(t.created_at)}`],
+    ['', (t) => taskActions(t, () => { view.replaceChildren(); render(view); })],
   ], tasks, '还没有扫描任务')));
 }
 
@@ -108,7 +109,9 @@ export function funnelCard(s) {
 
 // ---------------------------------------------------------------- 任务详情
 
-const STAGES = { prepare: '准备代码', l1: 'L1 工具扫描', slicing: '代码切片', l2: 'L2 LLM 直扫', dedup: '归一去重', l3: 'L3 判别' };
+const STAGES = [['prepare', '准备代码'], ['l1', 'L1 工具扫描'], ['slicing', '代码切片'], ['l2', 'L2 LLM 直扫'], ['dedup', '归一去重'], ['l3', 'L3 判别']];
+const STAGE_TITLE = Object.fromEntries(STAGES);
+const RUNNING = ['pending', 'running'];
 const topicCache = {};
 
 async function rejectReasons(topic) {
@@ -118,40 +121,71 @@ async function rejectReasons(topic) {
   return topicCache[topic];
 }
 
-function reviewCell(issue, refresh) {
-  if (issue.review_decision) {
-    return h('div', {}, badge(issue.review_decision),
-      h('div', { class: 'small muted' }, [issue.review_reason, issue.review_comment, issue.reviewer].filter(Boolean).join(' · ')));
+// 管理员的停止 / 删除按钮（列表和详情共用）
+export function taskActions(task, done) {
+  if (!isAdmin()) return null;
+  if (RUNNING.includes(task.status)) {
+    return h('button', { class: 'danger small-btn', onclick: async (e) => {
+      e.preventDefault();
+      if (!confirm('停止这个任务？执行中的任务会在当前步骤结束后停止。')) return;
+      try { await api(`/api/tasks/${task.id}/cancel`, { method: 'POST' }); toast('已请求停止'); done(); } catch (err) { toast(err.message, true); }
+    } }, '停止');
   }
-  const reason = h('select', {}, h('option', { value: '' }, '驳回原因'));
+  return h('button', { class: 'danger small-btn', onclick: async (e) => {
+    e.preventDefault();
+    if (!confirm(`删除任务 ${task.id.slice(0, 8)}？问题列表和执行记录会一并删除（人工结论按问题保留）。`)) return;
+    try { await api(`/api/tasks/${task.id}`, { method: 'DELETE' }); toast('已删除'); done(true); } catch (err) { toast(err.message, true); }
+  } }, '删除');
+}
+
+const shortPath = (file) => file.split('/').pop();
+
+function codeLink(template, commit, file, line) {
+  const text = `${shortPath(file)}:${line}`;
+  const attrs = { title: `${file}:${line}` };
+  if (!template) return h('code', attrs, text);
+  const url = template.replaceAll('{commit}', commit).replaceAll('{file}', file).replaceAll('{line}', line);
+  return h('a', { ...attrs, href: url, target: '_blank', rel: 'noopener' }, h('code', {}, text));
+}
+
+function reviewBox(issue, onDone) {
+  if (issue.review_decision) {
+    return h('div', { class: 'review-done' }, badge(issue.review_decision),
+      h('span', { class: 'small muted' }, [issue.review_reason, issue.review_comment, issue.reviewer].filter(Boolean).join(' · ')));
+  }
+  const reason = h('select', { class: 'small-btn' }, h('option', { value: '' }, '驳回原因…'));
   rejectReasons(issue.topic).then((list) => list.forEach((r) => reason.append(h('option', { value: r }, r))));
   const submit = (decision) => async () => {
     try {
       await api(`/api/issues/${issue.fingerprint}/review`, { method: 'POST', body: { decision, reason: reason.value } });
-      refresh();
+      Object.assign(issue, { review_decision: decision, review_reason: decision === 'rejected' ? reason.value : '' });
+      onDone();
     } catch (err) { toast(err.message, true); }
   };
-  return h('div', { class: 'row' },
-    h('button', { onclick: submit('confirmed') }, '确认'), reason, h('button', { class: 'danger', onclick: submit('rejected') }, '驳回'));
+  return h('div', { class: 'review' },
+    h('button', { class: 'small-btn ok', onclick: submit('confirmed') }, '确认'), reason,
+    h('button', { class: 'small-btn danger', onclick: submit('rejected') }, '驳回'));
 }
 
-function codeLink(template, commit, file, line) {
-  const text = `${file}:${line}`;
-  if (!template) return h('code', {}, text);
-  const url = template.replaceAll('{commit}', commit).replaceAll('{file}', file).replaceAll('{line}', line);
-  return h('a', { href: url, target: '_blank', rel: 'noopener' }, h('code', {}, text));
-}
-
-function verdictCell(issue, link) {
-  if (!issue.verdict) return h('span', { class: 'muted small' }, issue.existing ? '存量' : '未判别');
-  return h('div', {},
-    badge(issue.verdict), issue.audit && h('span', { class: 'badge info', style: 'margin-left:6px' }, '抽查'),
-    h('div', { class: 'small' }, issue.verdict_reason),
-    issue.scenario && h('div', { class: 'small scenario' }, '触发场景：', issue.scenario),
-    issue.evidence.length > 0 && h('ul', { class: 'evidence' }, issue.evidence.map((e) => h('li', {},
-      e.file ? link(e.file, e.line || 1) : '', ' ', e.note))),
-    issue.fix && h('div', { class: 'small fix' }, '建议：', issue.fix),
-    h('div', { class: 'small muted' }, issue.verdict_model));
+function issueCard(issue, link, onReviewed) {
+  const evidence = issue.evidence || [];
+  return h('div', { class: 'issue' },
+    h('div', { class: 'issue-head' },
+      h('div', { class: 'issue-title' },
+        issue.verdict ? badge(issue.verdict) : h('span', { class: 'badge' }, issue.existing ? '存量' : '未判别'),
+        issue.audit && h('span', { class: 'badge info' }, '抽查'),
+        h('b', {}, issue.title)),
+      reviewBox(issue, onReviewed)),
+    h('div', { class: 'issue-meta small' },
+      link(issue.file, issue.line), issue.method && h('span', {}, issue.method),
+      h('span', { class: 'muted' }, issue.sources.join(' + ')), h('span', { class: 'muted' }, issue.rule_ids.join(', '))),
+    issue.reason && h('div', { class: 'issue-reason' }, issue.reason),
+    issue.verdict && h('div', { class: 'l3' },
+      h('div', {}, h('span', { class: 'label' }, 'L3 结论'), issue.verdict_reason),
+      issue.scenario && h('div', { class: 'scenario' }, h('span', { class: 'label' }, '触发场景'), issue.scenario),
+      issue.fix && h('div', { class: 'fix' }, h('span', { class: 'label' }, '修改建议'), issue.fix),
+      evidence.length > 0 && h('details', { class: 'evidence' }, h('summary', {}, `证据 ${evidence.length} 条 · ${issue.verdict_model}`),
+        h('ul', {}, evidence.map((e) => h('li', {}, e.file ? link(e.file, e.line || 1) : '', ' ', e.note))))));
 }
 
 const FILTERS = [
@@ -170,52 +204,95 @@ const FILTER_HELP = {
 };
 let currentFilter = 'shown';
 
+function infoCard(task) {
+  const item = (k, v) => v && h('div', {}, h('div', { class: 'small muted' }, k), h('div', {}, v));
+  const seconds = task.started_at && task.finished_at ? Math.round((new Date(task.finished_at) - new Date(task.started_at)) / 1000) : null;
+  return h('div', { class: 'card info-grid' },
+    item('代码仓', task.repo),
+    item('分支', `${task.branch}${task.commit_sha ? ' @ ' + task.commit_sha.slice(0, 10) : ''}`),
+    item('类型', task.kind === 'incremental' ? `增量（对比 ${task.base_branch}）` : '全量'),
+    item('检查主题', task.topics.join('、')),
+    item('扫描范围', h('span', { class: 'small' }, [task.include.join(', ') || '整仓', task.exclude.length ? `排除 ${task.exclude.join(', ')}` : ''].filter(Boolean).join('；'))),
+    item('创建', `${task.created_by} · ${fmtTime(task.created_at)}`),
+    item('耗时', seconds != null ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
+      : task.started_at ? '执行中' : RUNNING.includes(task.status) ? '排队中' : '未开始'),
+    item('配置版本', `#${task.config_revision}`));
+}
+
+// 各阶段进度：已完成的显示结果，执行中的标出当前阶段
+function progressTable(task, events) {
+  const done = Object.fromEntries(events.map((e) => [e.stage, e]));
+  const current = RUNNING.includes(task.status) ? STAGES.find(([name]) => !done[name])?.[0] : null;
+  return table([
+    ['阶段', ([name]) => STAGE_TITLE[name]],
+    ['状态', ([name]) => (done[name] ? badge(done[name].status) : name === current
+      ? h('span', { class: 'badge running' }, task.status === 'pending' ? '排队中' : '进行中') : h('span', { class: 'muted small' }, '等待'))],
+    ['结果', ([name]) => h('span', { class: 'small' }, done[name]?.message || '')],
+    ['耗时', ([name]) => (done[name]?.duration != null ? `${done[name].duration}s` : '')],
+  ], STAGES);
+}
+
 export async function renderDetail(view, id) {
-  const { task, events, stats, calls, browse_url: browse } = await api(`/api/tasks/${id}`);
-  const refresh = () => { if (location.hash === `#/task/${id}`) { view.replaceChildren(); renderDetail(view, id); } };
-  const running = task.status === 'pending' || task.status === 'running';
-  const link = (file, line) => codeLink(browse, task.commit_sha, file, line);
-
+  const route = `#/task/${id}`;
+  const detail = await api(`/api/tasks/${id}`);
+  const { task } = detail;
+  const reload = (deleted) => {
+    if (deleted === true) { location.hash = '#/tasks'; return; }
+    if (location.hash === route) { view.replaceChildren(); renderDetail(view, id); }
+  };
+  const status = h('span', {}, badge(task.status));
   view.append(h('div', { class: 'row' },
-    h('h2', { class: 'grow' }, `扫描任务 ${task.id.slice(0, 8)} `, badge(task.status)),
-    running && isAdmin() && h('button', { class: 'danger', onclick: async () => { await api(`/api/tasks/${id}/cancel`, { method: 'POST' }); refresh(); } }, '取消')));
-  view.append(h('p', { class: 'muted' },
-    `${task.kind === 'incremental' ? `增量（对比 ${task.base_branch}${task.base_sha ? ' @ ' + task.base_sha.slice(0, 8) : ''}）` : '全量'} · `,
-    `${task.repo} · ${task.branch}${task.commit_sha ? ' @ ' + task.commit_sha.slice(0, 10) : ''} · `,
-    `${task.include.join(', ') || '整仓'}${task.exclude.length ? `（排除 ${task.exclude.join(', ')}）` : ''} · `,
-    `检查主题 ${task.topics.join('、')} · 配置版本 #${task.config_revision}`),
-  task.error ? h('p', { style: 'color:var(--bad)' }, task.error) : '');
+    h('h2', { class: 'grow' }, `扫描任务 ${task.id.slice(0, 8)} `, status), taskActions(task, reload)),
+  infoCard(task),
+  task.error ? h('div', { class: 'card error-box' }, task.error) : '');
 
-  view.append(h('h3', {}, '各阶段'), funnelCard(stats));
+  const progress = h('div', {}, progressTable(task, detail.events));
+  const costLine = (calls) => (calls.length ? h('p', { class: 'small muted', style: 'margin:10px 0 0' }, calls.map((c) =>
+    `${c.layer.toUpperCase()}：${c.calls} 次调用（失败 ${c.failed}），输入 ${c.input_tokens} / 输出 ${c.output_tokens} tokens，累计 ${c.duration}s`).join('；')) : '');
+  const cost = h('div', {}, costLine(detail.calls));
 
-  view.append(h('details', { class: 'card' }, h('summary', {}, '执行过程与模型调用'),
-    table([
-      ['阶段', (e) => STAGES[e.stage] || e.stage], ['状态', (e) => badge(e.status)], ['结果', (e) => e.message],
-      ['耗时', (e) => (e.duration != null ? `${e.duration}s` : '')], ['时间', (e) => fmtTime(e.created_at)],
-    ], events, '尚未开始'),
-    calls.length > 0 && h('p', { class: 'small muted', style: 'margin-bottom:0' }, calls.map((c) =>
-      `${c.layer.toUpperCase()}：${c.calls} 次调用（失败 ${c.failed}），输入 ${c.input_tokens} / 输出 ${c.output_tokens} tokens，累计 ${c.duration}s`).join('；'))));
+  if (RUNNING.includes(task.status)) {
+    // 执行中：只轮询并原地更新进度，不重绘整页；结束后整页刷新一次
+    view.append(h('h3', {}, '执行进度'), h('div', { class: 'card' }, progress, cost),
+      h('p', { class: 'muted small' }, '任务结束后显示问题列表。本页每 3 秒自动更新进度。'));
+    const poll = async () => {
+      if (location.hash !== route) return;
+      try {
+        const d = await api(`/api/tasks/${id}`);
+        if (!RUNNING.includes(d.task.status)) { reload(); return; }
+        status.replaceChildren(badge(d.task.status));
+        progress.replaceChildren(progressTable(d.task, d.events));
+        cost.replaceChildren(costLine(d.calls));
+      } catch { /* 网络抖动时下次再试 */ }
+      setTimeout(poll, 3000);
+    };
+    setTimeout(poll, 3000);
+    return;
+  }
+
+  if (!task.started_at) return;                     // 排队中就被停止：没有执行记录和问题
+  const link = (file, line) => codeLink(detail.browse_url, task.commit_sha, file, line);
+  const funnel = h('div', {}, funnelCard(detail.stats));
+  view.append(h('h3', {}, '各阶段'), funnel,
+    h('details', { class: 'card' }, h('summary', {}, '执行过程与模型调用'), h('div', { style: 'margin-top:12px' }, progress, cost)));
 
   const issues = await api(`/api/tasks/${id}/issues`);
-  const body = h('div', { class: 'card' });
+  const list = h('div', { class: 'issues' });
   const tabs = h('div', { class: 'tabs' });
   const help = h('p', { class: 'small muted' });
+  const onReviewed = async () => {
+    show();
+    funnel.replaceChildren(funnelCard((await api(`/api/tasks/${id}`)).stats));
+  };
   const show = () => {
     const match = FILTERS.find(([key]) => key === currentFilter)[2];
     tabs.replaceChildren(...FILTERS.map(([key, title, f]) => h('button', {
       class: key === currentFilter ? 'active' : '', onclick: () => { currentFilter = key; show(); },
     }, `${title}（${issues.filter(f).length}）`)));
     help.textContent = FILTER_HELP[currentFilter];
-    body.replaceChildren(table([
-      ['位置', (i) => h('div', {}, link(i.file, i.line), h('div', { class: 'small muted' }, i.method))],
-      ['问题', (i) => h('div', {}, h('b', {}, i.title), h('div', { class: 'small' }, i.reason))],
-      ['来源', (i) => h('div', { class: 'small' }, i.sources.join(', '), h('div', { class: 'muted' }, i.rule_ids.join(', ')))],
-      ['L3 结论', (i) => verdictCell(i, link)],
-      ['人工判断', (i) => reviewCell(i, refresh)],
-    ], issues.filter(match), '没有问题'));
+    const rows = issues.filter(match);
+    list.replaceChildren(...(rows.length ? rows.map((i) => issueCard(i, link, onReviewed)) : [h('div', { class: 'card muted' }, '没有问题')]));
   };
   show();
-  view.append(h('h3', {}, '问题'), tabs, help, body);
-
-  if (running) setTimeout(refresh, 3000);
+  view.append(h('h3', {}, '问题'), tabs, help, list);
 }

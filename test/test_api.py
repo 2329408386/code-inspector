@@ -59,6 +59,11 @@ def test_model_api_key_hidden_and_kept(client, admin):
     assert client.put("/api/configs/model/gw", headers=admin, json={"body": got | {"api_key": "sk-new"}}).status_code == 200
     assert client.app.state.runtime.configs.get("model", "gw")["body"]["api_key"] == "sk-new"
 
+    # 测试连接：网关不通时返回不可用及原因；api_key 留空时用已保存的
+    res = client.post("/api/configs/model-test", headers=admin,
+                      json={"name": "gw", "body": got | {"api_key": "", "base_url": "http://127.0.0.1:9/v1"}})
+    assert res.status_code == 200 and res.json()["ok"] is False and res.json()["error"]
+
     # chat 必须有地址和模型名，且不能用于 L3
     for bad in ({"engine": "chat", "model": "m"}, {"engine": "chat", "model": "m", "base_url": "http://gw/v1"}):
         assert client.put("/api/configs/model/x", headers=admin, json={"body": bad}).status_code == 422
@@ -91,13 +96,14 @@ def test_snapshot_rules_and_routes():
     }
     snap = Snapshot(1, {
         "topic": {"t": topic},
-        "model": {"b": {"use_for": ["l3"]}, "a": {"use_for": ["l2", "l3"]}},
+        "model": {"b": {"use_for": ["l3"]}, "a": {"use_for": ["l2", "l3"]}, "z": {"use_for": ["l3"], "priority": 1},
+                  "c": {"use_for": ["l3"], "priority": 2}},
         "ruleset": {"old": {"topic": "t"}},          # 旧版本的配置类型忽略
     })
     [rules] = snap.rules(["t", "missing"])
     assert [r.id for r in rules.l1] == ["A"] and [r.id for r in rules.l2] == ["X"]
     assert [r.name for r in snap.routes("l2")] == ["a"]
-    assert [r.name for r in snap.routes("l3")] == ["a", "b"]
+    assert [r.name for r in snap.routes("l3")] == ["a", "b", "z", "c"]     # 优先级相同按名称
 
 
 def test_builtin_topic_seeded(runtime, settings):

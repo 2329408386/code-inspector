@@ -9,8 +9,7 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypeVar
 
@@ -74,19 +73,28 @@ class ModelPool:
         return Gateway(route.base_url.rstrip("/"), route.api_key)
 
     def order(self, routes: list[ModelRoute]) -> list[ModelRoute]:
-        """健康的路由排在冷却中的前面，其余保持原有优先级。"""
-        now = _clock()
-        with self._lock:
-            return sorted(routes, key=lambda r: self._health.get(r.name, _Health()).down_until > now)
+        """健康的模型排在冷却中的前面，其余保持原有优先级。"""
+        return sorted(routes, key=self._cooling)
 
-    @contextmanager
-    def slot(self, route: ModelRoute) -> Iterator[None]:
+    def _cooling(self, route: ModelRoute) -> bool:
+        with self._lock:
+            return self._health.get(route.name, _Health()).down_until > _clock()
+
+    def _slot(self, route: ModelRoute) -> _Slot:
         with self._lock:
             slot = self._slots.get(route.name)
             if slot is None or slot.size != route.concurrency:
                 slot = self._slots[route.name] = _Slot(route.concurrency)
-        with slot.semaphore:
-            yield
+            return slot
+
+    def _acquire(self, routes: list[ModelRoute]) -> ModelRoute:
+        """按优先级取第一个有空闲并发槽位的模型；都满时等待优先级最高的。冷却中的只在没有健康模型时使用。"""
+        healthy = [r for r in routes if not self._cooling(r)] or routes
+        for route in healthy:
+            if self._slot(route).semaphore.acquire(blocking=False):
+                return route
+        self._slot(healthy[0]).semaphore.acquire()
+        return healthy[0]
 
     def report(self, route: ModelRoute, error: str | None) -> None:
         with self._lock:
@@ -109,18 +117,26 @@ class ModelPool:
                     for name, h in self._health.items()}
 
     def call(self, routes: list[ModelRoute], fn: Callable[[ModelRoute, Gateway], T]) -> tuple[ModelRoute, T]:
-        """按优先级依次尝试路由：成功即返回；ModelUnavailable 时切换下一条；全部失败抛出最后的错误。"""
+        """调用一次模型。分配规则：
+        1. 按优先级（数字小的优先，同级按名称）选第一个并发没满的模型；都满时排队等优先级最高的；
+        2. 调用失败（ModelUnavailable）换下一个还没试过的模型；全部失败抛出最后的错误；
+        3. 连续失败 2 次的模型冷却 5 分钟，期间排到最后。
+        """
         if not routes:
-            raise ModelUnavailable("没有可用的模型路由")
+            raise ModelUnavailable("没有可用的模型")
+        remaining = self.order(routes)
         error: ModelUnavailable | None = None
-        for route in self.order(routes):
+        while remaining:
+            route = self._acquire(remaining)
+            remaining.remove(route)
             try:
-                with self.slot(route):
-                    result = fn(route, self.gateway(route))
+                result = fn(route, self.gateway(route))
             except ModelUnavailable as exc:
                 self.report(route, str(exc))
                 error = exc
                 continue
+            finally:
+                self._slot(route).semaphore.release()
             self.report(route, None)
             return route, result
         raise error  # type: ignore[misc]

@@ -30,7 +30,8 @@ class Repo(BaseModel):
 
 
 class ModelRoute(BaseModel):
-    """模型：L2 / L3 调用的大模型。同一层有多个时按名称顺序优先，调用失败自动切换，连续失败的冷却 5 分钟。
+    """模型：L2 / L3 调用的大模型，全局共用（不按代码仓绑定）。同一层有多个时：按优先级选并发没满的，
+    满了溢出到下一个，调用失败换下一个，连续失败的冷却 5 分钟（见 util/llm.py ModelPool.call）。
 
     engine 为 chat 时调用 OpenAI 兼容接口（需要 base_url）；codex / opencode 时运行 Agent CLI，
     base_url 为空则用 CLI 本机的登录与配置（如 ~/.codex）。一个模型也没配时，L2、L3 都用本机 codex。
@@ -44,6 +45,7 @@ class ModelRoute(BaseModel):
     base_url: str = Field(default="", pattern=r"^(https?://\S+)?$")
     api_key: str = ""
     concurrency: int = Field(default=4, ge=1, le=64)
+    priority: int = Field(default=1, ge=1, le=9)   # 同一层有多个模型时数字小的优先，同级按名称
     reasoning_effort: Literal["low", "medium", "high", "xhigh"] = "medium"
 
     @model_validator(mode="after")
@@ -94,8 +96,8 @@ class Snapshot:
         self.models: dict[str, ModelRoute] = parse("model")
 
     def routes(self, layer: str) -> list[ModelRoute]:
-        """某层可用的模型，按名称排序即优先级。"""
-        return sorted((r for r in self.models.values() if layer in r.use_for), key=lambda r: r.name)
+        """某层可用的模型，按优先级排序（数字小的优先，同级按名称）。"""
+        return sorted((r for r in self.models.values() if layer in r.use_for), key=lambda r: (r.priority, r.name))
 
     def repo(self, name: str) -> Repo:
         if name not in self.repos:

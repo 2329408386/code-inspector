@@ -56,10 +56,16 @@ def load_settings(path: Path = CONFIG_FILE) -> Settings:
     return Settings.model_validate(json.loads(path.read_text(encoding="utf-8")))
 
 
+# 系统 Agent CLI 安装器的默认目录：它们通常只写进交互式 shell 的 PATH，服务用其它方式启动时会找不到
+AGENT_BIN_DIRS = (Path.home() / ".opencode" / "bin", Path.home() / ".local" / "bin")
+
+
 def use_tools(tools_dir: Path = TOOLS_DIR) -> None:
-    """把 tools/ 下各工具的 bin 目录加入 PATH，并设置 JAVA_HOME / MAVEN_HOME。"""
+    """把 tools/ 下各工具的 bin 目录加入 PATH（最前），Agent CLI 的安装目录加到最后；设置 JAVA_HOME / MAVEN_HOME。"""
     bins = sorted(str(p) for p in tools_dir.glob("*/bin") if p.is_dir())
-    os.environ["PATH"] = os.pathsep.join([*bins, os.environ.get("PATH", "")])
+    path = os.environ.get("PATH", "").split(os.pathsep)
+    extra = [str(p) for p in AGENT_BIN_DIRS if p.is_dir() and str(p) not in path]
+    os.environ["PATH"] = os.pathsep.join([*bins, *path, *extra])
     for name, var in (("jdk", "JAVA_HOME"), ("maven", "MAVEN_HOME")):
         if (tools_dir / name / "bin").is_dir():
             os.environ[var] = str(tools_dir / name)

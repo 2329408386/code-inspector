@@ -254,11 +254,15 @@ def test_eval_batch(client, git_repo):
     assert any(a["target"] == "人工" for a in data["advice"])
 
 
-def test_cancel_pending(client, admin):
+def test_cancel_and_delete(client, admin):
     client.put("/api/configs/repo/demo", headers=admin, json={"body": {"url": "/nonexistent"}})
     task_id = client.post("/api/tasks", headers=admin, json={"repo": "demo"}).json()["id"]
+    assert client.delete(f"/api/tasks/{task_id}", headers=admin).status_code == 409     # 排队中不能删
     assert client.post(f"/api/tasks/{task_id}/cancel", headers=admin).json() == {"status": "cancelled"}
     assert client.app.state.runtime.tasks.claim_next() is None
+    assert client.delete(f"/api/tasks/{task_id}", headers=admin).status_code == 200
+    assert client.get(f"/api/tasks/{task_id}", headers=admin).status_code == 404
+    assert client.delete(f"/api/tasks/{task_id}", headers=admin).status_code == 404
 
 
 def test_failed_task_records_error(client, admin):

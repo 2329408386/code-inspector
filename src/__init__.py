@@ -3,8 +3,8 @@
 api/  HTTP 接口（统一前缀 /api），只做参数校验、权限检查和调用，不含业务逻辑
   deps.py      公共依赖：取运行时、CurrentUser（需要登录）、AdminUser（需要管理员）
   auth.py      登录、退出、当前用户；用户管理（新建、改角色、停用、重置密码）
-  configs.py   配置中心：代码仓、检查主题、模型共用一套接口，每次保存生成新的全局配置版本；api_key 不返回；模型健康状态
-  tasks.py     扫描任务：新建（全量 / 增量，默认值取自代码仓）、取消、详情（阶段漏斗）、问题列表；人工判断（按指纹记录结论）
+  configs.py   配置中心：代码仓、检查主题、模型共用一套接口，每次保存生成新的全局配置版本；api_key 不返回；模型测试连接与健康状态
+  tasks.py     扫描任务：新建（全量 / 增量，默认值取自代码仓）、停止、删除、详情（阶段漏斗）、问题列表；人工判断（按指纹记录结论）
   stats.py     统计：最近若干次扫描的阶段漏斗、按规则统计、模型成本
   evals.py     评测：同一 commit、同一配置版本重复执行 N 轮，返回一致性、有效性、成本与 L4 建议
 
@@ -32,7 +32,7 @@ util/  公共实现：与具体业务无关，可单独使用
   settings.py  读取 config/config.json（端口、初始管理员）；把 tools/ 下的工具加入 PATH；时间与 id
   install.py   下载 JDK、Maven、PMD、SpotBugs、Infer 到 tools/（./run.sh 调用）；codex / opencode 用系统的
   git.py       镜像 clone、worktree、改动文件、合并基点；codegraph 索引（装了 codegraph 时 L3 使用）
-  llm.py       模型池（并发槽位、失败切换、冷却）、OpenAI 兼容对话接口、JSON 输出解析、提示词渲染
+  llm.py       模型池（按优先级分配、并发满了溢出、失败切换、冷却）、OpenAI 兼容对话接口、JSON 输出解析、提示词渲染
   agent.py     codex / opencode 执行引擎：只读沙箱、流式解析事件与 token、超时与取消
   lang.py      语言切片器（目前是 Java）：按类 / 方法切片、定位某行所在方法、列出声明的类型名
 """

@@ -7,7 +7,7 @@ const TITLES = { repo: '代码仓', topic: '检查主题', model: '模型' };
 const HELP = {
   repo: '要扫描的代码仓。新建扫描任务时会带出这里的检查主题和目录，可临时修改。',
   topic: '一类要检查的问题：L1 工具规则 + L2 规则 + 提示词。内置的“多线程”没被改过时会随版本自动更新。',
-  model: 'L2 直扫、L3 判别调用的大模型。一个都不配时，L2、L3 都用服务器本机的 codex。同一用途有多个时按名称顺序优先，失败自动切换。',
+  model: '模型是全局的，所有代码仓共用，不按代码仓绑定。同一层（L2 或 L3）有多个模型时：按优先级先用排前面的，它的并发满了就分给下一个；调用失败自动换下一个，连续失败 2 次的冷却 5 分钟。一个都不配时，L2、L3 都用服务器本机的 codex。',
 };
 
 // ---------------------------------------------------------------- 通用表单字段
@@ -28,7 +28,7 @@ function field(def, value, readonly) {
   } else if (def.type === 'select') {
     input = h('select', { disabled: readonly }, options.map(([v, text]) => h('option', { value: v }, text)));
     input.value = value ?? options[0]?.[0];
-    read = () => input.value;
+    read = () => (typeof options[0]?.[0] === 'number' ? Number(input.value) : input.value);
   } else if (def.type === 'lines' || def.type === 'textarea') {
     input = h('textarea', { rows: def.rows || 3, readonly, class: def.code ? 'code-sm' : '', placeholder: def.placeholder || '' });
     input.value = def.type === 'lines' ? (value || []).join('\n') : value || '';
@@ -72,7 +72,8 @@ const MODEL_FIELDS = [
   { key: 'model', label: '模型名', placeholder: '如 gpt-5.5', hint: 'Agent 留空则用本机默认模型；OpenAI 兼容接口必填。' },
   { key: 'base_url', label: '网关地址', placeholder: 'https://gateway.example.com/v1', hint: 'Agent 留空则用本机登录（如 ~/.codex）；OpenAI 兼容接口必填。' },
   { key: 'api_key', label: 'API Key', type: 'password', hint: '只保存在服务端，页面上不显示；已设置时留空表示不修改。' },
-  { key: 'concurrency', label: '并发数', type: 'number', default: 4 },
+  { key: 'concurrency', label: '并发数', type: 'number', default: 4, hint: '同时进行的调用数；满了之后新的调用分给下一个模型。' },
+  { key: 'priority', label: '优先级', type: 'select', default: 1, options: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n === 1 ? '1（最高）' : String(n)]), hint: '同一层有多个模型时数字小的先用；同级按名称排序。' },
   { key: 'reasoning_effort', label: '推理强度', type: 'select', default: 'medium', options: [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高']] },
 ];
 
@@ -178,7 +179,7 @@ function topicForm(body, readonly) {
 function summary(kind, d) {
   const b = d.body;
   if (kind === 'repo') return `${(b.topics || []).join('、') || '未选主题'} · ${b.include?.length ? b.include.join(', ') : '整仓'}`;
-  if (kind === 'model') return `${b.use_for.map((x) => x.toUpperCase()).join(' + ')} · ${b.engine}${b.model ? ` · ${b.model}` : ''}`;
+  if (kind === 'model') return `${b.use_for.map((x) => x.toUpperCase()).join(' + ')} · 优先级 ${b.priority} · ${b.engine}${b.model ? ` · ${b.model}` : ''}`;
   return `${b.title} · L1 ${b.l1_rules.filter((r) => r.enabled).length} 条 · L2 ${b.l2_rules.filter((r) => r.enabled).length} 条`;
 }
 
@@ -208,6 +209,20 @@ export async function render(view) {
     const content = currentKind === 'topic' ? topicForm(structuredClone(body), readonly)
       : form(currentKind === 'repo' ? REPO_FIELDS : MODEL_FIELDS, body, readonly);
     if (currentKind === 'model' && body.has_api_key) content.el.querySelector('input[type=password]').placeholder = '已设置';
+    const result = h('span', { class: 'small' });
+    const test = async (event) => {
+      event.target.disabled = true;
+      result.className = 'small muted';
+      result.textContent = '测试中…（Agent 可能需要几十秒）';
+      try {
+        const res = await api('/api/configs/model-test', { method: 'POST', body: { name: isNew ? '' : name, body: content.read() } });
+        result.className = `small ${res.ok ? 'ok-text' : 'bad-text'}`;
+        result.textContent = res.ok ? `可用，${res.seconds}s，回复：${res.reply}` : `不可用（${res.seconds}s）：${res.error}`;
+      } catch (err) {
+        result.className = 'small bad-text';
+        result.textContent = err.message;
+      } finally { event.target.disabled = false; }
+    };
     const save = async () => {
       const target = nameInput.value.trim();
       try {
@@ -227,8 +242,10 @@ export async function render(view) {
       content.el,
       h('div', { class: 'row actions' },
         !readonly && h('button', { class: 'primary', onclick: save }, '保存'),
+        !readonly && currentKind === 'model' && h('button', { onclick: test }, '测试连接'),
         !readonly && !isNew && h('button', { class: 'danger', onclick: remove }, '删除'),
-        meta && h('span', { class: 'muted small' }, meta)));
+        meta && h('span', { class: 'muted small' }, meta)),
+      currentKind === 'model' ? h('div', { style: 'margin-top:10px' }, result) : '');
   }
 
   // 新建检查主题时沿用已有主题的提示词和驳回原因，只需填写规则

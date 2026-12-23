@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import logging
+import shutil
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 from ..model.seed import seed_topics
 from ..model.store import ConfigStore, Database, FindingStore, TaskStore, UserStore
-from ..util.llm import ModelPool
+from ..model.config import ModelRoute
+from ..util import agent, llm
+from ..util.llm import ModelCancelled, ModelPool, ModelUnavailable
 from ..util.settings import Settings
 from .context import Cancelled, Context, Stage, StageSkipped
 from .dedup import DedupStage
@@ -19,6 +24,8 @@ from .slicing import SliceStage
 
 LOGGER = logging.getLogger(__name__)
 POLL_SECONDS = 2.0
+PROBE_PROMPT = "这是一次连通性测试，不需要查看任何文件，直接回复 OK 两个字母。"
+PROBE_TIMEOUT = 180
 
 
 def default_stages() -> list[Stage]:
@@ -103,6 +110,30 @@ class Runtime:
                 self._stop.wait(POLL_SECONDS)
                 continue
             self.execute(task.id)
+
+    def delete_task(self, task_id: str) -> bool:
+        """删除已结束的任务及其中间文件；排队中、执行中的不能删（先停止）。"""
+        if not self.tasks.delete(task_id):
+            return False
+        for path in (self.settings.data_dir / "runs" / task_id, self.settings.data_dir / "worktrees" / task_id):
+            shutil.rmtree(path, ignore_errors=True)
+        return True
+
+    def probe_model(self, route: ModelRoute) -> dict:
+        """检查模型是否可用：发一条最简单的请求，返回是否成功、耗时和回复（或错误）。成功会清除该模型的冷却状态。"""
+        started = time.monotonic()
+        gateway = ModelPool.gateway(route)
+        try:
+            if route.engine == "chat":
+                text = llm.complete(gateway, route.model, "你是连通性测试。", PROBE_PROMPT, PROBE_TIMEOUT).text
+            else:
+                with tempfile.TemporaryDirectory(prefix="probe-") as tmp:
+                    text = agent.run(route, gateway, Path(tmp), PROBE_PROMPT, Path(tmp) / "logs" / "probe",
+                                     timeout=PROBE_TIMEOUT).text
+        except (ModelUnavailable, ModelCancelled) as exc:
+            return {"ok": False, "seconds": round(time.monotonic() - started, 1), "error": str(exc)[:1000]}
+        self.pool.report(route, None)
+        return {"ok": True, "seconds": round(time.monotonic() - started, 1), "reply": text.strip()[:200]}
 
     def execute(self, task_id: str) -> None:
         task = self.tasks.get(task_id)

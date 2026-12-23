@@ -51,7 +51,7 @@ tbody tr:hover td { background: #fafcff; }
 .layout { display: grid; grid-template-columns: 260px 1fr; gap: 18px; }
 .tabs { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
 .tabs button.active { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
-.list a { display: block; padding: 7px 10px; border-radius: 8px; color: var(--ink); }
+.list a { display: block; padding: 7px 10px; border-radius: 8px; color: var(--ink); overflow-wrap: anywhere; }
 .list a.active, .list a:hover { background: var(--primary-soft); }
 
 .login { max-width: 360px; margin: 12vh auto; }
@@ -61,8 +61,6 @@ tbody tr:hover td { background: #fafcff; }
 #toast div { padding: 10px 16px; border-radius: 10px; background: #1b2a41; color: #fff; box-shadow: 0 6px 18px rgba(0,0,0,.18); }
 #toast div.error { background: var(--bad); }
 
-.evidence { margin: 4px 0; padding-left: 18px; font-size: 12.5px; }
-.evidence li { margin: 2px 0; }
 .fix { margin-top: 4px; color: var(--ok); }
 .advice { list-style: none; padding: 0; margin: 0; }
 .advice li { padding: 8px 0; border-bottom: 1px solid #eef1f6; display: flex; gap: 10px; align-items: baseline; }
@@ -104,3 +102,27 @@ details.advanced { margin-top: 14px; }
 details.advanced summary, details.card summary { cursor: pointer; color: var(--muted); }
 details.advanced .form { margin-top: 12px; }
 .actions { margin-top: 16px; }
+
+/* 任务详情 */
+.info-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 24px; }
+.info-grid > div { min-width: 0; overflow-wrap: anywhere; }
+.error-box { color: var(--bad); white-space: pre-wrap; font-size: 13px; }
+.issues { display: flex; flex-direction: column; gap: 12px; margin-bottom: 24px; }
+.issue { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; }
+.issue-head { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; }
+.issue-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 15px; }
+.issue-meta { display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 0 8px; }
+.issue-reason { font-size: 13.5px; line-height: 1.6; }
+.l3 { margin-top: 10px; padding: 10px 14px; background: #f7f9fc; border-radius: 8px; font-size: 13.5px; line-height: 1.6;
+  display: flex; flex-direction: column; gap: 6px; }
+.l3 .label { display: inline-block; min-width: 64px; color: var(--muted); font-size: 12.5px; margin-right: 6px; }
+.l3 .scenario { background: none; padding: 0; margin: 0; }
+.l3 .fix { color: var(--ok); margin: 0; }
+details.evidence summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+details.evidence ul { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; }
+.review { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+.review-done { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
+.small-btn { padding: 4px 10px; font-size: 12.5px; }
+button.ok { color: var(--ok); border-color: #bfe8d6; }
+.ok-text { color: var(--ok); }
+.bad-text { color: var(--bad); }
