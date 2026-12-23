@@ -290,7 +290,7 @@ def test_funnel_and_rule_stats():
     assert s["l1"] == {"candidates": 5, "by_tool": {"pmd": 4, "semgrep": 1}, "issues": 2, "only": 1}
     assert s["l2"] == {"candidates": 6, "issues": 4, "only": 3}
     assert s["merged"] == {"issues": 6, "new": 5, "existing": 1, "both": 1}
-    assert s["l3"] == {"shown": 2, "uncertain": 1, "intercepted": 2, "intercept_rate": 0.4}
+    assert s["l3"] == {"shown": 2, "uncertain": 1, "intercepted": 2, "intercept_rate": 0.4, "common": 0, "rare": 2}
     assert s["review"]["shown"] == {"total": 2, "confirmed": 1, "rejected": 1, "precision": 0.5}
     assert s["review"]["audited"] == {"total": 1, "confirmed": 1, "rejected": 0, "precision": 1.0}   # 误拦截 1 个
     assert s["confirmed_by"] == {"l1_only": 1, "l2_only": 1, "both": 0}
@@ -309,32 +309,32 @@ def test_describe_spotbugs():
     assert describe_spotbugs(item) == ("Bad A.f in A.m().", "")
 
 
-def test_parse_verdicts_rewrite_and_severity():
+def test_parse_verdicts_rewrite_and_trigger():
     ev = '"evidence": [{"file": "A.java", "line": 3, "note": "入口"}]'
-    text = ('{"verdicts": [{"fingerprint": "aa", "verdict": "valid", "scenario": "s", "severity": "HIGH", '
+    text = ('{"verdicts": [{"fingerprint": "aa", "verdict": "valid", "scenario": "s", "trigger": "COMMON", '
             f'"title": "标题", "description": "说明", "same_as": "bb", {ev}}}, '
             f'{{"fingerprint": "bb", "verdict": "valid", "scenario": "s", "same_as": "zz", {ev}}}, '
-            '{"fingerprint": "cc", "verdict": "invalid", "severity": "high", "same_as": "cc"}, '
+            '{"fingerprint": "cc", "verdict": "invalid", "trigger": "common", "same_as": "cc"}, '
             '{"fingerprint": "dd", "verdict": "valid", "scenario": "s"}, '
-            f'{{"fingerprint": "ee", "verdict": "valid", "scenario": "s", "severity": "low", "reason": "略超上限", {ev}}}]}}')
+            f'{{"fingerprint": "ee", "verdict": "valid", "scenario": "s", "trigger": "unlikely", "reason": "只在内存模型上成立", {ev}}}]}}')
     r = parse_verdicts(text, {"aa", "bb", "cc", "dd", "ee"})
     assert r["dd"]["verdict"] == "uncertain"                                 # 没有代码位置作证据
-    assert (r["ee"]["verdict"], r["ee"]["reason"], r["ee"]["severity"]) == ("invalid", "影响轻微：略超上限", None)
-    assert (r["aa"]["severity"], r["aa"]["title"], r["aa"]["same_as"]) == ("high", "标题", "bb")
-    assert r["bb"]["severity"] == "medium" and r["bb"]["same_as"] == ""      # 缺省 medium；指向本批之外的忽略
-    assert r["cc"]["severity"] is None and r["cc"]["same_as"] == ""        # 无效的不带严重程度；不能指向自己
+    assert (r["ee"]["verdict"], r["ee"]["reason"], r["ee"]["trigger"]) == ("uncertain", "几乎不触发：只在内存模型上成立", None)
+    assert (r["aa"]["trigger"], r["aa"]["title"], r["aa"]["same_as"]) == ("common", "标题", "bb")
+    assert r["bb"]["trigger"] == "rare" and r["bb"]["same_as"] == ""      # 缺省偶发；指向本批之外的忽略
+    assert r["cc"]["trigger"] is None and r["cc"]["same_as"] == ""        # 无效的不带严重程度；不能指向自己
 
 
 def test_merge_same_cause():
-    def issue(fp, verdict, severity=None, line=1):
+    def issue(fp, verdict, trigger=None, line=1):
         return Issue(fingerprint=fp, topic="t", category="c", file="A.java", line=line, method=f"m{fp}", title=fp,
-                     rule_ids=[f"R{fp}"], sources=[f"l2:{fp}"], verdict=verdict, severity=severity)
+                     rule_ids=[f"R{fp}"], sources=[f"l2:{fp}"], verdict=verdict, trigger=trigger)
 
-    issues = [issue("b", "valid", "high", 5), issue("a", "uncertain", line=9), issue("c", "invalid")]
+    issues = [issue("b", "valid", "common", 5), issue("a", "uncertain", line=9), issue("c", "invalid")]
     assert merge_same_cause(issues, {"b": "a"}) == 1
     assert [i.fingerprint for i in issues] == ["a", "c"]                   # 保留指纹最小的
     keep = issues[0]
-    assert (keep.verdict, keep.severity) == ("valid", "high")               # 结论取最严重的
+    assert (keep.verdict, keep.trigger) == ("valid", "common")               # 结论取最严重的
     assert keep.duplicates == [{"fingerprint": "b", "file": "A.java", "line": 5, "method": "mb", "title": "b"}]
     assert keep.rule_ids == ["Ra", "Rb"] and keep.sources == ["l2:a", "l2:b"]
     assert merge_same_cause(issues, {}) == 0

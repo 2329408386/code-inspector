@@ -221,7 +221,7 @@ export function funnelCard(s, bare = false) {
       stage('L2 LLM 直扫', `${s.l2.candidates} 条`, `去重后 ${s.l2.issues} 个，只有 L2 发现 ${s.l2.only} 个`),
       stage('归一去重', `${s.merged.new} 个问题`, `L1、L2 都发现 ${s.merged.both} 个`, s.merged.existing ? `另有存量 ${s.merged.existing} 个（不再提示）` : ''),
       stage('L3 判别', `拦截 ${s.l3.intercepted} 个`, `拦截率 ${pct(s.l3.intercept_rate)}`, `存疑 ${s.l3.uncertain} 个`),
-      stage('交给用户', `${s.l3.shown} 个`, decided(review.shown), review.shown.precision != null ? `准确率 ${pct(review.shown.precision)}` : '')),
+      stage('交给用户', `${s.l3.shown} 个`, s.l3.common != null ? `高发 ${s.l3.common} · 偶发 ${s.l3.rare}` : '', decided(review.shown), review.shown.precision != null ? `准确率 ${pct(review.shown.precision)}` : '')),
     h('div', { class: 'funnel-foot' },
       `拦截抽查：抽出 ${review.audited.total} 个，已复核 ${review.audited.confirmed + review.audited.rejected} 个，误拦截 ${review.audited.confirmed} 个`,
       s.confirmed_by.l1_only + s.confirmed_by.l2_only + s.confirmed_by.both
@@ -295,11 +295,11 @@ function issueCard(issue, link, onReviewed) {
   const evidence = issue.evidence || [];
   const original = issue.original || {};
   const duplicates = issue.duplicates || [];
-  return h('div', { class: `issue${issue.severity ? ' sev-' + issue.severity : ''}` },
+  return h('div', { class: `issue${issue.trigger ? ' trig-' + issue.trigger : ''}` },
     h('div', { class: 'issue-head' },
       h('div', { class: 'issue-title' },
         issue.verdict ? badge(issue.verdict) : h('span', { class: 'badge' }, issue.existing ? '存量' : '未判别'),
-        issue.severity && badge(issue.severity),
+        issue.trigger && badge(issue.trigger),
         issue.audit && h('span', { class: 'badge info' }, '抽查'),
         h('b', {}, issue.title)),
       reviewBox(issue, onReviewed)),
@@ -320,21 +320,22 @@ function issueCard(issue, link, onReviewed) {
 }
 
 const FILTERS = [
-  ['shown', '问题', (i) => i.group === 'shown'],
+  ['common', '高发', (i) => i.group === 'shown' && i.trigger === 'common'],
+  ['rare', '偶发', (i) => i.group === 'shown' && i.trigger !== 'common'],
   ['uncertain', '存疑', (i) => i.group === 'uncertain'],
   ['intercepted', '已拦截', (i) => i.group === 'intercepted'],
   ['existing', '存量', (i) => i.group === 'existing'],
   ['all', '全部', () => true],
 ];
 const FILTER_HELP = {
-  shown: 'L3 确认有效、能说清触发场景的问题，按严重程度排序，请逐个确认或驳回。',
-  uncertain: 'L3 查过仍无法确认（或判别失败）的问题，可按需查看。',
+  common: 'L3 确认有效、正常使用就会触发的问题，优先处理，请逐个确认或驳回。',
+  rare: 'L3 确认有效、但需要特定时序、配置或负载（如关闭时、高并发窄窗口）才触发的问题，请逐个确认或驳回。',
+  uncertain: 'L3 查过仍无法确认、几乎不会触发（标“几乎不触发”），或判别失败的问题，可按需查看。',
   intercepted: 'L3 判为无效、已拦截的问题。标“抽查”的约占 10%，请复核，用来统计误拦截。',
   existing: '增量扫描中，上次全量扫描已报出的问题，不再提示。',
   all: '',
 };
-let currentFilter = 'shown';
-const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };   // 问题按严重程度排序，同级保持文件、行号顺序
+let currentFilter = 'common';
 
 function infoCard(task) {
   const item = (k, v) => v && h('div', {}, h('div', { class: 'k' }, k), h('div', {}, v));
@@ -431,13 +432,16 @@ export async function renderDetail(view, id) {
     show();
     funnel.replaceChildren(...overview((await api(`/api/tasks/${id}`)).stats));
   };
+  // 默认打开第一个有问题的分类（高发 → 偶发 → 存疑）
+  if (!issues.some(FILTERS.find(([key]) => key === currentFilter)[2]))
+    currentFilter = (FILTERS.slice(0, 3).find(([, , f]) => issues.some(f)) || FILTERS[0])[0];
   const show = () => {
     const match = FILTERS.find(([key]) => key === currentFilter)[2];
     tabs.replaceChildren(...FILTERS.map(([key, title, f]) => h('button', {
       class: key === currentFilter ? 'active' : '', onclick: () => { currentFilter = key; show(); },
     }, `${title}（${issues.filter(f).length}）`)));
     help.textContent = FILTER_HELP[currentFilter];
-    const rows = issues.filter(match).sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 3) - (SEVERITY_ORDER[b.severity] ?? 3));
+    const rows = issues.filter(match);
     list.replaceChildren(...(rows.length ? rows.map((i) => issueCard(i, link, onReviewed)) : [h('div', { class: 'card empty' }, '没有问题')]));
   };
   show();

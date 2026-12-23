@@ -156,3 +156,9 @@ ALTER TABLE tasks ADD COLUMN scheduled_at TEXT;
 -- @migration 006_dependencies
 -- 源码依赖仓：本次任务用的地址、分支、放置目录与实际 commit
 ALTER TABLE tasks ADD COLUMN dependencies TEXT NOT NULL DEFAULT '[]';
+
+-- @migration 007_trigger
+-- L3 的严重程度改为触发难度：common = 高发（正常使用就会触发），rare = 偶发（需要特定时序、配置或负载）
+ALTER TABLE issues ADD COLUMN trigger TEXT CHECK (trigger IN ('common', 'rare'));
+UPDATE issues SET trigger = CASE severity WHEN 'high' THEN 'common' WHEN 'medium' THEN 'rare' END;
+ALTER TABLE issues DROP COLUMN severity;

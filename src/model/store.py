@@ -486,13 +486,13 @@ class FindingStore:
             )
             conn.executemany(
                 """INSERT INTO issues (task_id, fingerprint, topic, category, file, line, method, title, reason,
-                   rule_ids, sources, attrs, verdict, verdict_reason, evidence, scenario, fix, verdict_model, severity,
+                   rule_ids, sources, attrs, verdict, verdict_reason, evidence, scenario, fix, verdict_model, trigger,
                    original, duplicates, existing)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [(task_id, i.fingerprint, i.topic, i.category, i.file, i.line, i.method, i.title, i.reason,
                   json.dumps(i.rule_ids), json.dumps(i.sources), json.dumps(i.attrs, ensure_ascii=False),
                   i.verdict, i.verdict_reason, json.dumps(i.evidence, ensure_ascii=False), i.scenario, i.fix,
-                  i.verdict_model, i.severity, json.dumps(i.original, ensure_ascii=False),
+                  i.verdict_model, i.trigger, json.dumps(i.original, ensure_ascii=False),
                   json.dumps(i.duplicates, ensure_ascii=False), int(i.existing)) for i in issues],
             )
 

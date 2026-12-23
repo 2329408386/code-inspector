@@ -65,6 +65,8 @@ def funnel(issues: list[dict], candidates: dict[str, dict[str, int]]) -> dict:
         "merged": {"issues": len(issues), "new": len(new), "existing": len(issues) - len(new),
                    "both": origins["both"]},
         "l3": {"shown": len(groups["shown"]), "uncertain": len(groups["uncertain"]),
+               "common": sum(i.get("trigger") == "common" for i in groups["shown"]),
+               "rare": sum(i.get("trigger") != "common" for i in groups["shown"]),
                "intercepted": len(groups["intercepted"]),
                "intercept_rate": _rate(len(groups["intercepted"]), len(new))},
         "review": {

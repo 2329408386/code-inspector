@@ -6,7 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 Verdict = Literal["valid", "uncertain", "invalid"]
-Severity = Literal["high", "medium", "low"]
+Trigger = Literal["common", "rare"]   # L3 给出的触发难度：高发 / 偶发
 
 TaskStatus = Literal["pending", "running", "success", "failed", "cancelled"]
 
@@ -73,7 +73,7 @@ class Issue(BaseModel):
     scenario: str = ""                # L3 给出的触发场景与后果（判为有效时必填）
     fix: str = ""
     verdict_model: str = ""
-    severity: Severity | None = None  # L3 判为有效时给出的严重程度
+    trigger: Trigger | None = None    # L3 判为有效时给出：common 高发（正常使用就会触发）/ rare 偶发
     # L3 改写标题和说明后，保留 L1 / L2 的原始标题和说明：{"title": ..., "reason": ...}
     original: dict[str, str] = Field(default_factory=dict)
     # L3 认定为同一根因、合并进来的其它问题：[{fingerprint, file, line, method, title}]

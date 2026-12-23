@@ -98,8 +98,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .badge.running, .badge.pending, .badge.info { background: var(--info-soft); color: var(--info); }
 .badge.running::before { animation: pulse 1.2s infinite; }
 .badge.scheduled { background: #efeafd; color: #6a4ce2; }
-.badge.failed, .badge.rejected, .badge.invalid, .badge.high { background: var(--bad-soft); color: var(--bad); }
-.badge.skipped, .badge.cancelled, .badge.uncertain, .badge.warn, .badge.medium { background: var(--warn-soft); color: var(--warn); }
+.badge.failed, .badge.rejected, .badge.invalid, .badge.high, .badge.common { background: var(--bad-soft); color: var(--bad); }
+.badge.skipped, .badge.cancelled, .badge.uncertain, .badge.warn, .badge.medium, .badge.rare { background: var(--warn-soft); color: var(--warn); }
 .badge.low { background: #eef2f4; color: var(--muted); }
 @keyframes pulse { 50% { opacity: .25; } }
 
@@ -183,9 +183,8 @@ details.advanced .form { margin-top: 12px; }
 .issues { display: flex; flex-direction: column; gap: 12px; margin-bottom: 24px; }
 .issue { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 20px; box-shadow: var(--shadow);
          border-left: 3px solid var(--sev, var(--line)); }
-.issue.sev-high { --sev: var(--bad); }
-.issue.sev-medium { --sev: #e0a43a; }
-.issue.sev-low { --sev: #b8c3cb; }
+.issue.trig-common { --sev: var(--bad); }
+.issue.trig-rare { --sev: #e0a43a; }
 .issue-head { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; }
 .issue-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 15px; }
 .issue-meta { display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 0 8px; color: var(--muted); }

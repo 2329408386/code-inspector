@@ -1,7 +1,8 @@
 """L3 有效性判别：Agent 在只读 worktree 中针对每个问题取证、尝试反驳，目标是拦截非问题，只把真正有意义的交给用户。
 
 结论：有效（交给用户）/ 存疑（单独列出）/ 无效（拦截，按指纹抽查约 10% 统计误拦截）。
-判为有效必须给出具体的触发场景与后果（scenario），给不出的降为存疑；有效的问题同时给出严重程度。
+判为有效必须给出具体的触发场景与后果（scenario），给不出的降为存疑；有效的问题同时给出触发难度：
+高发（common，正常使用就会触发）/ 偶发（rare，需要特定时序、配置或负载）；几乎不会发生的（unlikely）降为存疑。
 L3 读过代码后，为每个问题重写中文标题和问题说明（L1 工具的原文难读），原文保留在 original。
 同一批中 L3 认定为同一根因的问题（如调用方与被调用方、读写同一标志的两个方法）合并为一个，
 保留指纹最小的那个，其余记在 duplicates，结论取其中最严重的。
@@ -28,8 +29,8 @@ LOGGER = logging.getLogger(__name__)
 L3_BATCH_SIZE = 8
 CALL_TIMEOUT = 1800            # 单次会话最长秒数
 VERDICTS = ("valid", "uncertain", "invalid")
-SEVERITIES = ("high", "medium", "low")      # low 只出现在旧数据中：现在影响轻微的直接拦截
-RANK = {"valid": 0, "uncertain": 1, "invalid": 2, None: 3}   # 合并同一根因时取最严重的结论
+TRIGGERS = ("common", "rare")               # 高发 / 偶发；unlikely（几乎不会发生）不是有效问题，转为存疑
+RANK = {"valid": 0, "uncertain": 1, "invalid": 2, None: 3}   # 合并同一根因时取最严重的结论，同为有效取更易触发的
 
 OUTPUT_FORMAT = (
     "最后只输出一个 JSON 对象（不要 Markdown 围栏），对每个问题给出结论：\n"
@@ -38,14 +39,16 @@ OUTPUT_FORMAT = (
     '"description": "中文问题说明：涉及哪个共享状态、哪些方法怎样访问、为什么会冲突；写问题本身，不写结论", '
     '"reason": "一句话结论", "evidence": [{"file": "相对路径", "line": 行号, "note": "这一处说明了什么"}], '
     '"scenario": "valid 时必填：具体怎样触发（哪些线程 / 入口同时执行到哪里）、造成什么后果", '
-    '"severity": "valid 时必填：high | medium", '
+    '"trigger": "valid 时必填：common | rare | unlikely", '
     '"same_as": "与本次另一个问题是同一根因（改一处就都修好）时，填那个问题的指纹；否则留空", '
     '"fix": "建议改法，没有可留空"}]}\n'
     "valid = 亲自确认了并发可达、没有保护、后果真实且值得修，evidence 含并发入口和冲突的读写位置；"
     "invalid = 不成立或影响轻微（reason 写明依据或属于哪类无效情形）；uncertain = 查过关键代码仍缺少信息无法确认。"
     "只有 valid 会交给用户，宁可判 invalid / uncertain 也不要让非问题流到用户面前。\n"
-    "severity：high = 正常使用下就可能出现数据错误或丢失、状态损坏、抛出异常、死锁、线程 / 进程卡住或无法停止、资源泄漏；"
-    "medium = 需要特定时序、配置或负载才出现，但一旦出现后果同样真实、需要修。"
+    "trigger（触发难度）：common = 高发，默认配置、正常业务流程中就会触发（如常规并发请求、正常的失败与恢复）；"
+    "rare = 偶发，需要特定时序（如两个操作恰好在很窄的窗口内交错）、特定配置、高负载或关闭 / 重启等少见时机，但现实中会发生；"
+    "unlikely = 几乎不会发生：只在 Java 内存模型规范上成立而主流 JVM 实际不会出现（如循环中有 sleep / 方法调用的非 volatile 标志）、"
+    "或需要几乎不可能的时序——这类不要判 valid，判 uncertain 并选 unlikely；需要调用方违反约定才出现的判 invalid。"
     "只有轻微影响（软上限略超、统计值不准、日志不准等）的不要判 valid，判 invalid。"
 )
 RETRY_HINT = "\n\n上一次输出不是合法的 JSON 或缺少字段。请从头重试，严格只输出上面要求的 JSON 对象。"
@@ -69,19 +72,21 @@ def parse_verdicts(text: str, fingerprints: set[str]) -> dict[str, dict]:
             for e in item.get("evidence") or [] if isinstance(e, dict)
         ]
         scenario = str(item.get("scenario") or "").strip()
-        severity = str(item.get("severity") or "").strip().lower()
+        trigger = str(item.get("trigger") or "").strip().lower()
         reason = str(item.get("reason", ""))
         if verdict == "valid" and (not scenario or not evidence):
             verdict = "uncertain"          # 说不清怎么触发、拿不出代码位置的不交给用户
-        if verdict == "valid" and severity == "low":
-            verdict, reason = "invalid", f"影响轻微：{reason}"     # 只有轻微影响的拦截，不交给用户
+        if trigger == "unlikely" and verdict == "valid":
+            verdict = "uncertain"
+        if trigger == "unlikely" and verdict == "uncertain" and not reason.startswith("几乎不触发"):
+            reason = f"几乎不触发：{reason}"                     # 几乎不会发生的放进存疑，不交给用户
         same_as = str(item.get("same_as") or "").strip()
         result[item["fingerprint"]] = {
             "verdict": verdict, "reason": reason, "evidence": evidence, "scenario": scenario,
             "fix": str(item.get("fix") or ""), "title": str(item.get("title") or "").strip(),
             "description": str(item.get("description") or "").strip(),
-            # 有效的问题必须有严重程度，没给或不合法按 medium
-            "severity": (severity if severity in SEVERITIES else "medium") if verdict == "valid" else None,
+            # 有效的问题必须有触发难度，没给或不合法按偶发
+            "trigger": (trigger if trigger in TRIGGERS else "rare") if verdict == "valid" else None,
             "same_as": same_as if same_as in fingerprints and same_as != item["fingerprint"] else "",
         }
     if not result:
@@ -161,7 +166,7 @@ class L3Stage(Stage):
 
 
 def apply_verdict(issue: Issue, v: dict, model: str) -> None:
-    issue.verdict, issue.verdict_reason, issue.severity = v["verdict"], v["reason"], v["severity"]
+    issue.verdict, issue.verdict_reason, issue.trigger = v["verdict"], v["reason"], v["trigger"]
     issue.evidence, issue.scenario, issue.fix, issue.verdict_model = v["evidence"], v["scenario"], v["fix"], model
     if v["title"] or v["description"]:
         issue.original = {"title": issue.title, "reason": issue.reason}
@@ -193,9 +198,9 @@ def merge_same_cause(issues: list[Issue], same_as: dict[str, str]) -> int:
         if len(members) < 2:
             continue
         keep = min(members, key=lambda i: i.fingerprint)
-        best = min(members, key=lambda i: (RANK[i.verdict], SEVERITIES.index(i.severity) if i.severity else 3))
+        best = min(members, key=lambda i: (RANK[i.verdict], TRIGGERS.index(i.trigger) if i.trigger else 3))
         if best is not keep:
-            for name in ("verdict", "verdict_reason", "severity", "evidence", "scenario", "fix", "verdict_model"):
+            for name in ("verdict", "verdict_reason", "trigger", "evidence", "scenario", "fix", "verdict_model"):
                 setattr(keep, name, getattr(best, name))
         for other in members:
             if other is keep:
