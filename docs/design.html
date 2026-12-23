@@ -1,0 +1,1068 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>code-inspector 设计文档</title>
+<style>
+  /* ============ 颜色：每类模块一组 ============ */
+  :root {
+    --ink: #1b2a41; --muted: #5a6b85;
+    --tool: #1f6feb;  --tool2: #4a9bff;  --tool-soft: #d5e6ff;
+    --ai: #6d48e5;    --ai2: #9a78ff;    --ai-soft: #e3daff;
+    --agent: #c2255c; --agent2: #f06595; --agent-soft: #ffd6e5;
+    --eval: #0b9468;  --eval2: #2fbf8f;  --eval-soft: #c9f0e1;
+    --human: #e56a12; --human2: #ff9a45; --human-soft: #ffe0c7;
+    --io: #0a87a8;    --io2: #2fb3d2;    --io-soft: #cbeef7;
+    --cfg: #475569;   --cfg2: #7b8aa0;   --cfg-soft: #dde3ec;
+  }
+  .tool  { --c: var(--tool);  --c2: var(--tool2);  --soft: var(--tool-soft); }
+  .ai    { --c: var(--ai);    --c2: var(--ai2);    --soft: var(--ai-soft); }
+  .agent { --c: var(--agent); --c2: var(--agent2); --soft: var(--agent-soft); }
+  .eval  { --c: var(--eval);  --c2: var(--eval2);  --soft: var(--eval-soft); }
+  .human { --c: var(--human); --c2: var(--human2); --soft: var(--human-soft); }
+  .io    { --c: var(--io);    --c2: var(--io2);    --soft: var(--io-soft); }
+  .cfg   { --c: var(--cfg);   --c2: var(--cfg2);   --soft: var(--cfg-soft); }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: linear-gradient(135deg, #fff, #f4f9ff); }
+  body { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; color: var(--ink); }
+  #fit { overflow: hidden; }
+  #canvas { position: relative; width: 1920px; padding: 36px 40px 28px; transform-origin: 0 0; }
+
+  header { text-align: center; margin-bottom: 26px; }
+  header h1 { margin: 0; font-size: 38px; font-weight: 800; }
+  header .sub { margin-top: 10px; font-size: 19px; font-weight: 500; color: var(--muted); }
+  header .planes { margin-top: 10px; font-size: 15px; color: var(--muted); display: flex; gap: 36px; justify-content: center; }
+  header .planes b { color: var(--ink); }
+  header .hint { margin-top: 10px; display: inline-block; padding: 5px 14px; border-radius: 14px; font-size: 14px;
+                 color: var(--tool); background: var(--tool-soft); }
+
+  /* ============ 运行面 / 训练面 ============ */
+  .plane { position: relative; display: grid; grid-template-columns: 44px 1fr; gap: 26px;
+           border-radius: 28px; padding: 30px 28px 30px 22px; }
+  .plane + .plane { margin-top: 90px; }
+  .plane.run   { background: #f3f8ff; border: 2px solid #d5e6ff; }
+  .plane.train { background: #f1fbf7; border: 2px solid #c9f0e1; }
+  .plane-tab { writing-mode: vertical-rl; letter-spacing: 6px; align-self: stretch; display: flex; align-items: center; justify-content: center;
+               border-radius: 22px; color: #fff; font-size: 20px; font-weight: 700;
+               background: linear-gradient(180deg, var(--c), var(--c2)); }
+
+  .run-grid { display: grid; align-items: center; column-gap: 56px; row-gap: 56px;
+              grid-template-columns: 205px 210px 262px 165px 215px 165px 162px; }
+  .run-grid > .side { grid-row: 1; }
+  #detect { grid-column: 3; grid-row: 1; display: flex; flex-direction: column; gap: 48px; position: relative;
+            padding: 22px 12px 14px; border: 2px dashed #b8cdee; border-radius: 22px; }
+  #detect .cap { position: absolute; top: -12px; left: 16px; padding: 2px 10px; border-radius: 10px; background: #f3f8ff;
+                 font-size: 13px; font-weight: 600; color: var(--muted); }
+  #config { grid-column: 1 / 4; grid-row: 2; }
+  #engine { grid-column: 4 / 6; grid-row: 2; }
+  .train-grid { display: grid; grid-template-columns: 1.15fr 1fr 1fr; column-gap: 110px; align-items: stretch; }
+
+  /* ============ 卡片 ============ */
+  .card { position: relative; z-index: 2; background: #fff; border: 2px solid var(--soft); border-radius: 18px;
+          box-shadow: 0 5px 14px rgba(43, 90, 155, .13); display: flex; flex-direction: column;
+          cursor: pointer; transition: transform .15s, box-shadow .15s; }
+  .card:hover { transform: translateY(-2px); box-shadow: 0 10px 22px rgba(43, 90, 155, .2); }
+  .card.active { outline: 3px solid var(--c); outline-offset: 3px; }
+  .side.card { min-height: 236px; }
+  .card .hd { display: flex; align-items: center; gap: 10px; padding: 13px 14px; border-radius: 16px 16px 0 0;
+              background: linear-gradient(90deg, var(--c), var(--c2)); color: #fff; font-size: 18px; font-weight: 700; white-space: nowrap; }
+  .card ul { margin: 0; padding: 14px 16px 6px 34px; flex: 1; }
+  .card li { font-size: 15px; line-height: 1.45; margin-bottom: 8px; }
+  .card li::marker { color: var(--c); }
+  .owner { margin: 4px 14px 14px; padding: 6px 8px; border-radius: 15px; text-align: center;
+           font-size: 13px; font-weight: 600; color: var(--c); background: color-mix(in srgb, var(--soft) 55%, transparent); }
+  .tag { position: absolute; top: -13px; right: 12px; padding: 3px 10px; border-radius: 13px; background: #fff;
+         border: 1.5px solid var(--c); color: var(--c); font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .ico { width: 24px; height: 24px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* 横向的宽卡片：配置中心、Agent 执行引擎 */
+  .wide { padding: 14px 18px 12px; }
+  #engine { border-style: dashed; }
+  .wide .eh { display: flex; align-items: center; gap: 12px; font-size: 18px; font-weight: 700; }
+  .wide .eh .badge { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; color: #fff;
+                     background: linear-gradient(90deg, var(--c), var(--c2)); }
+  .wide .tag { position: static; margin-left: auto; }
+  .wide ul { columns: 2; column-gap: 24px; padding: 10px 0 0 20px; }
+  #config ul { columns: 3; }
+  .wide li { font-size: 14px; margin-bottom: 5px; break-inside: avoid; }
+
+  /* ============ 连线（由脚本绘制） ============ */
+  #wires { position: absolute; inset: 0; z-index: 1; pointer-events: none; overflow: visible; }
+  .lbl { position: absolute; z-index: 3; transform: translate(-50%, -50%); white-space: nowrap; pointer-events: none;
+         font-size: 14px; font-weight: 600; color: var(--c); line-height: 1; }
+  .lbl.pill { background: #fff; border: 1.5px solid var(--soft); border-radius: 15px; padding: 7px 12px; }
+  .lbl.side { transform: translate(8px, -50%); }
+
+  /* ============ 图例 ============ */
+  .legend { display: flex; justify-content: center; align-items: center; gap: 30px; margin-top: 26px; font-size: 15px; }
+  .legend span { display: inline-flex; align-items: center; gap: 9px; }
+  .legend i { width: 26px; height: 16px; border-radius: 6px; background: linear-gradient(90deg, var(--c), var(--c2)); }
+  .legend .tag { position: static; border-color: var(--muted); color: var(--muted); }
+
+  /* ============ 详细设计抽屉 ============ */
+  #mask { position: fixed; inset: 0; background: rgba(27, 42, 65, .25); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 10; }
+  #drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, 94vw); background: #fff; z-index: 11;
+            box-shadow: -12px 0 32px rgba(27, 42, 65, .18); transform: translateX(105%); transition: transform .25s;
+            display: flex; flex-direction: column; }
+  body.open #mask { opacity: 1; pointer-events: auto; }
+  body.open #drawer { transform: none; }
+  #drawer .dh { padding: 20px 24px; color: #fff; background: linear-gradient(90deg, var(--c), var(--c2)); display: flex; align-items: flex-start; gap: 12px; }
+  #drawer .dh h2 { margin: 0; font-size: 22px; }
+  #drawer .dh p { margin: 6px 0 0; font-size: 14px; opacity: .92; line-height: 1.5; }
+  #drawer .close { margin-left: auto; border: 0; background: rgba(255, 255, 255, .22); color: #fff; width: 32px; height: 32px;
+                   border-radius: 50%; font-size: 18px; cursor: pointer; flex: none; }
+  #drawer .db { padding: 8px 26px 34px; overflow: auto; font-size: 14.5px; line-height: 1.65; background: #fbfcfe; flex: 1; }
+  #drawer h3 { font-size: 16px; margin: 26px 0 12px; padding-left: 10px; border-left: 4px solid var(--c); }
+  #drawer ul { margin: 0; padding-left: 20px; }
+  #drawer li { margin-bottom: 4px; }
+  #drawer pre { margin: 0; padding: 14px 16px; background: #1e2433; color: #e6ebf5; border-radius: 12px;
+                font: 12.5px/1.65 "SF Mono", Menlo, Consolas, monospace; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  #drawer .flow { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 13px; margin-top: 16px; }
+  #drawer .flow em { font-style: normal; color: var(--muted); margin-right: 8px; }
+  #drawer .flow a { display: inline-block; margin-right: 6px; padding: 2px 10px; border-radius: 12px; cursor: pointer;
+                    color: var(--c); background: color-mix(in srgb, var(--soft) 60%, #fff); }
+  #drawer .flow a:hover { background: var(--soft); }
+  #drawer .note { margin-top: 12px; padding: 10px 14px; border-radius: 10px; font-size: 13.5px;
+                  background: #fff7e8; border: 1px solid #ffe0b0; color: #8a5300; }
+
+  /* 表格 */
+  .tbl { border-radius: 12px; overflow: hidden; border: 1px solid #e3e8f0; background: #fff; box-shadow: 0 2px 8px rgba(43, 90, 155, .06); }
+  .tbl table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  .tbl th { text-align: left; padding: 10px 14px; font-weight: 700; color: var(--c); white-space: nowrap;
+            background: color-mix(in srgb, var(--soft) 55%, #fff); border-bottom: 1px solid var(--soft); }
+  .tbl td { padding: 10px 14px; vertical-align: top; border-bottom: 1px solid #eef1f6; }
+  .tbl tr:last-child td { border-bottom: 0; }
+  .tbl tbody tr:nth-child(even) td { background: #fafbfd; }
+  .tbl tbody tr:hover td { background: color-mix(in srgb, var(--soft) 25%, #fff); }
+  .tbl td:first-child { font-weight: 600; white-space: nowrap; color: var(--ink); }
+
+  /* 流程图 */
+  .fl { display: flex; flex-direction: column; align-items: center; }
+  .fn { position: relative; width: 100%; max-width: 440px; background: #fff; border: 1.5px solid var(--soft); border-left: 4px solid var(--c);
+        border-radius: 12px; padding: 9px 14px; box-shadow: 0 2px 8px rgba(43, 90, 155, .07); text-align: left; }
+  .fn b { display: block; font-size: 14.5px; }
+  .fn span { display: block; font-size: 12.5px; color: var(--muted); line-height: 1.5; margin-top: 2px; }
+  .fn.q { border-style: dashed; border-left-style: solid; background: color-mix(in srgb, var(--soft) 22%, #fff); }
+  .fn.q b::before { content: '?'; display: inline-grid; place-items: center; width: 18px; height: 18px; margin-right: 6px; border-radius: 50%;
+                    font-size: 12px; color: #fff; background: var(--c); vertical-align: 1px; }
+  .fn.ok   { border-left-color: #0b9468; } .fn.ok b { color: #0b7a57; }
+  .fn.warn { border-left-color: #e0a100; } .fn.warn b { color: #a87400; }
+  .fn.bad  { border-left-color: #d64545; } .fn.bad b { color: #b42323; }
+  .fn.muted { border-left-color: #a0abbb; } .fn.muted b { color: var(--muted); }
+  .fa { position: relative; width: 2px; height: 26px; background: var(--c); }
+  .fa::after { content: ''; position: absolute; bottom: -1px; left: -5px; border: 6px solid transparent; border-top: 8px solid var(--c); border-bottom: 0; }
+  .frl { margin: 2px 0 4px; font-size: 12px; font-weight: 600; color: var(--c); }
+  .fr { --gap: 12px; position: relative; display: grid; grid-template-columns: repeat(var(--n), 1fr); gap: var(--gap);
+        width: 100%; padding-top: 18px; }
+  .fr::before, .fr.merge::after { content: ''; position: absolute; height: 2px; background: var(--c);
+        left: calc((100% - (var(--n) - 1) * var(--gap)) / var(--n) / 2); right: calc((100% - (var(--n) - 1) * var(--gap)) / var(--n) / 2); }
+  .fr::before { top: 0; }
+  .fr.merge { padding-bottom: 18px; }
+  .fr.merge::after { bottom: 0; }
+  .fr > .fn { max-width: none; }
+  .fr > .fn::before { content: ''; position: absolute; top: -19px; left: 50%; width: 2px; height: 17px; background: var(--c); }
+  .fr.merge > .fn::after { content: ''; position: absolute; bottom: -19px; left: 50%; width: 2px; height: 17px; background: var(--c); }
+
+  /* 状态流转 */
+  .steps { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .steps span { padding: 7px 16px; border-radius: 18px; font-size: 13.5px; font-weight: 600; color: var(--c);
+                background: #fff; border: 1.5px solid var(--soft); }
+  .steps i { font-style: normal; color: var(--c); font-weight: 700; }
+
+  /* 平台架构按钮 */
+  header .hint { cursor: default; }
+  header .btn { margin-left: 10px; display: inline-block; padding: 5px 14px; border-radius: 14px; font-size: 14px; cursor: pointer;
+                color: #fff; background: linear-gradient(90deg, var(--cfg), var(--cfg2)); border: 0; }
+</style>
+</head>
+<body>
+<div id="fit">
+<div id="canvas">
+  <svg id="wires"></svg>
+
+  <header>
+    <h1>AI + 开源工具多线程问题检出系统架构</h1>
+    <div class="sub">L1 / L2 尽量找全 · L3 Agent 拦截非问题 · 人工最终确认 · L4 给改进建议（与 code-inspector 当前实现一致）</div>
+    <div class="planes">
+      <span><b>运行面</b>：每次扫描执行，L1 / L2 宁多勿漏地找，L3 Agent 宁缺勿滥地判，人工最终确认</span>
+      <span><b>训练面</b>：离线进行，重复执行看一致性，对照人工判断看有效性，L4 只给建议</span>
+    </div>
+    <div><span class="hint">点击任一模块查看详细设计</span><button class="btn" id="platform-btn">平台架构（前后端）</button><button class="btn" id="eng-btn">工程设计（目录与选型）</button></div>
+  </header>
+
+  <!-- ==================== 运行面 ==================== -->
+  <section class="plane run" id="run">
+    <div class="plane-tab tool">运行面</div>
+    <div class="run-grid">
+      <div class="card io side" id="src">
+        <div class="hd"><i data-icon="code"></i>扫描任务</div>
+        <ul><li>全量：代码仓 / 分支 / 目录</li><li>增量：改动文件 + 调用方</li><li>固定 commit 与配置版本</li></ul>
+      </div>
+      <div class="card tool side" id="slice">
+        <span class="tag">语言相关</span>
+        <div class="hd"><i data-icon="slice"></i>代码切片</div>
+        <ul><li>按类切片，大类按方法拆</li><li>主题关键字预筛</li><li>只供 L2 使用</li></ul>
+      </div>
+      <div id="detect">
+        <span class="cap">检出：宁多勿漏</span>
+        <div class="card tool" id="l1">
+          <span class="tag">语言相关</span>
+          <div class="hd"><i data-icon="scan"></i>L1 工具扫描</div>
+          <ul><li>SpotBugs、Infer RacerD</li><li>Semgrep / PMD</li><li>规则在检查主题中启停</li></ul>
+          <div class="owner">负责人：叶旺宝</div>
+        </div>
+        <div class="card ai" id="l2">
+          <span class="tag">语言相关</span>
+          <div class="hd"><i data-icon="spark"></i>L2 LLM 直扫</div>
+          <ul><li>切片 + 规则 + L1 线索</li><li>chat 或 Agent，按模型池分配</li></ul>
+          <div class="owner">负责人：杨军、刘盾</div>
+        </div>
+      </div>
+      <div class="card tool side" id="dedup">
+        <div class="hd"><i data-icon="filter"></i>归一去重</div>
+        <ul><li>指纹：类别 + 文件 + 方法</li><li>L1 / L2 同方法合并</li><li>增量时标记存量</li></ul>
+      </div>
+      <div class="card agent side" id="l3">
+        <span class="tag">Agent</span>
+        <div class="hd"><i data-icon="scale"></i>L3 有效性判别</div>
+        <ul><li>逐条取证、尝试反驳</li><li>有效必须给出触发场景</li><li>交给用户 / 存疑 / 拦截</li></ul>
+        <div class="owner">负责人：叶旺宝、李程鹏</div>
+      </div>
+      <div class="card human side" id="human">
+        <div class="hd"><i data-icon="user"></i>人工判断</div>
+        <ul><li>确认或驳回</li><li>驳回选择原因</li><li>抽查约 10% 拦截项</li></ul>
+      </div>
+      <div class="card io side" id="out">
+        <div class="hd"><i data-icon="list"></i>问题清单</div>
+        <ul><li>交给用户的问题</li><li>结论按指纹复用</li><li>增量提示到 MR（待接入）</li></ul>
+      </div>
+      <div class="card cfg wide" id="config">
+        <div class="eh"><span class="badge"><i data-icon="gear"></i></span>配置中心<span class="tag">Web 控制台 · 管理员可编辑 · 自动版本化</span></div>
+        <ul><li>代码仓：地址、分支、编译命令</li><li>代码仓：默认主题与目录</li><li>主题：L1 / L2 规则、预筛</li><li>主题：提示词、驳回原因</li><li>模型：L2 / L3、引擎、网关</li><li>模型：并发、优先级、测试</li></ul>
+      </div>
+      <div class="card agent wide" id="engine">
+        <div class="eh"><span class="badge"><i data-icon="agent"></i></span>模型调用与 Agent 引擎<span class="tag">L2 / L3 共用</span></div>
+        <ul><li>chat / Codex / opencode</li><li>只读 worktree、超时与取消</li><li>按优先级分配、溢出、失败切换</li><li>输出不合法重试、记录 token</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 训练面 ==================== -->
+  <section class="plane train" id="train">
+    <div class="plane-tab eval">训练面</div>
+    <div class="train-grid">
+      <div class="card eval" id="repeat">
+        <div class="hd"><i data-icon="repeat"></i>重复执行</div>
+        <ul><li>固定配置版本与 commit，同一任务跑 N 轮</li><li>各轮结果全部写入运行记录</li></ul>
+      </div>
+      <div class="card eval" id="l4">
+        <div class="hd"><i data-icon="chart"></i>L4 评测建议</div>
+        <ul><li>一致性：总体、各层、L3 结论</li><li>有效性：对照人工判断</li><li>按规则准确率、L3 准确率、成本</li><li>输出改进建议，不自动修改</li></ul>
+      </div>
+      <div class="card tool" id="record">
+        <div class="hd"><i data-icon="record"></i>运行记录</div>
+        <ul><li>各层候选、去重后问题、L3 结论</li><li>人工结论（按指纹）</li><li>模型调用的 token 与耗时</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <div class="legend">
+    <span class="tool"><i></i>确定性工具 / 数据</span>
+    <span class="ai"><i></i>LLM 直接调用</span>
+    <span class="agent"><i></i>Agent（codex / opencode）</span>
+    <span class="cfg"><i></i>配置</span>
+    <span class="eval"><i></i>度量与迭代</span>
+    <span class="human"><i></i>人工判断</span>
+    <span class="io"><i></i>输入 / 输出</span>
+    <span><span class="tag">语言相关</span>扩展到 CCS 时替换或适配</span>
+  </div>
+</div>
+</div>
+
+<div id="mask"></div>
+<aside id="drawer" class="tool">
+  <div class="dh"><div><h2 id="d-title"></h2><p id="d-sum"></p></div><button class="close" title="关闭（Esc）">✕</button></div>
+  <div class="db" id="d-body"></div>
+</aside>
+
+<script>
+/* ============ 连线定义：改架构时主要改这里 ============
+   [起点 id, 终点 id, 走法, 选项]
+   走法：h  水平（两框有上下重叠时直连，否则在中间拐弯；elbow:true 强制按中心线拐弯）
+         v  垂直（同理；at 取重叠区间的位置，0~1，默认 0.5）
+         vh 先从起点上/下边竖直走，再水平进入终点
+   选项：kind 颜色类别；label 文字；pill 是否带框；dashed 虚线；
+         by 终点 y = 终点顶部 + by（vh 用）；pt 标签放在第几个拐点；dy 标签上下偏移；sub 线下方第二行文字 */
+const FLOWS = [
+  ['src', 'l1', 'vh', { kind: 'tool', label: '源码 + 编译产物', pill: true, by: 30 }],
+  ['src', 'slice', 'h', { kind: 'tool', label: '文件清单' }],
+  ['slice', 'l2', 'h', { kind: 'tool', label: '切片' }],
+  ['l1', 'l2', 'v', { kind: 'tool', label: 'L1 线索' }],
+  ['l1', 'dedup', 'h', { kind: 'tool', elbow: true, label: '候选问题', pt: 1, dy: -14 }],
+  ['l2', 'dedup', 'h', { kind: 'ai', elbow: true }],
+  ['dedup', 'l3', 'h', { kind: 'tool', label: '问题' }],
+  ['l3', 'human', 'h', { kind: 'agent', label: '待确认' }],
+  ['human', 'out', 'h', { kind: 'human', label: '确认' }],
+  ['l3', 'engine', 'v', { kind: 'agent', dashed: true, label: '调用' }],
+  ['config', 'src', 'v', { kind: 'cfg', label: '代码仓默认值' }],
+  ['config', 'detect', 'v', { kind: 'cfg', label: '所选主题中启用的规则' }],
+  ['config', 'engine', 'h', { kind: 'cfg', label: '模型' }],
+  ['human', 'record', 'v', { kind: 'human', label: '结果与人工结论', pill: true }],
+  ['repeat', 'config', 'v', { kind: 'eval', label: '同一配置版本 × N 轮', pill: true, at: 0.3 }],
+  ['l4', 'config', 'v', { kind: 'eval', label: '改进建议（人工采纳）', pill: true, at: 0.5 }],
+  ['record', 'l4', 'h', { kind: 'tool', label: '记录' }],
+];
+
+/* ============ 详细设计：点击模块时展示，改设计时改这里 ============
+   每个模块：title 标题；sum 一句话职责；sections 小节列表。
+   小节类型：
+     flow  流程图：数组元素为
+           { n: '步骤', d: '说明', k: 'ok|warn|bad|muted', q: true（判断节点） }
+           { row: [节点...], merge: true（并行后汇合）, label: '说明' }
+     steps 横向状态流转：['状态1', '状态2', ...]
+     table 表格（第一行为表头）
+     list  要点；code 代码 / 配置示例；note 提示 */
+const DETAILS = {
+  engineering: {
+    title: '工程设计：目录结构与技术选型', kind: 'cfg',
+    sum: '核心原则：流水线代码与问题类型无关。“多线程”只是一个检查主题；要检查新的一类问题，新建一个主题（规则 + 提示词），不改代码。',
+    sections: [
+      { h: '核心概念：检查主题', flow: [
+        { n: '检查主题', d: '如“多线程”；内置主题在 topics/ 下，首次启动导入配置中心，之后可在网页上编辑' },
+        { row: [
+          { n: '预筛关键字', d: '代码切片用' },
+          { n: 'L1 规则', d: '各工具的检测器 / Semgrep 规则' },
+          { n: 'L2 规则 + 提示词', d: '检查要点、正例、反例' },
+          { n: 'L3 提示词', d: '判别步骤、驳回原因' },
+        ], merge: true, label: '一个主题包含的全部内容' },
+        { n: '代码仓选择默认主题', d: '新建任务时带出，可临时修改；一个任务可选多个主题' },
+        { n: '通用流水线执行', d: '准备 → L1 → 切片 → L2 → 去重 → L3，各阶段只读主题数据' },
+      ] },
+      { h: '目录结构（code-inspector）', code:
+`code-inspector/
+├── main.py                 # 入口：日志、FastAPI、后台工作线程、静态页面
+├── run.sh                  # 下载缺少的工具后启动；setup 只下载；test 运行测试
+├── config/                 # config.json（端口、初始管理员，不入库）与示例
+├── src/                    # 依赖方向：api → engine → model / util
+│   ├── api/                # HTTP 接口：只做校验、权限和调用
+│   │   ├── deps.py         #   CurrentUser（需要登录）/ AdminUser（需要管理员）
+│   │   ├── auth.py         #   登录、用户管理
+│   │   ├── configs.py      #   配置中心（代码仓、检查主题、模型共用一套接口）、模型测试连接
+│   │   ├── tasks.py        #   扫描任务、问题、人工判断
+│   │   ├── stats.py        #   统计：阶段漏斗、按规则、成本
+│   │   └── evals.py        #   评测：创建 N 轮批次、一致性与 L4 建议
+│   ├── engine/             # 业务逻辑
+│   │   ├── runtime.py      #   组装存储与模型池、工作线程、按顺序执行阶段、模型测试连接
+│   │   ├── context.py      #   流水线上下文、阶段接口；各层共用的模型调用 ask()
+│   │   ├── prepare.py      #   镜像 clone、worktree、扫描范围、增量找调用方
+│   │   ├── l1_scan.py      #   规则分发给工具、编译一次
+│   │   ├── tools.py        #   L1 工具适配器：Semgrep、PMD、SpotBugs、Infer
+│   │   ├── slicing.py      #   预筛 + 切片
+│   │   ├── l2_scan.py      #   L2 直扫
+│   │   ├── dedup.py        #   指纹、合并、增量存量
+│   │   ├── l3_judge.py     #   L3 判别
+│   │   └── evaluation.py   #   漏斗、按规则统计、一致性、L4 建议（纯计算）
+│   ├── model/              # 数据模型与 SQLite 存储
+│   │   ├── topic.py  config.py  task.py
+│   │   ├── store.py        #   用户、配置文档、任务、问题、人工结论、模型调用
+│   │   ├── schema.sql      #   按 “-- @migration 名称” 分节追加
+│   │   └── seed.py         #   导入 / 更新内置主题
+│   └── util/               # 与业务无关的公共实现
+│       ├── settings.py     #   读 config.json、把 tools/ 加入 PATH
+│       ├── install.py      #   下载 JDK、Maven、PMD、SpotBugs、Infer
+│       ├── git.py          #   镜像、worktree、diff、codegraph
+│       ├── llm.py          #   模型池、OpenAI 兼容接口、JSON 解析、提示词渲染
+│       ├── agent.py        #   codex / opencode 子进程与事件解析
+│       └── lang.py         #   语言切片器（Java）
+├── topics/concurrency/     # 内置主题：topic.yaml、l1.yaml、l2.yaml、l2_scan.md、l3_judge.md
+├── web/                    # 原生 JS 前端，无构建：每个页面一个模块，lib.js 放公共组件
+├── test/                   # pytest：接口、流水线（假模型）、单元、真实工具
+└── tools/  data/  logs/    # 不入库：下载的工具、数据库与工作目录、日志` },
+      { h: '扩展方式', table: [
+        ['要扩展什么', '怎么做', '改不改代码'],
+        ['新的问题类型（资源泄漏、空指针、安全…）', '网页上新建检查主题，或在 topics/ 下加一个目录', '不改'],
+        ['已有主题的规则、提示词', '网页上编辑，自动生成新版本', '不改'],
+        ['新的模型 / 网关', '配置中心新增模型，选用于 L2 或 L3，可先测试连接', '不改'],
+        ['新的 L1 工具', 'engine/tools.py 中加一个 ToolAdapter 子类（run 解析结果）并 @register', '加一个类'],
+        ['新的语言（如 C++）', 'util/lang.py 加 Slicer 子类；补对应工具适配器；主题里加该语言的规则', '加类'],
+        ['新的 Agent 引擎', 'util/agent.py 加命令组装与事件解析，ModelRoute.engine 加一个取值', '少量'],
+      ] },
+      { h: '保持通用的约定', list: [
+        'engine/ 中不出现任何具体问题类型的词（锁、线程等），所有差异都来自主题数据。',
+        '问题只有通用字段（位置、类别、规则、标题、理由、L3 结论）；主题特有信息放 attrs，如多线程主题的 field（涉及字段）。',
+        'L1 与 L2 规则用同一套 category，去重指纹 = 主题 + 类别 + 文件 + 方法 + 主题的 fingerprint_keys。',
+        'L2、L3 的输出 JSON 格式由平台固定（output_format 变量），主题只能改提示词内容，保证解析和统计通用。',
+        '提示词是 Jinja2 模板。L2 可用：topic_title、rules、file、language、code、hints；L3 可用：topic_title、file、candidates、codegraph。',
+        'L2、L3 调模型都走 context.ask()；测试时给阶段传一个假的 invoke，不需要真实模型。',
+      ] },
+      { h: '技术选型', table: [
+        ['方面', '选型', '理由'],
+        ['语言', 'Python 3.12（uv 管理，装在 tools/）', '与 code-review-service 一致；项目目录拷到哪都能运行'],
+        ['Web 框架', 'FastAPI + Uvicorn + Pydantic v2', '接口和数据校验一体；配置表单的校验也用同一套模型'],
+        ['数据库', 'SQLite（WAL），标准库 sqlite3', '零运维；存储集中在 model/store.py'],
+        ['任务执行', '进程内工作线程（默认 2 个）+ 数据库任务表', '不引入 Redis / Celery；工具和 Agent 都是子进程，可取消'],
+        ['L2 / L3 调用', 'httpx（OpenAI 兼容接口）；系统安装的 codex / opencode CLI', 'Agent 直接复用已验证的调用方式'],
+        ['L1 工具', 'JDK 17、Maven、PMD、SpotBugs、Infer 下载到 tools/；Semgrep 在 .venv', './run.sh 自动下载，版本固定'],
+        ['提示词 / 主题', 'Jinja2 / PyYAML', '主题提示词可用变量和循环；内置主题用 YAML 维护'],
+        ['鉴权', '用户表 + scrypt 密码哈希 + 会话令牌（库里只存摘要）', '支持多个管理员；只用标准库'],
+        ['前端', '静态 HTML + 原生 JS 模块', '无需构建、不依赖 CDN，适合内网'],
+        ['测试', 'pytest；流水线用假模型，工具测试真实运行', '端到端覆盖全量、增量、评测、取消与恢复'],
+      ] },
+      { h: '配置的版本化', list: [
+        '只有三类配置：代码仓、检查主题、模型。都存成“文档”：类型 + 名称 + JSON 内容（config_docs 表）。',
+        '每次保存追加一行，行号就是全局配置版本号；删除也是追加一行删除标记，旧版本都保留。',
+        '扫描任务创建时记录版本号，全程读取该版本的快照（每个文档取版本号不大于它的最新一行），结果可复现。',
+        '新增一种配置不需要改表结构。',
+      ] },
+    ],
+  },
+  platform: {
+    title: '平台架构（前后端）', kind: 'cfg',
+    sum: '一个进程同时提供网页、HTTP 接口和后台扫描：浏览器里配置、发起扫描、人工判断、看统计和评测。',
+    sections: [
+      { h: '系统组成', flow: [
+        { n: 'Web 控制台', d: '原生 JS 单页，按 #/页面 路由；管理员登录后可编辑配置、新建任务' },
+        { n: '后端 API（/api）', d: '登录鉴权、配置中心、任务、问题与人工判断、统计、评测' },
+        { n: '工作线程', d: '从任务表领取排队任务；服务重启时把中断的任务重新排队' },
+        { row: [
+          { n: 'L1', d: '工具子进程' },
+          { n: 'L2', d: 'chat 接口或 Agent' },
+          { n: 'L3', d: 'Agent CLI' },
+        ], merge: true, label: '按阶段执行' },
+        { n: 'SQLite', d: '配置版本、任务与事件、候选与问题、人工结论、模型调用' },
+      ] },
+      { h: '页面', table: [
+        ['页面', '内容', '谁能用'],
+        ['扫描任务', '列表、新建（全量 / 增量）、停止、删除；详情：阶段进度、漏斗、问题卡片与人工判断', '管理员新建 / 停止 / 删除，登录用户查看和判断'],
+        ['统计', '最近 N 次成功扫描的阶段漏斗、按规则统计、模型成本', '登录用户'],
+        ['配置中心', '代码仓、检查主题、模型的表单编辑与历史版本；模型测试连接', '管理员编辑，登录用户只读'],
+        ['评测', '发起 N 轮评测；一致性、按规则统计、成本、L4 建议', '管理员发起，登录用户查看'],
+        ['用户', '新建账号、改角色、停用、重置密码', '管理员'],
+      ] },
+      { h: '接口', table: [
+        ['资源', '接口'],
+        ['登录', 'POST /api/auth/login、/logout，GET /api/auth/me；/api/users 用户管理'],
+        ['配置', 'GET/PUT/DELETE /api/configs/{kind}/{name}；POST /api/configs/model-test；GET /api/configs/model-health'],
+        ['任务', 'GET/POST /api/tasks；GET/DELETE /api/tasks/{id}；POST /api/tasks/{id}/cancel；GET /api/tasks/{id}/issues'],
+        ['人工判断', 'POST /api/issues/{指纹}/review'],
+        ['统计 / 评测', 'GET /api/stats；GET/POST /api/evals；GET /api/evals/{batch}'],
+      ] },
+      { h: '部署', list: [
+        './run.sh：下载缺少的工具后启动，默认端口 8090；首次启动生成 config/config.json 并填入随机管理员密码。',
+        'config.json 只有端口和初始管理员，不用环境变量；其余配置都在网页的配置中心。',
+        'codex / opencode 用系统安装的版本和它们自己的登录配置（如 ~/.codex）。',
+        'data/ 放数据库、代码仓镜像、worktree 和每个任务的中间文件；logs/ 每天切分、保留 14 天。',
+      ] },
+    ],
+  },
+  src: {
+    title: '扫描任务', sum: '描述一次扫描：哪个代码仓、哪个 commit、哪些目录、哪些检查主题。管理员在控制台创建，工作线程排队执行。',
+    sections: [
+      { h: '流程', flow: [
+        { n: '新建任务', d: '选代码仓后带出默认分支、检查主题、扫描 / 排除目录，可临时修改' },
+        { n: '记录配置版本号', d: '全程使用该版本的配置快照' },
+        { n: '排队', d: '工作线程按创建时间领取' },
+        { n: '准备代码', d: '镜像 clone / 更新，把 commit 检出到任务独立的 worktree' },
+        { n: '全量还是增量？', q: true },
+        { row: [
+          { n: '全量', d: '范围 = 包含目录 − 排除目录' },
+          { n: '增量', d: '与目标分支合并基点比较的改动文件 ∩ 范围，加上引用了改动类型的调用方（最多 50 个）', k: 'warn' },
+        ], merge: true },
+        { n: '交给 L1 与代码切片' },
+      ] },
+      { h: '任务参数', table: [
+        ['参数', '全量', '增量'],
+        ['代码仓', '配置中心登记的代码仓', '同左'],
+        ['分支 / commit', '默认用代码仓默认分支的最新提交，可指定 commit', 'MR 源分支'],
+        ['目标分支', '-', 'MR 目标分支，用于求合并基点和找基线'],
+        ['包含目录', '可多个；为空表示整仓', '与改动文件取交集'],
+        ['排除目录', '目录前缀或通配符，如 **/test/**', '同左'],
+        ['检查主题', '默认取代码仓配置，可多选', '同左'],
+      ] },
+      { h: '只扫指定目录的落地方式', table: [
+        ['层', '做法'],
+        ['SpotBugs', '分析整仓编译产物，结果按范围过滤'],
+        ['Infer', '整仓先正常编译，再用 javac 只重新编译范围内的源文件供 Infer 分析（classpath = 编译产物 + Maven 依赖）'],
+        ['Semgrep / PMD', '只扫描范围内的文件'],
+        ['L2', '只对范围内的文件切片'],
+        ['L3', 'Agent 可读整仓取证，但只判别范围内的问题'],
+      ] },
+      { h: '任务状态', steps: ['排队中', '执行中', '成功 / 失败 / 已取消'] },
+      { note: '管理员可以停止排队中或执行中的任务（执行中的在阶段之间、Agent 子进程中检查取消），也可以删除已结束的任务及其中间文件。服务重启时，执行中的任务清掉中断那次的记录后重新排队，已请求停止的直接标为已取消。' },
+    ],
+  },
+  slice: {
+    title: '代码切片', sum: '把范围内的源文件切成适合一次 LLM 调用的片段；先用主题的预筛关键字跳过明显无关的文件。切片只给 L2 使用。',
+    sections: [
+      { h: '流程', flow: [
+        { n: '文件清单', d: '来自扫描任务；只处理有切片器的语言（目前是 Java），超过 1MB 的文件跳过' },
+        { n: '命中主题的预筛关键字？', d: '按子串匹配，命中任意一个即可；主题未配置关键字则不预筛', q: true },
+        { n: '按顶层类型切片', d: '一个类一片，带上 package / import' },
+        { n: '类型超过 600 行？', q: true },
+        { row: [
+          { n: '否', d: '整个类一片', k: 'ok' },
+          { n: '是', d: '按方法分组，每片附类骨架（声明、字段、初始化块）', k: 'warn' },
+        ], merge: true },
+        { n: '单个方法仍超长时按行分段' },
+        { n: '输出切片', d: '文件、片名、起止行号、带真实行号的代码；不连续处用“...”分隔' },
+      ] },
+      { h: '多线程主题的预筛关键字（Java）', table: [
+        ['类别', '关键字'],
+        ['锁与可见性', 'synchronized、volatile、Lock'],
+        ['线程与任务', 'Thread、Runnable、Callable、Executor、CompletableFuture、ForkJoin'],
+        ['框架入口', '@Async、@Scheduled、@KafkaListener、@EventListener'],
+        ['并发工具', 'Atomic、Concurrent、CountDownLatch、Semaphore'],
+        ['共享状态', 'static；@Component、@Service、@Controller、@RestController（单例 Bean）'],
+      ] },
+      { note: 'Java 切片用轻量的括号扫描（先把注释、字符串替换成空白），不依赖编译。同一套解析也用于去重时定位“某一行所在的方法”，以及增量扫描时列出文件声明的类型名。' },
+    ],
+  },
+  l1: {
+    title: 'L1 工具扫描', sum: '用开源静态分析工具宁多勿漏地找疑似问题。用哪些工具、哪些规则，由任务所选检查主题中启用的 L1 规则决定。',
+    sections: [
+      { h: '流程', flow: [
+        { n: '收集规则', d: '所选主题中启用的 L1 规则，按工具分组' },
+        { n: '工具可用？', d: '未安装，或需要编译但代码仓没配编译命令时跳过，并记入事件', q: true },
+        { n: '需要字节码的工具先编译一次', d: '执行代码仓的编译命令，SpotBugs 和 Infer 共用' },
+        { row: [
+          { n: 'SpotBugs', d: '字节码' },
+          { n: 'Infer', d: 'RacerD + starvation' },
+          { n: 'Semgrep', d: '源码 + YAML 规则' },
+          { n: 'PMD', d: '源码 + 规则引用' },
+        ], merge: true, label: '依次执行；单个工具失败不影响其它工具' },
+        { n: '解析结果', d: 'SARIF（Infer 为 report.json），把工具报告的路径还原成代码仓内的相对路径' },
+        { n: '按范围和规则过滤' },
+        { row: [
+          { n: '送归一去重', d: '带工具、规则、类别' },
+          { n: '作为线索给 L2', d: '提示词里列出该文件 L1 已报的位置' },
+        ] },
+      ] },
+      { h: '工具输入输出', table: [
+        ['工具', '输入', '输出', '多线程主题用到的检查'],
+        ['SpotBugs', '编译产物（target/classes 等）+ 源码目录', 'SARIF', 'IS2_INCONSISTENT_SYNC、双重检查锁、volatile 自增等'],
+        ['Infer', 'javac 重新编译范围内源码', 'report.json', 'THREAD_SAFETY_VIOLATION、死锁、锁顺序'],
+        ['Semgrep', '源码 + YAML 规则', 'SARIF', '团队自定义模式'],
+        ['PMD', '源码 + 规则引用', 'SARIF', '非线程安全单例、静态 DateFormat 等'],
+      ] },
+      { h: 'L1 规则字段（检查主题表单）', table: [
+        ['字段', '说明', '示例'],
+        ['工具', '规则属于哪个工具', 'spotbugs'],
+        ['规则标识', '检测器 id，或 Semgrep 规则全文', 'IS2_INCONSISTENT_SYNC'],
+        ['类别', '问题类别，与 L2 规则对齐才能去重合并；为空时用规则 id', 'shared-mutable-state'],
+        ['标题 / 严重度 / 语言', '展示与过滤用', '加锁不一致 / 高 / java'],
+        ['启用', '在主题内启用或停用', '启用'],
+      ] },
+      { note: '实测（apache commons-pool，pool3/impl）：Infer 报 17 条、SpotBugs 报 3 条，两轮评测完全一致；去重后的 12 个问题在两轮中都被 L3 拦截。L1 的价值主要在“宁多勿漏”，误报靠 L3 拦。' },
+    ],
+  },
+  l2: {
+    title: 'L2 LLM 直扫', sum: '对每个切片，把主题的 L2 规则和带行号的代码交给模型，尽量多地找出疑似问题；误报交给 L3 拦截。',
+    sections: [
+      { h: '流程', flow: [
+        { n: '组合调用', d: '每个切片 × 主题中启用的 L2 规则，每次调用最多 8 条规则' },
+        { n: '渲染提示词', d: '主题的 Jinja2 模板：规则（含正例、反例）、带行号代码、该文件的 L1 线索、平台固定的输出格式' },
+        { n: '模型池分配', d: '按优先级选并发没满的模型；调用失败换下一个' },
+        { n: '模型类型？', q: true },
+        { row: [
+          { n: 'chat', d: 'OpenAI 兼容接口，一次对话' },
+          { n: 'codex / opencode', d: 'Agent 在只读 worktree 中运行，可自行查看相关代码' },
+        ], merge: true },
+        { n: '输出是合法 JSON？', q: true },
+        { row: [
+          { n: '是', d: '转为候选；规则 id 不在本次范围内的丢弃', k: 'ok' },
+          { n: '否', d: '在同一模型上追加提示重试一次；仍不合法记一次失败，不阻塞任务', k: 'bad' },
+        ] },
+      ] },
+      { h: 'L2 规则字段（检查主题表单）', table: [
+        ['字段', '说明'],
+        ['名称 / 类别', '如“先查后改” / check-then-act；类别与 L1 对齐'],
+        ['说明', '要找什么问题、为什么有风险'],
+        ['正例', '应当报出的写法'],
+        ['反例', '看起来像、但不应报出的写法（压误报的关键）'],
+        ['提示', '额外的判断要点'],
+        ['严重度 / 语言 / 启用', '同 L1'],
+      ] },
+      { h: '输出格式（平台固定）', code:
+`{"findings": [{"rule_id": "L2-CHECK-THEN-ACT", "line": 42, "title": "缓存先查后改存在竞态",
+  "reason": "containsKey 与 put 之间没有同一把锁", "attrs": {"field": "cache"}}]}` },
+      { h: '实测：L2 用 chat 还是 Agent（commons-pool，同一 commit 各跑 2 轮）', table: [
+        ['指标', 'codex Agent', 'chat（同一模型）'],
+        ['L2 一致性', '50%', '67%'],
+        ['总体一致性', '70%', '81%'],
+        ['L2 输入 tokens（2 轮）', '168 万', '64 万'],
+        ['L2 累计耗时', '851s', '424s'],
+        ['每轮总耗时', '约 25 分钟', '13～16 分钟'],
+      ] },
+      { note: '切片里已经带了代码，L2 用 chat 更快、更省、更稳定，推荐 chat；Agent 适合需要跨文件看上下文的主题。L2 的主要不稳定来自漏报（同一处问题有的轮次报、有的轮次不报），可以靠减少单次规则数或扫两次取并集改善。' },
+    ],
+  },
+  dedup: {
+    title: '归一去重', sum: '把 L1、L2 的候选合并成问题：同一个方法里同一类问题只保留一条，交给 L3 判别。',
+    sections: [
+      { h: '流程', flow: [
+        { n: '接收 L1 / L2 候选' },
+        { n: '定位所在方法', d: '由语言切片器按行号定位，不依赖模型输出，L1 和 L2 的结果因此能合并' },
+        { n: '计算指纹', d: '主题 + 类别 + 文件 + 方法（找不到方法时用行号）+ 主题指定的 attrs 字段；不含行号，代码上下移动时保持稳定' },
+        { n: '同指纹合并', d: '标题和理由优先用 L2 的；来源、规则全部保留' },
+        { n: '增量扫描？', q: true },
+        { row: [
+          { n: '是', d: '与基线（同一代码仓最近一次成功的全量扫描）比对，已报出的标为存量，不再判别', k: 'warn' },
+          { n: '否', d: '全部送 L3', k: 'ok' },
+        ], merge: true },
+      ] },
+      { h: '问题字段', table: [
+        ['字段', '说明'],
+        ['指纹', '跨轮次、跨任务稳定，用于关联人工结论和计算一致性'],
+        ['位置', '文件、行号、方法'],
+        ['类别 / 规则 / 来源', '如 check-then-act；L2-CHECK-THEN-ACT；l1:infer、l2:llm'],
+        ['attrs', '主题特有字段，如多线程主题的 field（涉及字段）'],
+        ['L3 结论', '有效 / 存疑 / 无效、理由、证据、触发场景、修复建议、判别模型'],
+      ] },
+      { note: '为什么不按“同一字段”跨方法合并：在 commons-pool 的评测数据上模拟过，会把同一字段在不同方法中的独立竞态（如 GenericObjectPool 中 ensureIdle 与 returnObject 对 idleObjects 的竞态）并成一个问题，L3 只给一个结论，其中一处可能被掩盖。所以多线程主题的 fingerprint_keys 保持为空。' },
+    ],
+  },
+  l3: {
+    title: 'L3 有效性判别', sum: '由 Agent 针对每个问题自主查代码、取证、尝试反驳。目标是拦截非问题，只把能说清触发场景的有效问题交给用户。',
+    sections: [
+      { h: '判别流程', flow: [
+        { n: '按文件分组', d: '同一文件的问题在一次会话中判别，每次最多 8 个' },
+        { n: '装了 codegraph 时先建索引', d: '供 Agent 检索调用关系；失败不影响判别' },
+        { n: '启动 Agent 会话', d: 'codex / opencode，只读 worktree，经模型池分配' },
+        { n: '并发可达？', d: '线程池、定时任务、请求线程、消息监听、单例 Bean', q: true },
+        { n: '对象跨线程共享？', d: '排除局部变量、ThreadLocal、不可变对象', q: true },
+        { n: '已有保护？', d: '调用方持锁、并发容器、原子操作、只在初始化时写', q: true },
+        { row: [
+          { n: '有效', d: '必须写出触发场景与后果，否则降为存疑', k: 'ok' },
+          { n: '存疑', d: '查过仍无法确认', k: 'warn' },
+          { n: '无效', d: '找到不成立的依据，附证据位置', k: 'bad' },
+        ] },
+      ] },
+      { h: '输出格式（平台固定）', code:
+`{"verdicts": [{"fingerprint": "...", "verdict": "valid | uncertain | invalid",
+  "reason": "一句话结论",
+  "evidence": [{"file": "order/OrderService.java", "line": 88, "note": "提交到 orderExecutor，多线程执行"}],
+  "scenario": "valid 时必填：哪些线程同时执行到哪里、造成什么后果",
+  "fix": "建议改法"}]}` },
+      { h: '问题去向', table: [
+        ['分组', '条件', '处理'],
+        ['交给用户', 'L3 判为有效', '人工确认，确认后进入问题清单'],
+        ['存疑', 'L3 判为存疑，或会话失败、输出两次都不合法', '单独列出，可人工判断'],
+        ['已拦截', 'L3 判为无效', '按指纹抽取约 10% 交人工抽查，统计误拦截'],
+        ['存量', '增量扫描中上次全量已报出', '不再判别、不再提示'],
+      ] },
+      { h: '配置', table: [
+        ['配置', '位置'],
+        ['判别提示词', '检查主题的 l3_judge 模板'],
+        ['模型', '配置中心的模型，用于 L3；只能是 codex / opencode（需要自行查阅代码）'],
+        ['超时', '单次会话 1800 秒；输出不合法时同一模型重试一次'],
+      ] },
+      { note: '实测：commons-pool 两轮评测中，两轮都出现的问题里 L3 结论一致率 90%～95%；不一致的集中在边界问题（如补充空闲对象时可能超过 maxIdle）。' },
+    ],
+  },
+  human: {
+    title: '人工判断', sum: '对交给用户和存疑的问题做最终确认，并抽查被拦截的问题。登录用户即可在任务详情页操作。',
+    sections: [
+      { h: '流程', flow: [
+        { n: '任务详情的问题卡片', d: '按“交给用户 / 存疑 / 已拦截 / 全部”筛选' },
+        { row: [
+          { n: '交给用户 / 存疑', d: '逐个判断' },
+          { n: '已拦截', d: '约 10% 标记为“抽查”', k: 'muted' },
+        ], merge: true },
+        { n: '查看 L3 理由、触发场景、证据', d: '配置了代码浏览链接时，位置可直接跳转' },
+        { row: [
+          { n: '确认', d: '是真问题', k: 'ok' },
+          { n: '驳回', d: '必须选择驳回原因，可填说明', k: 'bad' },
+        ] },
+        { n: '按指纹保存', d: '同一问题在其它轮次、其它任务中自动带出结论' },
+      ] },
+      { h: '驳回原因（多线程主题，可在主题中修改）', table: [
+        ['分类', '含义'],
+        ['非并发场景', '代码实际只在单线程中执行'],
+        ['已有保护', '调用方已加锁，或使用了并发容器、原子操作'],
+        ['不共享', '对象是局部的、线程私有的或不可变的'],
+        ['重复', '与其他问题是同一个根因'],
+        ['其他', '需填写说明'],
+      ] },
+      { note: '人工结论是统计准确率、L3 准确率和 L4 建议的唯一依据。目前评测里还没有人工结论，这几项暂时算不出来。' },
+    ],
+  },
+  out: {
+    title: '问题清单', sum: '交给用户并经人工确认的问题。全量发现的分批治理；增量发现的计划回写到 MR。',
+    sections: [
+      { h: '流转', flow: [
+        { n: 'L3 判为有效', d: '附触发场景、证据、修复建议' },
+        { n: '人工确认' },
+        { row: [
+          { n: '全量发现', d: '按模块、严重度分批治理' },
+          { n: '增量发现', d: '回写为 MR 评论（待接入）', k: 'muted' },
+        ] },
+      ] },
+      { h: '已实现与待实现', table: [
+        ['功能', '状态'],
+        ['任务详情中按去向筛选、查看证据、人工判断', '已实现'],
+        ['人工结论按指纹跨任务复用', '已实现'],
+        ['统计页：交给用户的准确率、按规则准确率', '已实现'],
+        ['MR webhook 触发增量扫描、结果评论回 MR', '待实现'],
+        ['跨次扫描的状态跟踪（新增 / 仍存在 / 已修复）与导出', '待实现'],
+      ] },
+    ],
+  },
+  config: {
+    title: '配置中心', sum: 'Web 控制台中的配置页面，只有三类配置：代码仓、检查主题、模型。管理员表单编辑；每次保存生成新版本，之后新建的任务生效。',
+    sections: [
+      { h: '修改流程', flow: [
+        { n: '管理员登录', d: '非管理员只能查看' },
+        { n: '表单编辑', d: '规则以表格增删改、在主题内启用 / 停用；模型可先“测试连接”' },
+        { n: '保存前校验', d: '必填项、名称格式、网关地址格式、chat 不能用于 L3、规则 id 不重复', q: true },
+        { row: [
+          { n: '通过', d: '追加新版本，记录修改人', k: 'ok' },
+          { n: '不通过', d: '提示错误，不保存', k: 'bad' },
+        ] },
+        { n: '之后新建的任务生效', d: '执行中的任务继续使用创建时的版本' },
+      ] },
+      { h: '三类配置', table: [
+        ['类型', '内容'],
+        ['代码仓', '地址、默认分支、编译命令（SpotBugs / Infer 需要）、默认检查主题、默认扫描 / 排除目录、代码浏览链接模板'],
+        ['检查主题', '名称、语言、attrs 字段、指纹字段、驳回原因、预筛关键字、L1 规则、L2 规则、L2 / L3 提示词'],
+        ['模型', '用于 L2 / L3、类型（chat / codex / opencode）、模型名、网关地址、api_key（不回显，留空不修改）、并发度、优先级、推理强度'],
+      ] },
+      { h: '权限', table: [
+        ['角色', '能做什么'],
+        ['管理员', '编辑配置、新建 / 停止 / 删除任务、发起评测、管理用户'],
+        ['登录用户', '查看配置与结果、人工判断'],
+        ['未登录', '无法访问'],
+      ] },
+      { h: '版本管理', list: [
+        '每次保存追加一行，可查看每个配置的历史版本（修改人、时间）。',
+        '任务记录创建时的配置版本号，结果可复现。',
+        'topics/ 下的内置主题：网页上没改过的随代码更新；改过或删除过的以网页为准。',
+      ] },
+    ],
+  },
+  engine: {
+    title: '模型调用与 Agent 引擎', sum: 'L2、L3 共用的模型调用：按优先级和并发分配模型，失败切换，输出不合法时重试，并记录每次调用的成本。',
+    sections: [
+      { h: '调用流程（context.ask）', flow: [
+        { n: '取该层的模型', d: '配置中心中用于该层的模型，按优先级（数字小的优先）、同级按名称排序；一个都没配时用本机 codex' },
+        { n: '选模型', d: '第一个健康且并发没满的；都满时排队等优先级最高的；冷却中的只在没有健康模型时使用' },
+        { n: '模型类型？', q: true },
+        { row: [
+          { n: 'chat', d: 'POST /chat/completions，temperature 0' },
+          { n: 'codex', d: 'codex exec，read-only 沙箱' },
+          { n: 'opencode', d: 'opencode run，禁止编辑与联网' },
+        ], merge: true },
+        { n: '调用成功？', q: true },
+        { row: [
+          { n: '成功', d: '解析输出；不合法时同一模型追加提示重试一次', k: 'ok' },
+          { n: '失败', d: '换下一个没试过的模型；连续失败 2 次的冷却 5 分钟', k: 'warn' },
+        ] },
+        { n: '记录调用', d: '层、模型、成败、输入 / 输出 tokens、耗时，写入 model_calls' },
+      ] },
+      { h: 'Agent 运行方式', table: [
+        ['方面', '做法'],
+        ['安装', '使用系统安装的 codex / opencode；服务会把 ~/.opencode/bin、~/.local/bin 加到 PATH 末尾'],
+        ['网关', '模型配置了网关地址时注入为自定义 provider，api_key 通过单独的环境变量传入；未配置时用 CLI 本机的登录与配置'],
+        ['隔离', '在任务的 worktree 中只读运行；子进程环境变量去掉服务自身的凭据'],
+        ['取消与超时', '轮询任务取消标记，超时或取消时结束整个进程组'],
+        ['诊断', '每次会话的事件流、stderr、最后一条消息写到任务的中间文件目录'],
+      ] },
+      { note: '配置中心的“测试连接”用表单当前内容（不必先保存）发一条最简单的请求，返回是否成功、耗时和回复；成功会清除该模型的冷却状态。' },
+    ],
+  },
+  repeat: {
+    title: '重复执行', sum: '用同一配置版本、同一 commit，把同一个扫描任务跑 N 轮，衡量结果是否稳定。由管理员在评测页面发起。',
+    sections: [
+      { h: '流程', flow: [
+        { n: '选择代码仓、目录、检查主题、轮数', d: '轮数 2～10，默认 3；只支持全量扫描' },
+        { n: '固定版本', d: '创建时把分支解析为 commit，并记录当前配置版本号' },
+        { row: [
+          { n: '第 1 轮' }, { n: '第 2 轮' }, { n: '第 N 轮' },
+        ], merge: true, label: '作为 N 个普通任务排队，工作线程空闲时并行执行' },
+        { n: '写入运行记录', d: '带批次号和轮次；人工结论按指纹复用到各轮' },
+        { n: '交给 L4 评测' },
+      ] },
+    ],
+  },
+  l4: {
+    title: 'L4 评测建议', sum: '基于运行记录计算一致性、有效性和成本，按层、按规则给出改进建议；只给建议，由管理员决定是否采纳。',
+    sections: [
+      { h: '流程', flow: [
+        { n: '读取已成功轮次的运行记录' },
+        { row: [
+          { n: '一致性', d: 'N 轮结果对比' },
+          { n: '有效性', d: '对照人工结论' },
+          { n: '成本', d: '调用次数、失败、token、耗时' },
+        ], merge: true },
+        { n: '按层、按规则汇总', d: '同一问题多轮出现，人工结论只算一次' },
+        { n: '生成改进建议', d: '定位到层或具体规则' },
+        { n: '管理员采纳', d: '在配置中心修改，生成新版本，再评测对比' },
+      ] },
+      { h: '指标', table: [
+        ['指标', '计算方式', '怎么用'],
+        ['问题一致性', '各轮去重后问题指纹的交集 / 并集', '总体稳定性'],
+        ['L1 / L2 一致性', '各轮该层候选指纹的交集 / 并集', 'L1 应接近 100%；L2 偏低说明提示词或模型不稳定'],
+        ['L3 结论一致率', '各轮都出现的问题中，各轮结论完全相同的比例', '偏低说明判别条件不够具体'],
+        ['按规则准确率', '规则命中的问题中，人工确认 / （确认 + 驳回）', '持续偏低的规则建议修改或停用'],
+        ['L3 准确率', '有效 ↔ 确认、无效 ↔ 驳回的比例（存疑不计）', '误杀多就收紧“无效”的条件'],
+      ] },
+      { h: '建议规则', table: [
+        ['条件', '建议'],
+        ['L1 一致性 < 99%', '检查编译是否可重复、工具版本是否变化'],
+        ['L2 / L3 一致性 < 80%', '减少单次规则数、补充正反例、写具体判别条件，或换模型'],
+        ['规则有 ≥ 5 条人工结论且准确率 < 30%', '按最多的驳回原因给出针对性修改方向（如“已有保护”→ 补充调用方已持锁的反例）'],
+        ['规则准确率 ≥ 80%', '标记为表现良好'],
+        ['L3 把人工确认的问题判为无效', '收紧“无效”的判定条件'],
+        ['某层调用失败率 > 10%', '检查模型网关和输出格式'],
+      ] },
+      { h: '实测（commons-pool pool3/impl，各 2 轮）', table: [
+        ['', 'L2 = codex Agent', 'L2 = chat'],
+        ['问题一致性', '70%', '81%'],
+        ['L1 / L2 / L3', '100% / 50% / 90%', '100% / 67% / 95%'],
+        ['交给用户（两轮）', '9 / 7 个，共同 5 个', '9 / 8 个，共同 6 个'],
+        ['模型调用失败', '0', '0'],
+      ] },
+    ],
+  },
+  record: {
+    title: '运行记录', sum: '保存每次运行的全过程结果，是统计、L4 评测和问题追溯的数据来源（SQLite，表结构在 model/schema.sql）。',
+    sections: [
+      { h: '写入流程', flow: [
+        { n: '每次运行', d: '任务、commit、目录、检查主题、配置版本号、评测批次与轮次' },
+        { n: '逐阶段写入', d: '阶段事件（结果与耗时）→ L1 / L2 候选 → 去重后的问题与 L3 结论；每次模型调用单独记一行' },
+        { n: '关联人工结论', d: '按指纹关联，跨轮次、跨任务复用' },
+      ] },
+      { h: '数据表', table: [
+        ['表', '内容'],
+        ['tasks', '扫描任务：代码仓、分支、commit、目录、检查主题、配置版本号、评测批次、轮次、状态'],
+        ['task_events', '各阶段的状态、一句话结果、耗时'],
+        ['candidates', 'L1 / L2 原始结果：层、来源工具、规则、类别、位置、attrs、指纹'],
+        ['issues', '去重后的问题与 L3 结论：理由、证据、触发场景、修复建议、判别模型、是否存量'],
+        ['reviews', '人工结论：指纹、确认 / 驳回、原因、说明、复核人'],
+        ['model_calls', '每次模型调用：层、模型、成败、错误、token、耗时'],
+        ['config_docs', '配置文档的全部版本（代码仓、检查主题、模型）'],
+        ['users / sessions', '账号与登录会话（只存令牌摘要）'],
+      ] },
+    ],
+  },
+};
+
+const ICONS = {
+  code: '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/>',
+  slice: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M14 3v6M9 9v6M15 15v6"/>',
+  scan: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5M8 11h6M11 8v6"/>',
+  spark: '<path d="M11 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 16v5M16.5 18.5h5"/>',
+  agent: '<rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M9 12v1M15 12v1M9 16h6M2 12v3M22 12v3"/>',
+  filter: '<path d="M3 4h18l-7 8.5V20l-4-2v-5.5z"/>',
+  scale: '<path d="M12 3v18M7 21h10M5 6h14M5 6l-3 8h6zM19 6l-3 8h6z"/>',
+  list: '<rect x="4" y="3" width="16" height="19" rx="2"/><path d="M8 9l1.5 1.5L12 8M8 16l1.5 1.5L12 15M15 10h2M15 17h2"/>',
+  user: '<circle cx="10" cy="7" r="4"/><path d="M3 21c0-4 3-7 7-7 1.5 0 2.8.4 4 1M15 19l2 2 4-5"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  chart: '<path d="M3 3v18h18M8 17v-5M13 17V7M18 17v-8"/>',
+  repeat: '<path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3"/>',
+  record: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
+};
+document.querySelectorAll('i[data-icon]').forEach(el => {
+  el.outerHTML = `<svg class="ico" viewBox="0 0 24 24">${ICONS[el.dataset.icon]}</svg>`;
+});
+
+/* ============ 连线绘制 ============ */
+const canvas = document.getElementById('canvas');
+const wires = document.getElementById('wires');
+const NS = 'http://www.w3.org/2000/svg';
+let scale = 1;
+
+function box(id) {
+  const c = canvas.getBoundingClientRect(), r = document.getElementById(id).getBoundingClientRect();
+  const x = (r.left - c.left) / scale, y = (r.top - c.top) / scale, w = r.width / scale, h = r.height / scale;
+  return { l: x, t: y, r: x + w, b: y + h, cx: x + w / 2, cy: y + h / 2 };
+}
+
+function route(A, B, mode, o) {
+  const G = 3; // 箭头与卡片边缘的间距
+  if (mode === 'h') {
+    const right = B.l >= A.r, sx = right ? A.r : A.l, ex = right ? B.l - G : B.r + G;
+    const lo = Math.max(A.t, B.t), hi = Math.min(A.b, B.b);
+    if (!o.elbow && hi - lo > 24) { const y = (lo + hi) / 2; return [[sx, y], [ex, y]]; }
+    const xm = (sx + ex) / 2;
+    return [[sx, A.cy], [xm, A.cy], [xm, B.cy], [ex, B.cy]];
+  }
+  if (mode === 'v') {
+    const down = B.t >= A.b, sy = down ? A.b : A.t, ey = down ? B.t - G : B.b + G;
+    const lo = Math.max(A.l, B.l), hi = Math.min(A.r, B.r);
+    if (!o.elbow && hi - lo > 24) { const x = lo + (hi - lo) * (o.at ?? 0.5); return [[x, sy], [x, ey]]; }
+    const ym = (sy + ey) / 2;
+    return [[A.cx, sy], [A.cx, ym], [B.cx, ym], [B.cx, ey]];
+  }
+  // vh：先竖后横
+  const ty = o.by != null ? B.t + o.by : B.cy;
+  const sy = ty < A.t ? A.t : A.b;
+  const right = B.l >= A.cx, ex = right ? B.l - G : B.r + G;
+  return [[A.cx, sy], [A.cx, ty], [ex, ty]];
+}
+
+function pathD(p, r = 14) {
+  let d = `M${p[0][0]} ${p[0][1]}`;
+  for (let i = 1; i < p.length - 1; i++) {
+    const [x0, y0] = p[i - 1], [x1, y1] = p[i], [x2, y2] = p[i + 1];
+    const k = Math.min(r, Math.hypot(x1 - x0, y1 - y0) / 2, Math.hypot(x2 - x1, y2 - y1) / 2);
+    const sx = Math.sign(x1 - x0), sy = Math.sign(y1 - y0), ex = Math.sign(x2 - x1), ey = Math.sign(y2 - y1);
+    d += `L${x1 - sx * k} ${y1 - sy * k}Q${x1} ${y1} ${x1 + ex * k} ${y1 + ey * k}`;
+  }
+  const [lx, ly] = p[p.length - 1];
+  return d + `L${lx} ${ly}`;
+}
+
+function addLabel(text, x, y, o, cls = '') {
+  const el = document.createElement('div');
+  el.className = `lbl ${o.kind} ${cls}`;
+  el.textContent = text;
+  el.style.left = x + 'px'; el.style.top = y + 'px';
+  canvas.appendChild(el);
+}
+
+function draw() {
+  canvas.querySelectorAll('.lbl').forEach(el => el.remove());
+  const css = getComputedStyle(document.documentElement);
+  const kinds = [...new Set(FLOWS.map(f => f[3].kind))];
+  wires.innerHTML = '<defs>' + kinds.map(k => {
+    const c = css.getPropertyValue('--' + k).trim();
+    return `<marker id="m-${k}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1L9 5L1 9z" fill="${c}" stroke="${c}" stroke-linejoin="round"/></marker>`;
+  }).join('') + '</defs>';
+  wires.setAttribute('width', canvas.offsetWidth); wires.setAttribute('height', canvas.offsetHeight);
+
+  for (const [from, to, mode, o] of FLOWS) {
+    const p = route(box(from), box(to), mode, o);
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', pathD(p));
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', css.getPropertyValue('--' + o.kind).trim());
+    path.setAttribute('stroke-width', '2.8');
+    path.setAttribute('stroke-linecap', 'round');
+    if (o.dashed) path.setAttribute('stroke-dasharray', '2 8');
+    path.setAttribute('marker-end', `url(#m-${o.kind})`);
+    wires.appendChild(path);
+    if (!o.label) continue;
+
+    let x, y, vertical;
+    if (o.pt != null) { [x, y] = p[o.pt]; vertical = false; }
+    else { // 放在最长的一段中点
+      let best = 0, bi = 0;
+      for (let i = 0; i < p.length - 1; i++) {
+        const len = Math.hypot(p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]);
+        if (len > best) { best = len; bi = i; }
+      }
+      x = (p[bi][0] + p[bi + 1][0]) / 2; y = (p[bi][1] + p[bi + 1][1]) / 2;
+      vertical = p[bi][0] === p[bi + 1][0];
+    }
+    if (o.pill) addLabel(o.label, x, y, o, 'pill');
+    else if (vertical) addLabel(o.label, x, y, o, 'side');
+    else {
+      addLabel(o.label, x, y + (o.dy ?? -14), o);
+      if (o.sub) addLabel(o.sub, x, y + 16, o);
+    }
+  }
+}
+
+function fit() {
+  const w = canvas.offsetWidth;
+  scale = Math.min(1, window.innerWidth / w);
+  canvas.style.transform = `scale(${scale})`;
+  document.getElementById('fit').style.height = canvas.offsetHeight * scale + 'px';
+  draw();
+}
+window.addEventListener('resize', fit);
+document.fonts.ready.then(fit);
+fit();
+
+/* ============ 详细设计抽屉 ============ */
+const drawer = document.getElementById('drawer');
+const KINDS = ['tool', 'ai', 'agent', 'eval', 'human', 'io', 'cfg'];
+
+function el(tag, text) { const e = document.createElement(tag); if (text != null) e.textContent = text; return e; }
+
+function flowNode(x) {
+  const d = el('div'); d.className = 'fn' + (x.q ? ' q' : '') + (x.k ? ' ' + x.k : '');
+  d.appendChild(el('b', x.n));
+  if (x.d) d.appendChild(el('span', x.d));
+  return d;
+}
+function renderFlow(items) {
+  const f = el('div'); f.className = 'fl';
+  items.forEach((x, i) => {
+    if (i) { const a = el('div'); a.className = 'fa'; f.appendChild(a); }
+    if (x.row) {
+      if (x.label) { const l = el('div', x.label); l.className = 'frl'; f.appendChild(l); }
+      const r = el('div'); r.className = 'fr' + (x.merge ? ' merge' : '');
+      r.style.setProperty('--n', x.row.length);
+      x.row.forEach(y => r.appendChild(flowNode(y)));
+      f.appendChild(r);
+    } else f.appendChild(flowNode(x));
+  });
+  return f;
+}
+function renderTable(rows) {
+  const w = el('div'); w.className = 'tbl';
+  const t = el('table'), th = el('thead'), tb = el('tbody');
+  const hr = el('tr'); rows[0].forEach(c => hr.appendChild(el('th', c))); th.appendChild(hr);
+  rows.slice(1).forEach(r => { const tr = el('tr'); r.forEach(c => tr.appendChild(el('td', c))); tb.appendChild(tr); });
+  t.append(th, tb); w.appendChild(t);
+  return w;
+}
+
+function openDetail(id) {
+  const d = DETAILS[id], card = document.getElementById(id);
+  if (!d) return;
+  document.querySelectorAll('.card.active').forEach(c => c.classList.remove('active'));
+  if (card) card.classList.add('active');
+  drawer.className = d.kind || KINDS.find(k => card && card.classList.contains(k)) || 'tool';
+  document.getElementById('d-title').textContent = d.title;
+  document.getElementById('d-sum').textContent = d.sum;
+  const body = document.getElementById('d-body');
+  body.replaceChildren();
+  // 上下游：根据连线自动生成，可点击跳转
+  const name = k => DETAILS[k]?.title || (k === 'detect' ? 'L1 / L2' : k);
+  const ups = FLOWS.filter(f => f[1] === id || (f[1] === 'detect' && (id === 'l1' || id === 'l2'))).map(f => f[0]);
+  const downs = FLOWS.filter(f => f[0] === id).map(f => f[1]);
+  const link = k => { const a = el('a', name(k)); if (DETAILS[k]) a.onclick = () => openDetail(k); return a; };
+  if (ups.length || downs.length) {
+    const flow = el('div'); flow.className = 'flow';
+    for (const [t, ks] of [['上游', ups], ['下游', downs]]) {
+      if (!ks.length) continue;
+      const s = el('span'); s.appendChild(el('em', t));
+      [...new Set(ks)].forEach(k => s.appendChild(link(k)));
+      flow.appendChild(s);
+    }
+    body.appendChild(flow);
+  }
+  for (const s of d.sections) {
+    if (s.h) body.appendChild(el('h3', s.h));
+    if (s.flow) body.appendChild(renderFlow(s.flow));
+    if (s.steps) {
+      const st = el('div'); st.className = 'steps';
+      s.steps.forEach((t, i) => { if (i) st.appendChild(el('i', '→')); st.appendChild(el('span', t)); });
+      body.appendChild(st);
+    }
+    if (s.table) body.appendChild(renderTable(s.table));
+    if (s.list) { const ul = el('ul'); s.list.forEach(t => ul.appendChild(el('li', t))); body.appendChild(ul); }
+    if (s.code) body.appendChild(el('pre', s.code));
+    if (s.note) { const n = el('div', s.note); n.className = 'note'; body.appendChild(n); }
+  }
+  body.scrollTop = 0;
+  document.body.classList.add('open');
+}
+function closeDetail() {
+  document.body.classList.remove('open');
+  document.querySelectorAll('.card.active').forEach(c => c.classList.remove('active'));
+}
+document.querySelectorAll('.card').forEach(c => c.addEventListener('click', () => openDetail(c.id)));
+document.getElementById('mask').onclick = closeDetail;
+document.getElementById('platform-btn').onclick = () => openDetail('platform');
+document.getElementById('eng-btn').onclick = () => openDetail('engineering');
+drawer.querySelector('.close').onclick = closeDetail;
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDetail(); });
+if (location.hash.slice(1) in DETAILS) openDetail(location.hash.slice(1));
+</script>
+</body>
+</html>
