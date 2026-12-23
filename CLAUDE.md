@@ -10,7 +10,9 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 所有依赖都在项目目录内，整个目录可以拷到任何位置直接运行；系统只需要 bash、curl、tar、git。
 
 ```bash
-./run.sh              # 下载缺少的依赖后启动服务（默认 :8090）；首次启动生成 config/config.json
+./run.sh              # 后台启动（nohup + setsid，关掉终端照常运行，默认 :8090），日志 logs/service.out
+./run.sh stop|restart|status   # 停止 / 重启 / 查看后台服务（PID 记在 logs/service.pid）
+./run.sh run          # 前台运行：下载缺少的依赖后启动；首次启动生成 config/config.json
 ./run.sh setup        # 只下载依赖并列出版本
 ./run.sh test -q      # 运行测试；test/test_tools.py 会真实运行 L1 工具
 ```

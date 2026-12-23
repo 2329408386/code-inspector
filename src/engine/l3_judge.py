@@ -29,7 +29,7 @@ L3_BATCH_SIZE = 8
 L3_CONCURRENCY = 8             # 线程数上限；实际并发由各模型的并发度决定
 CALL_TIMEOUT = 1800            # 单次会话最长秒数
 VERDICTS = ("valid", "uncertain", "invalid")
-SEVERITIES = ("high", "medium", "low")
+SEVERITIES = ("high", "medium", "low")      # low 只出现在旧数据中：现在影响轻微的直接拦截
 RANK = {"valid": 0, "uncertain": 1, "invalid": 2, None: 3}   # 合并同一根因时取最严重的结论
 
 OUTPUT_FORMAT = (
@@ -39,13 +39,15 @@ OUTPUT_FORMAT = (
     '"description": "中文问题说明：涉及哪个共享状态、哪些方法怎样访问、为什么会冲突；写问题本身，不写结论", '
     '"reason": "一句话结论", "evidence": [{"file": "相对路径", "line": 行号, "note": "这一处说明了什么"}], '
     '"scenario": "valid 时必填：具体怎样触发（哪些线程 / 入口同时执行到哪里）、造成什么后果", '
-    '"severity": "valid 时必填：high | medium | low", '
+    '"severity": "valid 时必填：high | medium", '
     '"same_as": "与本次另一个问题是同一根因（改一处就都修好）时，填那个问题的指纹；否则留空", '
     '"fix": "建议改法，没有可留空"}]}\n'
-    "valid = 能说清触发场景且后果真实存在；invalid = 找到了不成立的依据（evidence 写明位置）；"
-    "uncertain = 查过仍无法确认。只有 valid 会交给用户，宁可判 invalid / uncertain 也不要让非问题流到用户面前。\n"
-    "severity：high = 数据错误或丢失、资源泄漏、抛出异常、死锁、线程无法停止；"
-    "medium = 需要特定时序或配置才出现、影响有限但需要修；low = 只是软上限略超、统计值不准等轻微影响。"
+    "valid = 亲自确认了并发可达、没有保护、后果真实且值得修，evidence 含并发入口和冲突的读写位置；"
+    "invalid = 不成立或影响轻微（reason 写明依据或属于哪类无效情形）；uncertain = 查过关键代码仍缺少信息无法确认。"
+    "只有 valid 会交给用户，宁可判 invalid / uncertain 也不要让非问题流到用户面前。\n"
+    "severity：high = 正常使用下就可能出现数据错误或丢失、状态损坏、抛出异常、死锁、线程 / 进程卡住或无法停止、资源泄漏；"
+    "medium = 需要特定时序、配置或负载才出现，但一旦出现后果同样真实、需要修。"
+    "只有轻微影响（软上限略超、统计值不准、日志不准等）的不要判 valid，判 invalid。"
 )
 RETRY_HINT = "\n\n上一次输出不是合法的 JSON 或缺少字段。请从头重试，严格只输出上面要求的 JSON 对象。"
 
@@ -68,12 +70,15 @@ def parse_verdicts(text: str, fingerprints: set[str]) -> dict[str, dict]:
             for e in item.get("evidence") or [] if isinstance(e, dict)
         ]
         scenario = str(item.get("scenario") or "").strip()
-        if verdict == "valid" and not scenario:
-            verdict = "uncertain"          # 说不清怎么触发的不交给用户
         severity = str(item.get("severity") or "").strip().lower()
+        reason = str(item.get("reason", ""))
+        if verdict == "valid" and (not scenario or not evidence):
+            verdict = "uncertain"          # 说不清怎么触发、拿不出代码位置的不交给用户
+        if verdict == "valid" and severity == "low":
+            verdict, reason = "invalid", f"影响轻微：{reason}"     # 只有轻微影响的拦截，不交给用户
         same_as = str(item.get("same_as") or "").strip()
         result[item["fingerprint"]] = {
-            "verdict": verdict, "reason": str(item.get("reason", "")), "evidence": evidence, "scenario": scenario,
+            "verdict": verdict, "reason": reason, "evidence": evidence, "scenario": scenario,
             "fix": str(item.get("fix") or ""), "title": str(item.get("title") or "").strip(),
             "description": str(item.get("description") or "").strip(),
             # 有效的问题必须有严重程度，没给或不合法按 medium

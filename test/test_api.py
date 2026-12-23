@@ -132,8 +132,11 @@ def test_snapshot_parses_builtin(runtime):
     snap = runtime.configs.snapshot()
     topic = snap.topics["concurrency"]
     l1_categories = {r.category for r in topic.l1_rules}
-    # L2 规则类别都能和 L1 对上，去重时才能合并
-    assert {r.category for r in topic.l2_rules} <= l1_categories | {"check-then-act", "shared-mutable-state"}
+    # L1 也覆盖的问题类型，L2 用同一个类别名，去重时才能合并
+    for category in ("check-then-act", "shared-mutable-state", "non-atomic-update", "inconsistent-sync",
+                     "double-checked-locking", "deadlock", "thread-unsafe-static"):
+        assert category in l1_categories and category in {r.category for r in topic.l2_rules}
+    assert "L2-OTHER" in {r.id for r in topic.l2_rules}
 
 
 def test_config_file_generated_from_example(tmp_path):

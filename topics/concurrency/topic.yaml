@@ -1,6 +1,6 @@
 name: concurrency
-title: 多线程
-description: 竞态、加锁不一致、非原子更新、线程不安全的共享对象等并发问题
+title: 多线程与多进程
+description: 竞态、可见性、加锁不一致、死锁、非原子更新、线程不安全的共享对象，以及多进程 / 多实例间的文件竞争、丢失更新等并发问题
 languages: [java]
 # 要求 L2 在 attrs 中额外输出的字段
 attrs:
@@ -11,6 +11,9 @@ reject_reasons:
   - 非并发场景
   - 已有保护
   - 不共享
+  - 影响轻微
+  - 误用才触发
+  - 非生产代码
   - 重复
   - 其他
 # 预筛关键字（语言 → 关键字）：文件中出现任意一个才做 L2 切片，按子串匹配
@@ -38,3 +41,14 @@ prefilter:
     - "@Service"
     - "@Controller"
     - "@RestController"
+    # 多进程 / 多实例
+    - ProcessBuilder
+    - Runtime.getRuntime
+    - FileLock
+    - FileChannel
+    - createNewFile
+    - Files.
+    - "@Transactional"
+    - Redis
+    - Jdbc
+    - Repository

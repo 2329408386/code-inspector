@@ -232,7 +232,8 @@ def test_pool_gateway():
 
 def test_parse_verdicts_requires_scenario():
     text = '{"verdicts": [{"fingerprint": "aa", "verdict": "valid", "reason": "r"}, ' \
-           '{"fingerprint": "bb", "verdict": "valid", "scenario": "线程 A、B 同时 put"}]}'
+           '{"fingerprint": "bb", "verdict": "valid", "scenario": "线程 A、B 同时 put", ' \
+           '"evidence": [{"file": "A.java", "line": 5, "note": "put"}]}]}'
     result = parse_verdicts(text, {"aa", "bb"})
     assert result["aa"]["verdict"] == "uncertain"
     assert result["bb"]["verdict"] == "valid" and result["bb"]["scenario"] == "线程 A、B 同时 put"
@@ -288,11 +289,16 @@ def test_describe_spotbugs():
 
 
 def test_parse_verdicts_rewrite_and_severity():
+    ev = '"evidence": [{"file": "A.java", "line": 3, "note": "入口"}]'
     text = ('{"verdicts": [{"fingerprint": "aa", "verdict": "valid", "scenario": "s", "severity": "HIGH", '
-            '"title": "标题", "description": "说明", "same_as": "bb"}, '
-            '{"fingerprint": "bb", "verdict": "valid", "scenario": "s", "same_as": "zz"}, '
-            '{"fingerprint": "cc", "verdict": "invalid", "severity": "high", "same_as": "cc"}]}')
-    r = parse_verdicts(text, {"aa", "bb", "cc"})
+            f'"title": "标题", "description": "说明", "same_as": "bb", {ev}}}, '
+            f'{{"fingerprint": "bb", "verdict": "valid", "scenario": "s", "same_as": "zz", {ev}}}, '
+            '{"fingerprint": "cc", "verdict": "invalid", "severity": "high", "same_as": "cc"}, '
+            '{"fingerprint": "dd", "verdict": "valid", "scenario": "s"}, '
+            f'{{"fingerprint": "ee", "verdict": "valid", "scenario": "s", "severity": "low", "reason": "略超上限", {ev}}}]}}')
+    r = parse_verdicts(text, {"aa", "bb", "cc", "dd", "ee"})
+    assert r["dd"]["verdict"] == "uncertain"                                 # 没有代码位置作证据
+    assert (r["ee"]["verdict"], r["ee"]["reason"], r["ee"]["severity"]) == ("invalid", "影响轻微：略超上限", None)
     assert (r["aa"]["severity"], r["aa"]["title"], r["aa"]["same_as"]) == ("high", "标题", "bb")
     assert r["bb"]["severity"] == "medium" and r["bb"]["same_as"] == ""      # 缺省 medium；指向本批之外的忽略
     assert r["cc"]["severity"] is None and r["cc"]["same_as"] == ""        # 无效的不带严重程度；不能指向自己

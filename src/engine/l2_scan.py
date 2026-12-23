@@ -23,7 +23,7 @@ from .context import Cancelled, Context, Invoke, Slice, Stage, StageSkipped, ask
 LOGGER = logging.getLogger(__name__)
 
 
-L2_RULES_PER_CALL = 8
+L2_RULES_PER_CALL = 20         # 一个文件的规则尽量一次调用看完（规则多时才分批）
 L2_CONCURRENCY = 8             # 线程数上限；实际并发由各模型的并发度决定
 CALL_TIMEOUT = 1800            # 单次调用最长秒数
 RETRY_HINT = "\n\n上一次输出不是合法的 JSON。请严格只输出上面要求的 JSON 对象。"

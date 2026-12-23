@@ -149,7 +149,7 @@ export function rateKpis(r) {
   return [
     kpi('L1 拦截率', pct(r.l1_intercept), `L1 发现 ${r.l1_found} 个，L3 拦截 ${r.l1_intercepted} 个`, 'var(--series-1)'),
     kpi('L2 拦截率', pct(r.l2_intercept), `L2 发现 ${r.l2_found} 个，L3 拦截 ${r.l2_intercepted} 个`, 'var(--series-2)'),
-    kpi('有效率', pct(r.valid), `交给用户 ${r.shown} 个，人工驳回 ${r.rejected} 个（未判断的算有效）`, 'var(--series-3)'),
+    kpi('有效率', pct(r.valid), `交给用户 ${r.shown} 个，人工驳回 ${r.rejected} 个`, 'var(--series-3)'),
   ];
 }
 

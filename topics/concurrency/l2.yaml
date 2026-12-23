@@ -1,22 +1,23 @@
-# L2 规则：写进 l2_scan.md 提示词的检查要点。
+# L2 规则：写进 l2_scan.md 提示词的检查要点。L2 的目标是尽量不漏，规则覆盖面宽一些；误报由 L3 拦截。
+# ---------------------------------------------------------------- 多线程
 - id: L2-CHECK-THEN-ACT
   name: 先查后改
   category: check-then-act
   severity: high
-  description: 对共享集合或字段先判断再修改，两步之间没有同一把锁保护，并发时判断结果可能已失效
+  description: 对共享集合或字段先判断再修改，两步之间没有同一把锁保护，并发时判断结果可能已失效。并发容器上的多步组合（ConcurrentHashMap 先 get 再 put、先 containsKey 再 remove）同样不是原子的
   positive: |
-    if (!cache.containsKey(key)) {        // cache 是共享的 HashMap
+    if (!cache.containsKey(key)) {        // cache 是共享的 HashMap 或 ConcurrentHashMap
         cache.put(key, load(key));
     }
   negative: |
     cache.computeIfAbsent(key, this::load);   // ConcurrentHashMap 的原子操作
-  hint: 关注 containsKey / get / isEmpty / size 之后紧跟 put / remove / add 的写法
+  hint: 关注 containsKey / get / isEmpty / size / == null 之后紧跟 put / remove / add / 赋值的写法，包括跨方法的检查与修改
 
 - id: L2-SHARED-MUTABLE
   name: 共享对象上的非线程安全修改
   category: shared-mutable-state
   severity: high
-  description: 单例 Bean、静态字段或被多个线程持有的对象中，非线程安全的成员（HashMap、ArrayList、普通计数器等）在没有同步的情况下被修改
+  description: 单例 Bean、静态字段或被多个线程持有的对象中，非线程安全的成员（HashMap、ArrayList、普通对象的字段等）在没有同步的情况下被修改
   positive: |
     @Service
     public class OrderService {
@@ -26,22 +27,11 @@
   negative: |
     private final Map<Long, Order> pending = new ConcurrentHashMap<>();
 
-- id: L2-DOUBLE-CHECKED-LOCKING
-  name: 双重检查锁写法错误
-  category: double-checked-locking
-  severity: high
-  description: 双重检查锁中实例字段没有 volatile，其他线程可能看到未初始化完成的对象
-  positive: |
-    private static Foo instance;
-    static Foo get() { if (instance == null) { synchronized (Foo.class) { if (instance == null) instance = new Foo(); } } return instance; }
-  negative: |
-    private static volatile Foo instance;
-
 - id: L2-NON-ATOMIC-UPDATE
   name: 非原子的复合更新
   category: non-atomic-update
   severity: high
-  description: 对共享变量做读-改-写（自增、累加、拼接），即使字段是 volatile 也不是原子操作
+  description: 对共享变量做读-改-写（自增、累加、拼接、先读后设），即使字段是 volatile 也不是原子操作
   positive: |
     private volatile int count;
     void hit() { count++; }
@@ -49,12 +39,142 @@
     private final AtomicInteger count = new AtomicInteger();
     void hit() { count.incrementAndGet(); }
 
+- id: L2-VISIBILITY
+  name: 可见性
+  category: visibility
+  severity: high
+  description: 被一个线程写、另一个线程读的字段（停止标志、状态位、初始化完成标志、配置引用）既不是 volatile，也没有在同一把锁内读写，读线程可能一直看不到更新
+  positive: |
+    private boolean running = true;               // 普通字段
+    void stop() { running = false; }              // 管理线程调用
+    public void run() { while (running) { ... } } // 工作线程循环读取
+  negative: |
+    private volatile boolean running = true;
+
+- id: L2-INCONSISTENT-LOCK
+  name: 加锁不一致
+  category: inconsistent-sync
+  severity: high
+  description: 同一个共享字段，有的地方在锁内访问、有的地方不加锁；或只给写加锁、读（尤其是遍历、clone、size 后取值等多步读取）不加锁；或不同方法用了不同的锁保护同一字段；标注了 @GuardedBy 的字段在锁外访问
+  positive: |
+    synchronized void add(T t) { list.add(t); }
+    List<T> snapshot() { return new ArrayList<>(list); }   // 没有加锁就复制 / 遍历
+  negative: |
+    synchronized List<T> snapshot() { return new ArrayList<>(list); }
+
+- id: L2-ITERATION-RACE
+  name: 并发修改下的遍历
+  category: iteration-race
+  severity: high
+  description: 遍历共享的非并发集合（包括 Collections.synchronizedXxx 包装的集合、toString / stream / for-each）时，没有持有修改它的那把锁，可能抛出 ConcurrentModificationException 或读到不一致数据
+  positive: |
+    private final List<Listener> listeners = Collections.synchronizedList(new ArrayList<>());
+    void fire() { for (Listener l : listeners) l.on(); }   // 迭代时没有 synchronized (listeners)
+  negative: |
+    private final List<Listener> listeners = new CopyOnWriteArrayList<>();
+
+- id: L2-DOUBLE-CHECKED-LOCKING
+  name: 双重检查锁与延迟初始化
+  category: double-checked-locking
+  severity: high
+  description: 双重检查锁中实例字段没有 volatile，其他线程可能看到未初始化完成的对象；或不加锁的延迟初始化会创建多个实例、重复执行有副作用的初始化
+  positive: |
+    private static Foo instance;
+    static Foo get() { if (instance == null) { synchronized (Foo.class) { if (instance == null) instance = new Foo(); } } return instance; }
+  negative: |
+    private static volatile Foo instance;
+
+- id: L2-UNSAFE-PUBLICATION
+  name: 不安全发布
+  category: unsafe-publication
+  severity: medium
+  description: 构造函数中 this 逸出（启动线程、注册监听器、把 this 放进共享容器）；可变对象经非 volatile、非 final 字段发布给其他线程
+  positive: |
+    public Worker() { executor.submit(this::loop); this.queue = new ArrayDeque<>(); }   // 线程可能先于 queue 赋值运行
+  negative: |
+    public void start() { executor.submit(this::loop); }   // 构造完成后再启动
+
+- id: L2-DEADLOCK
+  name: 死锁与锁使用错误
+  category: deadlock
+  severity: high
+  description: 多把锁的获取顺序不一致；持锁时调用外部回调、阻塞 IO、等待其他线程；Lock.lock() 之后没有在 finally 中 unlock；在非 final 字段、装箱类型、字符串常量、getClass() 上同步；读写锁升级
+  positive: |
+    void a() { synchronized (x) { synchronized (y) { ... } } }
+    void b() { synchronized (y) { synchronized (x) { ... } } }
+  negative: |
+    lock.lock();
+    try { ... } finally { lock.unlock(); }
+
+- id: L2-WAIT-NOTIFY
+  name: 等待、唤醒与中断
+  category: wait-notify
+  severity: high
+  description: wait / await 不在循环中重新检查条件；用 notify 导致唤醒丢失；先 notify 后 wait 的时序错误；吞掉 InterruptedException 而不恢复中断标志，导致线程无法停止；线程循环没有退出条件
+  positive: |
+    synchronized (lock) { if (!ready) lock.wait(); }
+    catch (InterruptedException e) { }   // 吞掉中断
+  negative: |
+    synchronized (lock) { while (!ready) lock.wait(); }
+    catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+
+- id: L2-EXECUTOR-MISUSE
+  name: 线程池与异步任务使用错误
+  category: executor-misuse
+  severity: medium
+  description: submit 的任务异常被吞掉（不取 Future 结果也不捕获）；线程池从不关闭或每次调用都新建；在线程池线程中使用 ThreadLocal 不清理导致数据串到下一个任务；在 CompletableFuture 默认公共池或有界线程池中做阻塞等待导致卡死；异步任务读写调用方的非线程安全对象
+  positive: |
+    executor.submit(() -> process(item));         // 异常被 Future 吞掉，没人知道失败了
+    CONTEXT.set(user);  pool.execute(task);       // 线程池线程上的 ThreadLocal 不 remove
+  negative: |
+    executor.execute(() -> { try { process(item); } catch (Exception e) { log.error("...", e); } });
+
 - id: L2-THREAD-UNSAFE-STATIC
   name: 线程不安全的静态对象
   category: thread-unsafe-static
   severity: medium
-  description: SimpleDateFormat、Random（高并发场景）、非线程安全的解析器等被声明为 static 共享使用
+  description: SimpleDateFormat、非线程安全的解析器 / 编码器 / 集合等被声明为 static 或在单例中共享使用
   positive: |
     private static final SimpleDateFormat FMT = new SimpleDateFormat("yyyy-MM-dd");
   negative: |
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+
+# ---------------------------------------------------------------- 多进程 / 多实例
+- id: L2-FILE-RACE
+  name: 多进程文件竞争
+  category: file-race
+  severity: high
+  description: 多个进程或多个实例读写同一文件 / 目录：先检查后创建或删除（exists 后 create、TOCTOU）；直接覆盖写而不是写临时文件后原子替换；需要互斥却没有 FileLock 或锁文件；可预测的临时文件名；读到其他进程写了一半的文件
+  positive: |
+    if (!Files.exists(path)) { Files.write(path, data); }   // 两个进程可能同时通过检查
+  negative: |
+    Files.write(tmp, data); Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE);
+
+- id: L2-LOST-UPDATE
+  name: 跨实例丢失更新
+  category: lost-update
+  severity: high
+  description: 对数据库或外部存储（Redis 等）先读后写，没有事务隔离、乐观锁（版本号）、SELECT ... FOR UPDATE 或原子更新语句，多实例 / 多进程同时执行时更新互相覆盖；单机锁（synchronized、ReentrantLock）被用来保护多实例共享的数据；定时任务在每个实例都会执行却没有分布式锁；分布式锁没有过期时间、过期后继续操作或释放了别人的锁；消息消费不幂等
+  positive: |
+    Account a = repo.findById(id);  a.setBalance(a.getBalance() - amount);  repo.save(a);   // 两个实例同时扣款
+  negative: |
+    UPDATE account SET balance = balance - ? WHERE id = ? AND balance >= ?
+
+- id: L2-PROCESS-IO
+  name: 子进程使用错误
+  category: process-io
+  severity: medium
+  description: 启动外部进程后不读取 stdout / stderr 就 waitFor（缓冲区写满后双方卡死）；waitFor 没有超时；进程退出后不检查退出码；多个线程共享同一个 Process 的流
+  positive: |
+    Process p = new ProcessBuilder(cmd).start();
+    p.waitFor();                                   // 输出多时永远等不到
+  negative: |
+    Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(logFile).start();
+    p.waitFor(60, TimeUnit.SECONDS);
+
+# ---------------------------------------------------------------- 兜底
+- id: L2-OTHER
+  name: 其它并发问题
+  category: other-concurrency
+  severity: medium
+  description: 上面的规则没有覆盖、但你认为在多线程或多进程并发下可能出错的写法
