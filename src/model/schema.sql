@@ -162,3 +162,13 @@ ALTER TABLE tasks ADD COLUMN dependencies TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE issues ADD COLUMN trigger TEXT CHECK (trigger IN ('common', 'rare'));
 UPDATE issues SET trigger = CASE severity WHEN 'high' THEN 'common' WHEN 'medium' THEN 'rare' END;
 ALTER TABLE issues DROP COLUMN severity;
+-- @migration 008_levels
+-- L3 的触发难度改为等级 C1 致命 / C2 严重 / C3 一般 / C4 提示；存疑和未判出的归入 C4；level_rule 记录覆盖等级的分级规则
+ALTER TABLE issues ADD COLUMN level TEXT CHECK (level IN ('C1', 'C2', 'C3', 'C4'));
+ALTER TABLE issues ADD COLUMN level_rule TEXT NOT NULL DEFAULT '';
+UPDATE issues SET level = CASE
+    WHEN verdict = 'valid' AND trigger = 'common' THEN 'C2'
+    WHEN verdict = 'valid' THEN 'C3'
+    WHEN verdict = 'invalid' THEN NULL
+    ELSE 'C4' END;
+ALTER TABLE issues DROP COLUMN trigger;

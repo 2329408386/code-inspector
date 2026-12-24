@@ -25,27 +25,31 @@ def _decisions(items: list[dict]) -> dict:
 
 
 def _origin(issue: dict) -> str:
-    layers = {s.split(":", 1)[0] for s in issue["sources"]}
+    layers = {s.split(":", 1)[0] for s in issue.get("sources", [])}
     return "both" if layers == {"l1", "l2"} else f"{layers.pop()}_only" if layers else "none"
+
+
+LEVELS = ("C1", "C2", "C3", "C4")
+MANUAL = ("C1", "C2")          # 需要人工确认的等级
 
 
 def rates(issues: list[dict]) -> dict:
     """一次扫描（或一组问题）的三个比例：
     - l1_intercept / l2_intercept：该层发现的问题（去重后，L1、L2 都发现的两边都算）中被 L3 拦截的比例
-    - valid：交给用户的问题中，没有被人工驳回的比例（未判断的也算有效）
+    - valid：需要人工确认的问题（C1、C2）中没有被人工驳回的比例（未判断的也算有效）
     """
     new = [i for i in issues if i["group"] != "existing"]
     found = {layer: [i for i in new if any(s.startswith(layer + ":") for s in i["sources"])]
              for layer in ("l1", "l2")}
-    shown = [i for i in new if i["group"] == "shown"]
-    rejected = sum(i.get("review_decision") == "rejected" for i in shown)
+    manual = [i for i in new if i["group"] in MANUAL]
+    rejected = sum(i.get("review_decision") == "rejected" for i in manual)
     result = {}
     for layer, items in found.items():
         intercepted = sum(i["group"] == "intercepted" for i in items)
         result[f"{layer}_found"] = len(items)
         result[f"{layer}_intercepted"] = intercepted
         result[f"{layer}_intercept"] = _rate(intercepted, len(items))
-    result.update(shown=len(shown), rejected=rejected, valid=_rate(len(shown) - rejected, len(shown)))
+    result.update(manual=len(manual), rejected=rejected, valid=_rate(len(manual) - rejected, len(manual)))
     return result
 
 
@@ -54,7 +58,8 @@ def funnel(issues: list[dict], candidates: dict[str, dict[str, int]]) -> dict:
     candidates 来自 FindingStore.candidate_counts。"""
     new = [i for i in issues if i["group"] != "existing"]
     origins = Counter(_origin(i) for i in new)
-    groups = {g: [i for i in new if i["group"] == g] for g in ("shown", "uncertain", "intercepted")}
+    groups = {g: [i for i in new if i["group"] == g] for g in (*LEVELS, "intercepted")}
+    manual = [i for i in new if i["group"] in MANUAL]
     audited = [i for i in groups["intercepted"] if i["audit"]]
     confirmed = [i for i in new if i.get("review_decision") == "confirmed"]
     return {
@@ -64,14 +69,12 @@ def funnel(issues: list[dict], candidates: dict[str, dict[str, int]]) -> dict:
                "issues": origins["l2_only"] + origins["both"], "only": origins["l2_only"]},
         "merged": {"issues": len(issues), "new": len(new), "existing": len(issues) - len(new),
                    "both": origins["both"]},
-        "l3": {"shown": len(groups["shown"]), "uncertain": len(groups["uncertain"]),
-               "common": sum(i.get("trigger") == "common" for i in groups["shown"]),
-               "rare": sum(i.get("trigger") != "common" for i in groups["shown"]),
+        "l3": {**{lv: len(groups[lv]) for lv in LEVELS}, "manual": len(manual),
                "intercepted": len(groups["intercepted"]),
                "intercept_rate": _rate(len(groups["intercepted"]), len(new))},
         "review": {
-            "shown": _decisions(groups["shown"]),            # 交给用户的：precision 即最终准确率
-            "uncertain": _decisions(groups["uncertain"]),
+            "manual": _decisions(manual),                    # C1、C2：precision 即最终准确率
+            "other": _decisions(groups["C3"] + groups["C4"]),
             "audited": _decisions(audited),                  # 拦截抽查：confirmed 即误拦截
         },
         "rates": rates(issues),
@@ -80,9 +83,11 @@ def funnel(issues: list[dict], candidates: dict[str, dict[str, int]]) -> dict:
     }
 
 
-def rule_stats(issues: list[dict]) -> list[dict]:
-    """按规则统计：命中、交给用户、存疑、拦截，以及人工确认 / 驳回与准确率。"""
+def rule_stats(issues: list[dict], rule_layers: dict[str, str] | None = None) -> list[dict]:
+    """按规则统计：命中、各等级、拦截，以及人工确认 / 驳回与准确率。
+    rule_layers 为规则 id → 所属层（来自主题配置）；没有时按问题来源推断。"""
     stats: dict[str, Counter] = {}
+    layers: dict[str, str] = dict(rule_layers or {})
     for issue in issues:
         if issue["group"] == "existing":
             continue
@@ -92,8 +97,13 @@ def rule_stats(issues: list[dict]) -> list[dict]:
             c[issue["group"]] += 1
             if issue.get("review_decision"):
                 c[issue["review_decision"]] += 1
-    return [{"rule_id": rule_id, **{k: c[k] for k in ("hits", "shown", "uncertain", "intercepted", "confirmed",
-                                                       "rejected")},
+            if rule_id not in layers:          # 只有一层发现时就是这一层；两层都有时无法区分，按 L1 计
+                origin = _origin(issue)
+                layers[rule_id] = "l2" if origin == "l2_only" else "l1"
+    return [{"rule_id": rule_id, "layer": layers[rule_id],
+             **{k: c[k] for k in ("hits", *LEVELS, "intercepted", "confirmed", "rejected")},
+             "manual": c["C1"] + c["C2"],
+             "intercept_rate": _rate(c["intercepted"], c["hits"]),
              "precision": _rate(c["confirmed"], c["confirmed"] + c["rejected"])}
             for rule_id, c in sorted(stats.items())]
 
@@ -111,9 +121,9 @@ def consistency(rounds: list[set[str]]) -> float | None:
 
 
 def l3_accuracy(issues: list[dict]) -> float | None:
-    """L3 结论与人工结论一致的比例：有效 ↔ 确认，无效 ↔ 驳回；存疑不计。"""
+    """L3 结论与人工结论一致的比例：有效 ↔ 确认，无效 ↔ 驳回；C4（证据不足）不计。"""
     expected = {"valid": "confirmed", "invalid": "rejected"}
-    judged = [i for i in issues if i.get("review_decision") and i.get("verdict") in expected]
+    judged = [i for i in issues if i.get("review_decision") and i.get("verdict") in expected and i["group"] != "C4"]
     if not judged:
         return None
     return sum(expected[i["verdict"]] == i["review_decision"] for i in judged) / len(judged)

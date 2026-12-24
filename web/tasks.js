@@ -218,7 +218,7 @@ export function rateKpis(r) {
   return [
     kpi('L1 拦截率', pct(r.l1_intercept), `L1 发现 ${r.l1_found} 个，L3 拦截 ${r.l1_intercepted} 个`, 'var(--series-1)'),
     kpi('L2 拦截率', pct(r.l2_intercept), `L2 发现 ${r.l2_found} 个，L3 拦截 ${r.l2_intercepted} 个`, 'var(--series-2)'),
-    kpi('有效率', pct(r.valid), `交给用户 ${r.shown} 个，人工驳回 ${r.rejected} 个`, 'var(--series-3)'),
+    kpi('有效率', pct(r.valid), `C1、C2 共 ${r.manual} 个，人工驳回 ${r.rejected} 个`, 'var(--series-3)'),
   ];
 }
 
@@ -230,8 +230,8 @@ export function funnelCard(s, bare = false) {
       stage('L1 工具扫描', `${s.l1.candidates} 条`, tools, `去重后 ${s.l1.issues} 个，只有 L1 发现 ${s.l1.only} 个`),
       stage('L2 LLM 直扫', `${s.l2.candidates} 条`, `去重后 ${s.l2.issues} 个，只有 L2 发现 ${s.l2.only} 个`),
       stage('归一去重', `${s.merged.new} 个问题`, `L1、L2 都发现 ${s.merged.both} 个`, s.merged.existing ? `另有存量 ${s.merged.existing} 个（不再提示）` : ''),
-      stage('L3 判别', `拦截 ${s.l3.intercepted} 个`, `拦截率 ${pct(s.l3.intercept_rate)}`, `存疑 ${s.l3.uncertain} 个`),
-      stage('交给用户', `${s.l3.shown} 个`, s.l3.common != null ? `高发 ${s.l3.common} · 偶发 ${s.l3.rare}` : '', decided(review.shown), review.shown.precision != null ? `准确率 ${pct(review.shown.precision)}` : '')),
+      stage('L3 判别', `拦截 ${s.l3.intercepted} 个`, `拦截率 ${pct(s.l3.intercept_rate)}`, `C3 一般 ${s.l3.C3} · C4 提示 ${s.l3.C4}`),
+      stage('人工确认', `${s.l3.manual} 个`, `C1 致命 ${s.l3.C1} · C2 严重 ${s.l3.C2}`, decided(review.manual), review.manual.precision != null ? `准确率 ${pct(review.manual.precision)}` : '')),
     h('div', { class: 'funnel-foot' },
       `拦截抽查：抽出 ${review.audited.total} 个，已复核 ${review.audited.confirmed + review.audited.rejected} 个，误拦截 ${review.audited.confirmed} 个`,
       s.confirmed_by.l1_only + s.confirmed_by.l2_only + s.confirmed_by.both
@@ -288,27 +288,33 @@ function reviewBox(issue, onDone) {
   }
   const reason = h('select', { class: 'small-btn' }, h('option', { value: '' }, '驳回原因…'));
   rejectReasons(issue.topic).then((list) => list.forEach((r) => reason.append(h('option', { value: r }, r))));
+  const comment = h('input', { class: 'review-comment', placeholder: '理由（选填）：为什么确认 / 驳回' });
   const submit = (decision) => async () => {
+    const body = { decision, reason: decision === 'rejected' ? reason.value : '', comment: comment.value.trim() };
     try {
-      await api(`/api/issues/${issue.fingerprint}/review`, { method: 'POST', body: { decision, reason: reason.value } });
-      Object.assign(issue, { review_decision: decision, review_reason: decision === 'rejected' ? reason.value : '' });
+      await api(`/api/issues/${issue.fingerprint}/review`, { method: 'POST', body });
+      Object.assign(issue, { review_decision: decision, review_reason: body.reason, review_comment: body.comment });
       onDone();
     } catch (err) { toast(err.message, true); }
   };
   return h('div', { class: 'review' },
-    h('button', { class: 'small-btn ok', onclick: submit('confirmed') }, '确认'), reason,
-    h('button', { class: 'small-btn danger', onclick: submit('rejected') }, '驳回'));
+    h('div', { class: 'review-row' },
+      h('button', { class: 'small-btn ok', onclick: submit('confirmed') }, '确认'), reason,
+      h('button', { class: 'small-btn danger', onclick: submit('rejected') }, '驳回')),
+    comment);
 }
 
 // 标题和说明优先显示 L3 读过代码后改写的中文版本；L1 / L2 的原文折叠在“原始报告”里
 function issueCard(issue, link, onReviewed) {
   const original = issue.original || {};
   const duplicates = issue.duplicates || [];
-  return h('div', { class: `issue${issue.trigger ? ' trig-' + issue.trigger : ''}` },
+  const level = ['C1', 'C2', 'C3', 'C4'].includes(issue.group) ? issue.group : '';
+  return h('div', { class: `issue${level ? ' lv-' + level : ''}` },
     h('div', { class: 'issue-head' },
       h('div', { class: 'issue-title' },
-        issue.verdict ? badge(issue.verdict) : h('span', { class: 'badge' }, issue.existing ? '存量' : '未判别'),
-        issue.trigger && badge(issue.trigger),
+        level ? badge(level) : issue.verdict ? badge(issue.verdict) : h('span', { class: 'badge' }, issue.existing ? '存量' : '未判别'),
+        issue.level_rule && h('span', { class: 'badge info', title: '等级由分级规则指定' }, `规则 ${issue.level_rule}`),
+        level && !issue.verdict && h('span', { class: 'badge' }, '未判别'),
         issue.audit && h('span', { class: 'badge info' }, '抽查'),
         h('b', {}, issue.title)),
       reviewBox(issue, onReviewed)),
@@ -334,23 +340,26 @@ function l3Block(issue, link) {
       h('ul', {}, evidence.map((e) => h('li', {}, e.file ? link(e.file, e.line || 1) : '', ' ', e.note)))));
 }
 
+// 标签页：C1、C2 需要人工逐个确认；C3、C4 按需查看
 const FILTERS = [
-  ['common', '高发', (i) => i.group === 'shown' && i.trigger === 'common'],
-  ['rare', '偶发', (i) => i.group === 'shown' && i.trigger !== 'common'],
-  ['uncertain', '存疑', (i) => i.group === 'uncertain'],
+  ['C1', 'C1 致命', (i) => i.group === 'C1'],
+  ['C2', 'C2 严重', (i) => i.group === 'C2'],
+  ['C3', 'C3 一般', (i) => i.group === 'C3'],
+  ['C4', 'C4 提示', (i) => i.group === 'C4'],
   ['intercepted', '已拦截', (i) => i.group === 'intercepted'],
   ['existing', '存量', (i) => i.group === 'existing'],
   ['all', '全部', () => true],
 ];
 const FILTER_HELP = {
-  common: 'L3 确认有效、正常使用就会触发的问题，优先处理，请逐个确认或驳回。',
-  rare: 'L3 确认有效、但需要特定时序、配置或负载（如关闭时、高并发窄窗口）才触发的问题，请逐个确认或驳回。',
-  uncertain: 'L3 查过仍无法确认、几乎不会触发（标“几乎不触发”），或判别失败的问题，可按需查看。',
+  C1: '致命：正常使用就会触发，服务挂死、数据不可逆损坏或丢失。需要人工逐个确认或驳回。',
+  C2: '严重：特定时序或负载下数据错误、状态损坏、静默丢失。需要人工逐个确认或驳回。',
+  C3: '一般：问题成立，但影响小、概率低或能自行恢复，按需处理。',
+  C4: '提示：隐患或证据不足（依赖部署方式、入口在仓库之外、几乎不触发），或 L3 未判出，按需查看。',
   intercepted: 'L3 判为无效、已拦截的问题。标“抽查”的约占 10%，请复核，用来统计误拦截。',
   existing: '增量扫描中，上次全量扫描已报出的问题，不再提示。',
   all: '',
 };
-let currentFilter = 'common';
+let currentFilter = 'C1';
 
 function infoCard(task) {
   const item = (k, v) => v && h('div', {}, h('div', { class: 'k' }, k), h('div', {}, v));
@@ -420,9 +429,9 @@ function issuesSection(issues, link, onReviewed) {
   const tabs = h('div', { class: 'tabs' });
   const help = h('p', { class: 'small muted' });
   const reviewed = () => { show(); onReviewed(); };
-  // 默认打开第一个有问题的分类（高发 → 偶发 → 存疑）
+  // 默认打开第一个有问题的等级（C1 → C4）
   if (!issues.some(FILTERS.find(([key]) => key === currentFilter)[2]))
-    currentFilter = (FILTERS.slice(0, 3).find(([, , f]) => issues.some(f)) || FILTERS[0])[0];
+    currentFilter = (FILTERS.slice(0, 4).find(([, , f]) => issues.some(f)) || FILTERS[0])[0];
   const show = () => {
     const match = FILTERS.find(([key]) => key === currentFilter)[2];
     tabs.replaceChildren(...FILTERS.map(([key, title, f]) => h('button', {

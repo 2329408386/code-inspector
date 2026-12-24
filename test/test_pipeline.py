@@ -48,7 +48,7 @@ class FakeAgent:
         return Reply(json.dumps({"verdicts": [
             {"fingerprint": fp, "verdict": self.verdict, "reason": "单例 Bean 被多个请求线程调用",
              "evidence": [{"file": "order/OrderCache.java", "line": "8", "note": "HashMap 成员"}],
-             "scenario": self.scenario, "fix": "改用 computeIfAbsent", "trigger": "common",
+             "scenario": self.scenario, "fix": "改用 computeIfAbsent", "level": "C2",
              "title": "cache 先查后改", "description": "get 中 containsKey 与 put 之间没有加锁"}
             for fp in fingerprints]}), 50, 10)
 
@@ -105,14 +105,14 @@ def test_full_scan(client, git_repo):
     assert issue["method"] == "OrderCache.get" and issue["attrs"] == {"field": "cache"}
     assert issue["verdict"] == "valid" and issue["fix"] == "改用 computeIfAbsent"
     assert issue["evidence"] == [{"file": "order/OrderCache.java", "line": 8, "note": "HashMap 成员"}]
-    assert issue["scenario"].startswith("两个请求线程") and issue["group"] == "shown" and not issue["existing"]
-    assert issue["trigger"] == "common" and issue["reason"] == "get 中 containsKey 与 put 之间没有加锁"
+    assert issue["scenario"].startswith("两个请求线程") and issue["group"] == "C2" and not issue["existing"]
+    assert issue["level"] == "C2" and issue["reason"] == "get 中 containsKey 与 put 之间没有加锁"
     assert issue["original"]["reason"] == "两步非原子" and issue["duplicates"] == []
 
     stats = detail["stats"]
     assert stats["l2"]["candidates"] == 1 and stats["l2"]["issues"] == 1
-    assert stats["merged"]["new"] == len(issues) and stats["l3"]["shown"] == len(issues)
-    assert stats["l3"]["intercepted"] == 0 and stats["review"]["shown"]["total"] == len(issues)
+    assert stats["merged"]["new"] == len(issues) and stats["l3"]["manual"] == len(issues)
+    assert stats["l3"]["intercepted"] == 0 and stats["review"]["manual"]["total"] == len(issues)
 
     # 人工判断
     fp = issue["fingerprint"]
@@ -122,7 +122,7 @@ def test_full_scan(client, git_repo):
     issues = client.get(f"/api/tasks/{task_id}/issues", headers=admin).json()
     assert next(i for i in issues if i["fingerprint"] == fp)["review_decision"] == "confirmed"
     stats = client.get(f"/api/tasks/{task_id}", headers=admin).json()["stats"]
-    assert stats["review"]["shown"]["confirmed"] == 1 and stats["review"]["shown"]["precision"] == 1.0
+    assert stats["review"]["manual"]["confirmed"] == 1 and stats["review"]["manual"]["precision"] == 1.0
 
     # 趋势：每次扫描一个点
     [point] = client.get("/api/stats/trend?repo=demo", headers=admin).json()
@@ -130,7 +130,7 @@ def test_full_scan(client, git_repo):
     assert sum(stats["confirmed_by"].values()) == 1
 
     summary = client.get("/api/stats?repo=demo", headers=admin).json()
-    assert summary["tasks"] == 1 and summary["funnel"]["l3"]["shown"] == len(issues)
+    assert summary["tasks"] == 1 and summary["funnel"]["l3"]["manual"] == len(issues)
     assert any(r["rule_id"] == "L2-CHECK-THEN-ACT" and r["confirmed"] == 1 for r in summary["rules"])
 
     # worktree 已清理
@@ -283,9 +283,9 @@ def test_failed_task_records_error(client, admin):
 
 
 @pytest.mark.parametrize("verdict, scenario, group", [
-    ("valid", "", "uncertain"),            # 说不清触发场景的有效降为存疑
+    ("valid", "", "C4"),                   # 说不清触发场景的有效降为 C4 提示
     ("invalid", "", "intercepted"),
-    ("uncertain", "", "uncertain"),
+    ("uncertain", "", "C4"),               # 旧格式的存疑按 C4
 ])
 def test_l3_groups(client, git_repo, verdict, scenario, group):
     admin = login(client)
@@ -297,7 +297,7 @@ def test_l3_groups(client, git_repo, verdict, scenario, group):
     issues = client.get(f"/api/tasks/{task_id}/issues", headers=admin).json()
     assert issues and {i["group"] for i in issues} == {group}
     stats = client.get(f"/api/tasks/{task_id}", headers=admin).json()["stats"]
-    assert stats["l3"]["shown"] == 0 and stats["l3"][group] == len(issues)
+    assert stats["l3"]["manual"] == 0 and stats["l3"][group] == len(issues)
     if group == "intercepted":
         assert stats["l3"]["intercept_rate"] == 1.0
         assert stats["review"]["audited"]["total"] == sum(i["audit"] for i in issues)

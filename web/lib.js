@@ -59,7 +59,8 @@ export const lines = (text) => text.split(/[\n,，]/).map((s) => s.trim()).filte
 export const STATUS = {
   pending: '排队中', running: '执行中', success: '成功', failed: '失败', cancelled: '已取消', skipped: '跳过',
   confirmed: '已确认', rejected: '已驳回', valid: '有效', uncertain: '存疑', invalid: '无效',
-  high: '严重', medium: '中等', low: '轻微', scheduled: '定时', common: '高发', rare: '偶发',
+  high: '严重', medium: '中等', low: '轻微', scheduled: '定时',
+  C1: 'C1 致命', C2: 'C2 严重', C3: 'C3 一般', C4: 'C4 提示', intercepted: '已拦截',
 };
 export const badge = (status) => h('span', { class: `badge ${status}` }, STATUS[status] || status);
 
@@ -91,8 +92,8 @@ export const pct = (v) => (v == null ? '-' : `${(v * 100).toFixed(0)}%`);
 
 // 按规则统计（evaluation.rule_stats）
 export const ruleTable = (rules) => table([
-  ['规则', (r) => h('code', {}, r.rule_id)], ['命中', (r) => r.hits], ['交给用户', (r) => r.shown],
-  ['存疑', (r) => r.uncertain], ['拦截', (r) => r.intercepted],
+  ['规则', (r) => h('code', {}, r.rule_id)], ['命中', (r) => r.hits], ['C1 / C2', (r) => `${r.C1} / ${r.C2}`],
+  ['C3 / C4', (r) => `${r.C3} / ${r.C4}`], ['拦截', (r) => r.intercepted],
   ['人工确认', (r) => r.confirmed], ['人工驳回', (r) => r.rejected], ['准确率', (r) => pct(r.precision)],
 ], rules, '暂无数据');
 

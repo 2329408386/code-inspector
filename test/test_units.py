@@ -81,9 +81,9 @@ def test_metrics():
     assert consistency([{"a", "b"}, {"a", "c"}]) == 1 / 3
     assert consistency([{"a"}]) is None
     issues = [
-        {"fingerprint": "1", "rule_ids": ["R1", "R2"], "review_decision": "confirmed", "verdict": "valid", "group": "shown"},
-        {"fingerprint": "2", "rule_ids": ["R1"], "review_decision": "rejected", "verdict": "valid", "group": "shown"},
-        {"fingerprint": "3", "rule_ids": ["R1"], "review_decision": None, "verdict": None, "group": "uncertain"},
+        {"fingerprint": "1", "rule_ids": ["R1", "R2"], "review_decision": "confirmed", "verdict": "valid", "group": "C2"},
+        {"fingerprint": "2", "rule_ids": ["R1"], "review_decision": "rejected", "verdict": "valid", "group": "C2"},
+        {"fingerprint": "3", "rule_ids": ["R1"], "review_decision": None, "verdict": None, "group": "C4"},
     ]
     stats = {s["rule_id"]: s for s in rule_stats(issues)}
     assert stats["R1"]["hits"] == 3 and stats["R1"]["precision"] == 0.5 and stats["R2"]["precision"] == 1.0
@@ -146,7 +146,7 @@ def test_parse_verdicts():
 
 
 def _issue(fp, rule, verdict=None, decision=None, reason=""):
-    group = {"valid": "shown", "invalid": "intercepted"}.get(verdict, "uncertain")
+    group = {"valid": "C2", "invalid": "intercepted"}.get(verdict, "C4")
     return {"fingerprint": fp, "rule_ids": [rule], "verdict": verdict, "group": group, "review_decision": decision,
             "review_reason": reason}
 
@@ -269,8 +269,8 @@ def test_parse_verdicts_requires_scenario():
            '{"fingerprint": "bb", "verdict": "valid", "scenario": "线程 A、B 同时 put", ' \
            '"evidence": [{"file": "A.java", "line": 5, "note": "put"}]}]}'
     result = parse_verdicts(text, {"aa", "bb"})
-    assert result["aa"]["verdict"] == "uncertain"
-    assert result["bb"]["verdict"] == "valid" and result["bb"]["scenario"] == "线程 A、B 同时 put"
+    assert (result["aa"]["verdict"], result["aa"]["level"]) == ("valid", "C4")      # 说不清触发场景的只作提示
+    assert result["bb"]["level"] == "C3" and result["bb"]["scenario"] == "线程 A、B 同时 put"   # 没给等级按 C3
 
 
 def test_funnel_and_rule_stats():
@@ -279,9 +279,9 @@ def test_funnel_and_rule_stats():
                 "audit": audit, "rule_ids": list(rules)}
 
     issues = [
-        issue("1", ["l1:pmd"], "shown", "confirmed"),
-        issue("2", ["l1:pmd", "l2:llm"], "shown", "rejected", rules=("R1", "R2")),
-        issue("3", ["l2:llm"], "uncertain", rules=("R2",)),
+        issue("1", ["l1:pmd"], "C1", "confirmed"),
+        issue("2", ["l1:pmd", "l2:llm"], "C2", "rejected", rules=("R1", "R2")),
+        issue("3", ["l2:llm"], "C4", rules=("R2",)),
         issue("4", ["l2:llm"], "intercepted", "confirmed", audit=True, rules=("R2",)),
         issue("5", ["l2:llm"], "intercepted", rules=("R2",)),
         issue("6", ["l1:pmd"], "existing"),
@@ -290,14 +290,16 @@ def test_funnel_and_rule_stats():
     assert s["l1"] == {"candidates": 5, "by_tool": {"pmd": 4, "semgrep": 1}, "issues": 2, "only": 1}
     assert s["l2"] == {"candidates": 6, "issues": 4, "only": 3}
     assert s["merged"] == {"issues": 6, "new": 5, "existing": 1, "both": 1}
-    assert s["l3"] == {"shown": 2, "uncertain": 1, "intercepted": 2, "intercept_rate": 0.4, "common": 0, "rare": 2}
-    assert s["review"]["shown"] == {"total": 2, "confirmed": 1, "rejected": 1, "precision": 0.5}
+    assert s["l3"] == {"C1": 1, "C2": 1, "C3": 0, "C4": 1, "manual": 2, "intercepted": 2, "intercept_rate": 0.4}
+    assert s["review"]["manual"] == {"total": 2, "confirmed": 1, "rejected": 1, "precision": 0.5}
     assert s["review"]["audited"] == {"total": 1, "confirmed": 1, "rejected": 0, "precision": 1.0}   # 误拦截 1 个
     assert s["confirmed_by"] == {"l1_only": 1, "l2_only": 1, "both": 0}
 
-    by_rule = {r["rule_id"]: r for r in rule_stats(issues)}
-    assert by_rule["R1"] == {"rule_id": "R1", "hits": 2, "shown": 2, "uncertain": 0, "intercepted": 0,
-                            "confirmed": 1, "rejected": 1, "precision": 0.5}
+    by_rule = {r["rule_id"]: r for r in rule_stats(issues, {"R2": "l2"})}
+    assert by_rule["R1"] == {"rule_id": "R1", "layer": "l1", "hits": 2, "C1": 1, "C2": 1, "C3": 0, "C4": 0,
+                            "intercepted": 0, "confirmed": 1, "rejected": 1, "manual": 2, "intercept_rate": 0.0,
+                            "precision": 0.5}
+    assert by_rule["R2"]["layer"] == "l2"
     assert by_rule["R2"]["hits"] == 4 and by_rule["R2"]["intercepted"] == 2
 
 
@@ -309,32 +311,52 @@ def test_describe_spotbugs():
     assert describe_spotbugs(item) == ("Bad A.f in A.m().", "")
 
 
-def test_parse_verdicts_rewrite_and_trigger():
+def test_parse_verdicts_rewrite_and_level():
     ev = '"evidence": [{"file": "A.java", "line": 3, "note": "入口"}]'
-    text = ('{"verdicts": [{"fingerprint": "aa", "verdict": "valid", "scenario": "s", "trigger": "COMMON", '
+    text = ('{"verdicts": [{"fingerprint": "aa", "verdict": "valid", "scenario": "s", "level": "c1", '
             f'"title": "标题", "description": "说明", "same_as": "bb", {ev}}}, '
             f'{{"fingerprint": "bb", "verdict": "valid", "scenario": "s", "same_as": "zz", {ev}}}, '
-            '{"fingerprint": "cc", "verdict": "invalid", "trigger": "common", "same_as": "cc"}, '
-            '{"fingerprint": "dd", "verdict": "valid", "scenario": "s"}, '
-            f'{{"fingerprint": "ee", "verdict": "valid", "scenario": "s", "trigger": "unlikely", "reason": "只在内存模型上成立", {ev}}}]}}')
+            '{"fingerprint": "cc", "verdict": "invalid", "level": "C1", "same_as": "cc"}, '
+            '{"fingerprint": "dd", "verdict": "valid", "scenario": "s", "level": "C1"}, '
+            f'{{"fingerprint": "ee", "verdict": "uncertain", "scenario": "s", "reason": "缺部署信息", {ev}}}]}}')
     r = parse_verdicts(text, {"aa", "bb", "cc", "dd", "ee"})
-    assert r["dd"]["verdict"] == "uncertain"                                 # 没有代码位置作证据
-    assert (r["ee"]["verdict"], r["ee"]["reason"], r["ee"]["trigger"]) == ("uncertain", "几乎不触发：只在内存模型上成立", None)
-    assert (r["aa"]["trigger"], r["aa"]["title"], r["aa"]["same_as"]) == ("common", "标题", "bb")
-    assert r["bb"]["trigger"] == "rare" and r["bb"]["same_as"] == ""      # 缺省偶发；指向本批之外的忽略
-    assert r["cc"]["trigger"] is None and r["cc"]["same_as"] == ""        # 无效的不带严重程度；不能指向自己
+    assert (r["dd"]["verdict"], r["dd"]["level"]) == ("valid", "C4")      # 没有代码位置作证据：只作提示
+    assert (r["ee"]["verdict"], r["ee"]["level"]) == ("valid", "C4")      # 旧格式的存疑
+    assert (r["aa"]["level"], r["aa"]["title"], r["aa"]["same_as"]) == ("C1", "标题", "bb")
+    assert r["bb"]["level"] == "C3" and r["bb"]["same_as"] == ""          # 缺省 C3；指向本批之外的忽略
+    assert r["cc"]["level"] is None and r["cc"]["same_as"] == ""          # 无效的不带等级；不能指向自己
+
+
+def test_level_rules():
+    from src.engine.l3_judge import apply_level_rules
+    from src.model.topic import LevelRule
+
+    def issue(fp, verdict="valid", level="C3", category="lock-usage", file="a/job/A.java"):
+        return Issue(fingerprint=fp, topic="t", category=category, file=file, line=1, title="持锁时等待设备回复",
+                     rule_ids=["L2-LOCK-USAGE"], verdict=verdict, level=level)
+
+    topic = type("T", (), {"level_rules": [
+        LevelRule(id="LV-EMPTY", level="C1"),                                     # 没有条件：不生效
+        LevelRule(id="LV-JOB-LOCK", level="C1", categories=["lock-usage"], paths=["/job/"]),
+        LevelRule(id="LV-WAIT", level="C2", keywords=["等待"]),
+    ]})()
+    issues = [issue("a"), issue("b", file="b/dev/B.java"), issue("c", verdict="invalid", level=None),
+              issue("d", category="visibility", file="x.java")]
+    issues[3].title = "标志没有 volatile"
+    assert apply_level_rules(issues, {"t": topic}) == 2
+    assert [(i.level, i.level_rule) for i in issues] == [("C1", "LV-JOB-LOCK"), ("C2", "LV-WAIT"), (None, ""), ("C3", "")]
 
 
 def test_merge_same_cause():
-    def issue(fp, verdict, trigger=None, line=1):
+    def issue(fp, verdict, level=None, line=1):
         return Issue(fingerprint=fp, topic="t", category="c", file="A.java", line=line, method=f"m{fp}", title=fp,
-                     rule_ids=[f"R{fp}"], sources=[f"l2:{fp}"], verdict=verdict, trigger=trigger)
+                     rule_ids=[f"R{fp}"], sources=[f"l2:{fp}"], verdict=verdict, level=level)
 
-    issues = [issue("b", "valid", "common", 5), issue("a", "uncertain", line=9), issue("c", "invalid")]
+    issues = [issue("b", "valid", "C1", 5), issue("a", "valid", "C3", line=9), issue("c", "invalid")]
     assert merge_same_cause(issues, {"b": "a"}) == 1
     assert [i.fingerprint for i in issues] == ["a", "c"]                   # 保留指纹最小的
     keep = issues[0]
-    assert (keep.verdict, keep.trigger) == ("valid", "common")               # 结论取最严重的
+    assert (keep.verdict, keep.level) == ("valid", "C1")                     # 结论取最严重的
     assert keep.duplicates == [{"fingerprint": "b", "file": "A.java", "line": 5, "method": "mb", "title": "b"}]
     assert keep.rule_ids == ["Ra", "Rb"] and keep.sources == ["l2:a", "l2:b"]
     assert merge_same_cause(issues, {}) == 0
@@ -358,12 +380,12 @@ def test_rates():
         return {"sources": sources, "group": group, "review_decision": decision}
 
     issues = [
-        issue(["l1:spotbugs"], "intercepted"), issue(["l1:pmd", "l2:llm"], "shown", "rejected"),
-        issue(["l2:llm"], "shown"), issue(["l2:llm"], "intercepted"), issue(["l2:llm"], "uncertain"),
+        issue(["l1:spotbugs"], "intercepted"), issue(["l1:pmd", "l2:llm"], "C1", "rejected"),
+        issue(["l2:llm"], "C2"), issue(["l2:llm"], "intercepted"), issue(["l2:llm"], "C3"),
         issue(["l1:pmd"], "existing"),                                   # 存量不计
     ]
     r = rates(issues)
     assert (r["l1_found"], r["l1_intercepted"], r["l1_intercept"]) == (2, 1, 0.5)
     assert (r["l2_found"], r["l2_intercepted"], r["l2_intercept"]) == (4, 1, 0.25)
-    assert (r["shown"], r["rejected"], r["valid"]) == (2, 1, 0.5)      # 未判断的算有效
+    assert (r["manual"], r["rejected"], r["valid"]) == (2, 1, 0.5)     # 只看 C1、C2；未判断的算有效
     assert rates([])["valid"] is None

@@ -5,8 +5,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-Verdict = Literal["valid", "uncertain", "invalid"]
-Trigger = Literal["common", "rare"]   # L3 给出的触发难度：高发 / 偶发
+from .topic import Level
+
+Verdict = Literal["valid", "uncertain", "invalid"]   # uncertain 只出现在旧数据中，现在按 C4 处理
 
 TaskStatus = Literal["pending", "running", "success", "failed", "cancelled"]
 
@@ -73,7 +74,8 @@ class Issue(BaseModel):
     scenario: str = ""                # L3 给出的触发场景与后果（判为有效时必填）
     fix: str = ""
     verdict_model: str = ""
-    trigger: Trigger | None = None    # L3 判为有效时给出：common 高发（正常使用就会触发）/ rare 偶发
+    level: Level | None = None        # 等级 C1 致命 / C2 严重 / C3 一般 / C4 提示；被拦截的为空
+    level_rule: str = ""              # 等级来自哪条分级规则（为空表示 L3 给出）
     # L3 改写标题和说明后，保留 L1 / L2 的原始标题和说明：{"title": ..., "reason": ...}
     original: dict[str, str] = Field(default_factory=dict)
     # L3 认定为同一根因、合并进来的其它问题：[{fingerprint, file, line, method, title}]

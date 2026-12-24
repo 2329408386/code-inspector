@@ -10,6 +10,14 @@ from .deps import CurrentUser, RuntimeDep
 router = APIRouter()
 
 
+def rule_layers(runtime) -> dict[str, str]:
+    """当前配置中各规则所属的层：规则 id → l1 / l2。"""
+    layers = {}
+    for topic in runtime.configs.snapshot().topics.values():
+        layers.update({r.id: "l1" for r in topic.l1_rules} | {r.id: "l2" for r in topic.l2_rules})
+    return layers
+
+
 @router.get("/stats")
 def stats(_: CurrentUser, runtime: RuntimeDep, repo: str = "", limit: int = Query(20, ge=1, le=200)) -> dict:
     tasks = [t for t in runtime.tasks.list(limit=1000)
@@ -23,7 +31,7 @@ def stats(_: CurrentUser, runtime: RuntimeDep, repo: str = "", limit: int = Quer
     return {
         "tasks": len(ids),
         "funnel": evaluation.funnel(unique, runtime.findings.candidate_counts(ids)),
-        "rules": evaluation.rule_stats(unique),
+        "rules": evaluation.rule_stats(unique, rule_layers(runtime)),
         "cost": runtime.findings.call_stats(ids),
     }
 

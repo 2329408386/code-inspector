@@ -45,6 +45,44 @@ class L2Rule(Rule):
     languages: list[str] = Field(default_factory=lambda: ["java"])
 
 
+Level = Literal["C1", "C2", "C3", "C4"]
+LEVELS: tuple[str, ...] = ("C1", "C2", "C3", "C4")
+
+# 等级定义：写进 L3 提示词，L3 按它给每个有效问题定级；可在配置中心按业务修改
+DEFAULT_LEVELS = {
+    "C1": "致命：正常使用就会触发，导致服务挂死 / 死锁、数据不可逆地损坏或丢失且没有补偿",
+    "C2": "严重：特定时序或负载下触发，导致数据错误、状态损坏、静默丢失、线程卡住，但有兜底或可人工恢复",
+    "C3": "一般：问题成立，但影响小、概率低或能自行恢复",
+    "C4": "提示：隐患或证据不足——依赖部署方式 / 运行时配置、入口在仓库之外，或几乎不会触发",
+}
+
+
+class LevelRule(BaseModel):
+    """分级规则：按业务指定“哪类问题是什么等级”。L3 判为有效后按顺序匹配，第一条命中的覆盖 L3 给的等级。
+    各条件之间是“且”，同一条件内是“或”；条件全空的规则不生效。"""
+
+    id: str
+    level: Level
+    note: str = ""                                    # 说明：为什么是这个等级
+    categories: list[str] = Field(default_factory=list)   # 问题类别
+    rule_ids: list[str] = Field(default_factory=list)     # 发现它的 L1 / L2 规则
+    keywords: list[str] = Field(default_factory=list)     # 标题、说明、L3 结论中出现任一关键字
+    paths: list[str] = Field(default_factory=list)        # 文件路径包含任一片段
+    enabled: bool = True
+
+    def matches(self, issue) -> bool:
+        if not self.enabled or not (self.categories or self.rule_ids or self.keywords or self.paths):
+            return False
+        text = " ".join([issue.title, issue.reason, issue.verdict_reason, issue.scenario])
+        checks = [
+            not self.categories or issue.category in self.categories,
+            not self.rule_ids or bool(set(issue.rule_ids) & set(self.rule_ids)),
+            not self.keywords or any(k in text for k in self.keywords),
+            not self.paths or any(p in issue.file for p in self.paths),
+        ]
+        return all(checks)
+
+
 class Prompts(BaseModel):
     l2_scan: str                   # Jinja2 模板，可用变量见 engine/l2_scan.py
     l3_judge: str = ""
@@ -63,11 +101,17 @@ class Topic(BaseModel):
     prefilter: dict[str, list[str]] = Field(default_factory=dict)   # 语言 → 关键字；为空表示不预筛
     l1_rules: list[L1Rule] = Field(default_factory=list)
     l2_rules: list[L2Rule] = Field(default_factory=list)
+    levels: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_LEVELS))   # 等级 → 定义
+    level_rules: list[LevelRule] = Field(default_factory=list)
     prompts: Prompts
 
     @model_validator(mode="after")
     def _unique_ids(self) -> Topic:
-        ids = [r.id for r in self.l1_rules] + [r.id for r in self.l2_rules]
+        missing = [level for level in LEVELS if not self.levels.get(level, "").strip()]
+        if missing:
+            raise ValueError(f"缺少等级定义：{', '.join(missing)}")
+        self.levels = {level: self.levels[level] for level in LEVELS}
+        ids = [r.id for r in self.l1_rules] + [r.id for r in self.l2_rules] + [r.id for r in self.level_rules]
         dup = sorted({i for i in ids if ids.count(i) > 1})
         if dup:
             raise ValueError(f"规则 id 重复：{', '.join(dup)}")

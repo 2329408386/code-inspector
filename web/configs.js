@@ -1,5 +1,5 @@
 // 配置中心：代码仓、检查主题、模型，都用表单编辑。登录用户只读，管理员可新建、保存、删除。
-import { api, h, isAdmin, lines, modal, pageHead, toast } from './lib.js';
+import { api, badge, h, isAdmin, lines, modal, pageHead, toast } from './lib.js';
 
 let currentKind = 'repo';
 
@@ -170,6 +170,20 @@ const L2_FIELDS = [
   { key: 'hint', label: '提示', type: 'textarea', rows: 2 },
 ];
 
+const LEVEL_OPTIONS = [['C1', 'C1 致命'], ['C2', 'C2 严重'], ['C3', 'C3 一般'], ['C4', 'C4 提示']];
+const LEVEL_RULE_FIELDS = [
+  { key: 'id', label: '规则 id', required: true, placeholder: '如 LV-DEADLOCK' },
+  { key: 'level', label: '等级', type: 'select', options: LEVEL_OPTIONS },
+  { key: 'note', label: '说明', type: 'textarea', rows: 2, placeholder: '为什么定这个等级，如：设备动作丢失会导致晶圆报废' },
+  { key: 'categories', label: '问题类别', type: 'lines', rows: 2, hint: '每行一个，如 lock-usage、check-then-act；留空不限' },
+  { key: 'rule_ids', label: '发现它的规则', type: 'lines', rows: 2, hint: 'L1 / L2 规则 id，每行一个；留空不限' },
+  { key: 'keywords', label: '关键字', type: 'lines', rows: 2, hint: '标题、说明、L3 结论或触发场景中出现任一即命中，如 死锁、晶圆、DiscardOldest' },
+  { key: 'paths', label: '文件路径', type: 'lines', rows: 2, hint: '路径包含任一片段即命中，如 /job/impl/' },
+];
+const LEVEL_HELP = 'L3 判为有效后，按顺序匹配下面的规则，第一条命中的覆盖 L3 给的等级（不同条件之间是“且”，同一条件的多行是“或”）。一般只有 C1、C2 需要人工确认。';
+const conditions = (r) => [['类别', r.categories], ['规则', r.rule_ids], ['关键字', r.keywords], ['路径', r.paths]]
+  .filter(([, v]) => v?.length).map(([k, v]) => `${k}：${v.join(' / ')}`).join('；') || '（未设条件，不生效）';
+
 // 规则表：每行一条，勾选启用；添加、编辑在弹窗中进行（新规则放在最前面并高亮）；可按 id / 名称搜索
 function ruleTable(title, rules, defs, columns, readonly) {
   const wrap = h('div', { class: 'rules' });
@@ -240,6 +254,11 @@ function topicForm(body, readonly) {
     ['规则 id', (r) => h('code', {}, r.id || '')], ['名称', (r) => r.name], ['类别', (r) => r.category],
     ['严重度', (r) => SEVERITY_TEXT[r.severity] || ''],
   ], readonly);
+  const levels = form(LEVEL_OPTIONS.map(([key, label]) => ({ key, label: `${label}的定义`, type: 'textarea', rows: 2 })),
+    body.levels || {}, readonly);
+  const levelRules = ruleTable('分级规则', (body.level_rules = (body.level_rules || []).map((r) => ({ ...r }))), LEVEL_RULE_FIELDS, [
+    ['规则 id', (r) => h('code', {}, r.id || '')], ['等级', (r) => badge(r.level)], ['条件', conditions], ['说明', (r) => r.note],
+  ], readonly);
   const attrsText = Object.entries(body.attrs || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
   const advanced = form([
     { key: 'attrs', label: 'L2 额外输出字段', type: 'textarea', rows: 3, hint: '每行“字段名: 说明”，L2 会在结果的 attrs 中输出这些字段。' },
@@ -248,13 +267,15 @@ function topicForm(body, readonly) {
   ], { attrs: attrsText, ...body.prompts }, readonly);
   return {
     el: h('div', {}, basics.el, prefilter.el, l1.el, l2.el,
+      h('details', { class: 'advanced', open: (body.level_rules || []).length > 0 },
+        h('summary', {}, '问题分级：等级定义与分级规则'), h('p', { class: 'muted small' }, LEVEL_HELP), levels.el, levelRules.el),
       h('details', { class: 'advanced' }, h('summary', {}, '高级：输出字段与提示词'), advanced.el)),
     read: () => {
       l1.commit();
       l2.commit();
       const adv = advanced.read();
       return {
-        ...body, ...basics.read(), languages, prefilter: prefilter.read(),
+        ...body, ...basics.read(), languages, prefilter: prefilter.read(), levels: levels.read(),
         // 每行“字段名: 说明”，说明里可以有逗号，只按换行分
         attrs: Object.fromEntries(adv.attrs.split('\n').filter((line) => line.trim())
           .map((line) => line.split(/[:：]/)).map(([k, ...v]) => [k.trim(), v.join(':').trim()])),

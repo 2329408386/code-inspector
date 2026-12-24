@@ -9,7 +9,7 @@ let filter = null;
 export const RATE_SERIES = [
   { key: 'l1_intercept', name: 'L1 拦截率', color: 'var(--series-1)', detail: (p) => `${p.l1_intercepted} / ${p.l1_found}` },
   { key: 'l2_intercept', name: 'L2 拦截率', color: 'var(--series-2)', detail: (p) => `${p.l2_intercepted} / ${p.l2_found}` },
-  { key: 'valid', name: '有效率', color: 'var(--series-3)', detail: (p) => `${p.shown - p.rejected} / ${p.shown}` },
+  { key: 'valid', name: '有效率', color: 'var(--series-3)', detail: (p) => `${p.manual - p.rejected} / ${p.manual}` },
 ];
 
 // 横轴刻度：跨天时显示日期，同一天内显示时间

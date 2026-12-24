@@ -456,12 +456,18 @@ class TaskStore:
 _JSON_FIELDS = ("rule_ids", "sources", "attrs", "evidence", "original", "duplicates")
 
 
+LEVEL_GROUPS = ("C1", "C2", "C3", "C4")
+MANUAL_GROUPS = ("C1", "C2")          # 需要人工确认的等级
+
+
 def group(issue: dict) -> str:
-    """问题的去向：shown 交给用户（L3 判为有效）；uncertain 存疑（含 L3 未判出）；
+    """问题的去向：C1–C4 交给用户的等级（L3 未判出、旧数据中的存疑归入 C4）；
     intercepted 被 L3 拦截；existing 增量扫描中上次全量已报出。"""
     if issue["existing"]:
         return "existing"
-    return {"valid": "shown", "invalid": "intercepted"}.get(issue["verdict"], "uncertain")
+    if issue["verdict"] == "invalid":
+        return "intercepted"
+    return issue.get("level") or "C4"
 
 
 def audited(issue: dict) -> bool:
@@ -486,13 +492,13 @@ class FindingStore:
             )
             conn.executemany(
                 """INSERT INTO issues (task_id, fingerprint, topic, category, file, line, method, title, reason,
-                   rule_ids, sources, attrs, verdict, verdict_reason, evidence, scenario, fix, verdict_model, trigger,
-                   original, duplicates, existing)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   rule_ids, sources, attrs, verdict, verdict_reason, evidence, scenario, fix, verdict_model, level,
+                   level_rule, original, duplicates, existing)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [(task_id, i.fingerprint, i.topic, i.category, i.file, i.line, i.method, i.title, i.reason,
                   json.dumps(i.rule_ids), json.dumps(i.sources), json.dumps(i.attrs, ensure_ascii=False),
                   i.verdict, i.verdict_reason, json.dumps(i.evidence, ensure_ascii=False), i.scenario, i.fix,
-                  i.verdict_model, i.trigger, json.dumps(i.original, ensure_ascii=False),
+                  i.verdict_model, i.level, i.level_rule, json.dumps(i.original, ensure_ascii=False),
                   json.dumps(i.duplicates, ensure_ascii=False), int(i.existing)) for i in issues],
             )
 
