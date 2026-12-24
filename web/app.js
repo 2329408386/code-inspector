@@ -99,6 +99,7 @@ function renderHeader() {
 }
 
 async function route() {
+  document.querySelectorAll('.modal-overlay').forEach((m) => m.remove());     // 换页时关掉上一页的弹窗
   const [name = 'tasks', ...args] = location.hash.replace(/^#\/?/, '').split('/');
   if (!state.user && name !== 'login') {
     location.hash = '#/login';

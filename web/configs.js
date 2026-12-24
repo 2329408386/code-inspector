@@ -394,7 +394,7 @@ export async function render(view) {
         const res = await api('/api/configs/topic-rules/import', { method: 'POST', body: { text: text.value, current: content.read(), repair: repair.checked } });
         parsed = res.rules;
         const total = Object.values(res.rules).reduce((n, list) => n + list.length, 0);
-        preview.replaceChildren(
+        preview.replaceChildren(...[
           res.repaired && h('div', { class: 'notice' }, '原内容格式不对，已由 L2 模型改写成正确格式，请核对下面的规则后再合并。'),
           res.errors.length > 0 && h('div', { class: 'bad-text small' }, h('b', {}, `${res.errors.length} 处无法导入（这些规则会被跳过）：`),
             h('ul', {}, res.errors.slice(0, 20).map((e) => h('li', {}, e)))),
@@ -404,7 +404,7 @@ export async function render(view) {
             d.updated.length > 0 && h('div', { class: 'small' }, h('span', { class: 'badge warn' }, `更新 ${d.updated.length}`), ' ', d.updated.join('、')),
             d.unchanged.length > 0 && h('div', { class: 'small muted' }, `不变 ${d.unchanged.length} 条`)))),
           total ? h('details', { class: 'evidence' }, h('summary', {}, '查看解析后的规则'),
-            h('pre', { class: 'code small' }, JSON.stringify(res.rules, null, 2))) : h('p', { class: 'muted' }, '没有可导入的规则'));
+            h('pre', { class: 'code small' }, JSON.stringify(res.rules, null, 2))) : h('p', { class: 'muted' }, '没有可导入的规则')].filter(Boolean));
       } catch (err) {
         parsed = null;
         preview.replaceChildren(h('div', { class: 'bad-text small' }, err.message));

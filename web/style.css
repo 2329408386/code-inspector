@@ -295,7 +295,7 @@ table.keys tbody tr:hover td { background: none; }
 .layer-tag { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: #e8f1fc; color: #1f5fae; flex-shrink: 0; }
 .layer-tag.l2 { background: #fdeee4; color: #a8501f; }
 .stack { display: flex; gap: 2px; height: 14px; }
-.stack .seg { border: 0; padding: 0; min-width: 4px; cursor: pointer; height: 100%; }
+.stack .seg { border: 0; padding: 0; min-width: 4px; cursor: pointer; height: 100%; border-radius: 0; box-shadow: none; }
 .stack .seg:first-child { border-radius: 4px 0 0 4px; }
 .stack .seg:last-child { border-radius: 0 4px 4px 0; }
 .stack .seg:only-child { border-radius: 4px; }
