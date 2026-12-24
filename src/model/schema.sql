@@ -187,3 +187,7 @@ ALTER TABLE tasks ADD COLUMN l2_style TEXT NOT NULL DEFAULT 'rules';
 -- 任务名称（未填时自动生成）；任务选择参与的模型（层 → 模型名列表，空表示全部）
 ALTER TABLE tasks ADD COLUMN name TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN models TEXT NOT NULL DEFAULT '{}';
+
+-- @migration 012_l2_passes
+-- L2 扫描次数（同一批切片独立扫 N 次取合集）；老任务按 1 次
+ALTER TABLE tasks ADD COLUMN l2_passes INTEGER NOT NULL DEFAULT 1;

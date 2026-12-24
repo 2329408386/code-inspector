@@ -164,17 +164,6 @@ details.advanced summary, details.card summary, details.section summary { cursor
 details.advanced .form { margin-top: 12px; }
 .actions { margin-top: 16px; }
 
-/* 新建扫描 */
-.task-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 18px; }
-.task-form .span-2 { grid-column: span 2; }
-.task-form .span-4 { grid-column: 1 / -1; }
-.task-form input:not([type=checkbox]), .task-form select, .task-form textarea { width: 100%; }
-.schedule label.check { flex-shrink: 0; }
-.schedule { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 14px; background: var(--tint);
-            border: 1px dashed var(--line); border-radius: 12px; }
-.schedule input[type=datetime-local] { width: auto; }
-.form-foot { display: flex; align-items: center; gap: 14px; margin-top: 18px; }
-
 /* ---------------------------------------------------------------- 任务详情 */
 .info-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px 28px; }
 .info-grid > div { min-width: 0; overflow-wrap: anywhere; }
@@ -238,7 +227,7 @@ button.ok:hover { background: var(--ok-soft); }
 .tooltip .t-row b { margin-left: auto; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 960px) {
-  .funnel, .info-grid, .task-form, .grid-2 { grid-template-columns: 1fr 1fr; }
+  .funnel, .info-grid, .grid-2 { grid-template-columns: 1fr 1fr; }
   .layout { grid-template-columns: 1fr; }
 }
 table.keys td { padding: 6px 8px 6px 0; border: 0; vertical-align: middle; }
@@ -266,18 +255,6 @@ table.keys tbody tr:hover td { background: none; }
 /* 新建任务：主题版本、预估耗时 */
 .topic-pick { display: inline-flex; align-items: center; gap: 6px; }
 .topic-pick select.version { width: auto !important; max-width: 260px; font-size: 12px; padding: 2px 6px; }
-.task-form .row select, .task-form .row input { width: auto; }
-.task-form .row input[type=number] { width: 130px; }
-.estimate { border: 1px dashed var(--line); border-radius: 10px; padding: 12px 14px; background: #fbfcfd; }
-.estimate-head { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
-.estimate-head b { color: var(--ink); font-size: 14px; }
-.estimate-bars { display: grid; gap: 5px; }
-.estimate-row { display: grid; grid-template-columns: 96px 1fr 80px minmax(0, 1.4fr); gap: 10px; align-items: center; }
-.estimate-name { color: var(--ink); }
-.estimate-bar { height: 8px; background: #eef1f4; border-radius: 4px; overflow: hidden; }
-.estimate-bar i { display: block; height: 100%; background: var(--series-1); border-radius: 4px; }
-.estimate-val { text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
-.estimate-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .version-note { width: 260px; }
 .warn-text { color: var(--warn); }
 
@@ -360,3 +337,72 @@ table.keys tbody tr:hover td { background: none; }
 .page-tabs button:hover { color: var(--ink); background: none; }
 .page-tabs button.active { color: var(--primary-strong); border-bottom-color: var(--primary); font-weight: 600; }
 .rb-more { margin: 10px auto 2px; display: block; border-radius: 999px; padding: 5px 16px; font-size: 13px; }
+
+/* 新建任务表单：左侧分组填写，右侧固定的摘要（预估、夜间扫描、开始按钮） */
+.tf { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 22px; align-items: start; }
+.tf-main { display: grid; gap: 14px; min-width: 0; }
+.tf-group { border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px 18px; background: var(--surface); }
+.tf-group-head, .tf-advanced summary { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; color: var(--ink); }
+.tf-advanced summary { margin: 0; cursor: pointer; list-style: none; }
+.tf-advanced summary::-webkit-details-marker { display: none; }
+.tf-advanced[open] summary { margin-bottom: 14px; }
+.tf-advanced { background: var(--tint); }
+.tf-advanced[open] .tf-no { transform: rotate(45deg); }
+.tf-no { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; flex-shrink: 0;
+  background: var(--primary-soft); color: var(--primary-strong); font-size: 12px; font-weight: 700; transition: transform .15s; }
+.tf-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+.tf-field { gap: 6px; min-width: 0; }
+.tf-field[hidden] { display: none; }
+.tf-wide { grid-column: 1 / -1; }
+.tf-label { color: var(--ink-2); font-weight: 500; font-size: 13px; }
+.tf-field .hint { font-size: 12px; color: var(--muted); }
+.tf input:not([type=checkbox]), .tf select, .tf textarea { width: 100%; }
+.tf .row select, .tf .row input { width: auto; }
+.tf .row input[type=number] { width: 130px; }
+
+/* 分段按钮 */
+.seg-ctl { display: inline-flex; background: #eef2f4; border-radius: 10px; padding: 3px; gap: 2px; width: fit-content; max-width: 100%; flex-wrap: wrap; }
+.seg-ctl button { border: 0; background: none; box-shadow: none; padding: 6px 14px; border-radius: 8px; color: var(--muted); font-size: 13px; }
+.seg-ctl button:hover { color: var(--ink); background: none; }
+.seg-ctl button.active { background: #fff; color: var(--primary-strong); font-weight: 600; box-shadow: 0 1px 3px rgba(16, 42, 52, .12); }
+
+/* 选项卡片 */
+.choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.choice { text-align: left; display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 10px;
+  border: 1px solid var(--line); background: #fff; box-shadow: none; white-space: normal; }
+.choice:hover { border-color: #b9d9d3; background: #fff; }
+.choice.active { border-color: var(--primary); background: var(--primary-soft); box-shadow: 0 0 0 3px rgba(15,155,142,.10); }
+.choice-title { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--ink); }
+.choice-desc { font-size: 12px; color: var(--muted); line-height: 1.5; }
+.choice .radio { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #c3ced5; flex-shrink: 0; }
+.choice.active .radio { border-color: var(--primary); background: radial-gradient(var(--primary) 0 3px, #fff 3.5px); }
+
+/* 右侧摘要 */
+.tf-aside { position: sticky; top: 76px; }
+.tf-aside-card { border: 1px solid var(--line); border-radius: 12px; padding: 18px; background: linear-gradient(180deg, var(--tint), #fff);
+  display: grid; gap: 16px; }
+.estimate-label { font-size: 12.5px; color: var(--muted); }
+.estimate-total { font-size: 26px; font-weight: 700; color: var(--ink); margin: 2px 0; letter-spacing: -.3px; }
+.estimate-scope { font-size: 12.5px; color: var(--ink-2); margin-bottom: 12px; }
+.estimate-bars { display: grid; gap: 9px; }
+.estimate-row { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; font-size: 12.5px; }
+.estimate-name { color: var(--ink-2); }
+.estimate-val { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 500; }
+.estimate-bar { grid-column: 1 / -1; height: 5px; background: #e8eef1; border-radius: 3px; overflow: hidden; }
+.estimate-bar i { display: block; height: 100%; background: var(--series-1); border-radius: 3px; }
+.estimate-note { grid-column: 1 / -1; color: var(--faint); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.estimate-basis { margin-top: 10px; font-size: 11.5px; color: var(--faint); }
+.schedule { display: grid; gap: 8px; padding-top: 14px; border-top: 1px dashed var(--line); }
+.schedule label.check { align-items: flex-start; flex-wrap: wrap; gap: 4px 8px; }
+.schedule label.check .muted { flex-basis: 100%; padding-left: 22px; }
+.schedule-detail { display: grid; gap: 8px; }
+.schedule-detail[hidden] { display: none; }
+.schedule-detail .row { flex-wrap: wrap; gap: 6px; }
+button.primary.big { width: 100%; padding: 11px 16px; font-size: 15px; }
+@media (max-width: 1080px) {
+  .tf { grid-template-columns: 1fr; }
+  .tf-aside { position: static; }
+}
+@media (max-width: 720px) {
+  .tf-grid, .choices { grid-template-columns: 1fr; }
+}

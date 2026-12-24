@@ -151,6 +151,8 @@ class L2Stage(Stage):
         else:
             jobs = [(s, s.l2_rules[i:i + L2_RULES_PER_CALL]) for s in ctx.slices
                     for i in range(0, len(s.l2_rules), L2_RULES_PER_CALL)]
+        passes = max(1, ctx.task.l2_passes)
+        jobs = jobs * passes           # 扫 N 次：同样的调用独立做 N 遍，结果取合集（去重阶段合并同一问题）
         found: list[Candidate] = []
         failed = 0
         tick = ctx.counter("l2", len(jobs))
@@ -165,7 +167,8 @@ class L2Stage(Stage):
         ctx.candidates += found
         if failed == len(jobs):
             raise RuntimeError(f"L2 的 {failed} 次调用全部失败，详见模型调用记录")
-        return f"{len(jobs)} 次调用，失败 {failed} 次，发现 {len(found)} 条"
+        times = f"扫描 {passes} 次共 " if passes > 1 else ""
+        return f"{times}{len(jobs)} 次调用，失败 {failed} 次，发现 {len(found)} 条"
 
     def _scan(self, ctx: Context, index: int, piece: Slice, rules: list[L2Rule]) -> list[Candidate] | None:
         """扫描一个切片的一组规则；失败返回 None（单次失败不影响整体）。"""

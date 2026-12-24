@@ -61,6 +61,7 @@ class Task(BaseModel):
     # 参与的模型：层（l2 / l3）→ 模型名列表；某层不填表示该层所有模型都参与
     models: dict[str, list[str]] = Field(default_factory=dict)
     l2_style: L2Style = "rules"
+    l2_passes: int = 1              # L2 扫描次数：同一批切片独立扫 N 次取合集（去重阶段合并），提高检出率
     # 检查主题的版本：主题名 → 配置版本号；不在其中的主题用任务创建时的最新版本
     topic_revisions: dict[str, int] = Field(default_factory=dict)
     slicing: Slicing = Field(default_factory=lambda: Slicing())

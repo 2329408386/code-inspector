@@ -33,6 +33,7 @@ class History:
     stages: dict[str, float]                       # 阶段 → 耗时（秒）
     calls: dict[str, dict] = field(default_factory=dict)   # 层 → {calls, duration}
     issues: int = 0
+    l2_passes: int = 1                             # L2 扫了几次（L2 每行耗时按总扫描行数算）
 
 
 def rates(history: list[History]) -> tuple[dict[str, float], int]:
@@ -45,7 +46,7 @@ def rates(history: list[History]) -> tuple[dict[str, float], int]:
         r["prepare"] = median(prepare)
     if l1 := [(h.stages["l1"], h.lines) for h in usable if "l1" in h.stages]:
         r["l1_per_line"] = sum(t for t, _ in l1) / sum(n for _, n in l1)
-    l2 = [(h.calls["l2"], h.lines) for h in usable if h.calls.get("l2", {}).get("calls")]
+    l2 = [(h.calls["l2"], h.lines * h.l2_passes) for h in usable if h.calls.get("l2", {}).get("calls")]
     if l2:
         r["l2_per_line"] = max(0.01, sum(c["duration"] - CALL_OVERHEAD * c["calls"] for c, _ in l2) / sum(n for _, n in l2))
     r["issues_per_kline"] = sum(h.issues for h in usable) / sum(h.lines for h in usable) * 1000 or DEFAULTS["issues_per_kline"]
@@ -76,21 +77,23 @@ def slice_count(lines: dict[str, int], slicing: Slicing) -> int:
 
 
 def estimate(sizes: dict[str, int], slicing: Slicing, *, run_l1: bool, run_l2: bool, l2_topics: int,
-             capacity: dict[str, int], history: list[History]) -> dict:
+             l2_passes: int = 1, capacity: dict[str, int], history: list[History]) -> dict:
     """sizes 为扫描范围内源文件 → 字节数。返回各阶段预估秒数与依据。"""
     r, used = rates(history)
     lines = {path: max(1, round(size / r["bytes_per_line"])) for path, size in sizes.items()}
     total_lines = sum(lines.values())
     slices = slice_count(lines, slicing) * l2_topics if run_l2 else 0
+    calls = slices * l2_passes
     issues = total_lines / 1000 * r["issues_per_kline"]
     batches = math.ceil(issues / r["issues_per_batch"]) if issues else 0
     cap_l2, cap_l3 = max(1, capacity.get("l2", 1)), max(1, capacity.get("l3", 1))
-    l2_rounds = math.ceil(slices / cap_l2) if slices else 0
+    l2_rounds = math.ceil(calls / cap_l2) if calls else 0
+    l2_note = f"{slices} 片 × {l2_passes} 次 = {calls} 次调用" if l2_passes > 1 else f"{calls} 次调用"
     stages = [
         ("prepare", "准备代码", r["prepare"], "克隆 / 更新代码、检出"),
         ("l1", "L1 工具扫描", total_lines * r["l1_per_line"] if run_l1 else 0, "按每行耗时（含编译）"),
-        ("l2", "L2 LLM 直扫", (slices * CALL_OVERHEAD + total_lines * l2_topics * r["l2_per_line"]) / cap_l2 if run_l2 else 0,
-         f"{slices} 次调用，并发 {cap_l2}，约 {l2_rounds} 轮"),
+        ("l2", "L2 LLM 直扫", l2_passes * (slices * CALL_OVERHEAD + total_lines * l2_topics * r["l2_per_line"]) / cap_l2
+         if run_l2 else 0, f"{l2_note}，并发 {cap_l2}，约 {l2_rounds} 轮"),
         ("dedup", "归一去重", 5, ""),
         ("l3", "L3 判别", batches * r["l3_call"] / cap_l3, f"约 {round(issues)} 个问题、{batches} 次会话，并发 {cap_l3}"),
     ]

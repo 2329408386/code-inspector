@@ -587,3 +587,14 @@ def test_pool_activity():
     pool.detach("t1")
     assert pool.activity()["m"] == {"tasks": ["t2"], "calls": 0}
     assert ModelRoute(name="d").reasoning_effort == "high"
+
+
+def test_estimate_l2_passes():
+    from src.engine.estimate import estimate
+    from src.model.task import Slicing
+
+    sizes = {"a/A.java": 3800, "a/B.java": 3800}
+    one = estimate(sizes, Slicing(), run_l1=False, run_l2=True, l2_topics=1, l2_passes=1, capacity={"l2": 1}, history=[])
+    two = estimate(sizes, Slicing(), run_l1=False, run_l2=True, l2_topics=1, l2_passes=2, capacity={"l2": 1}, history=[])
+    l2 = lambda r: next(s for s in r["stages"] if s["stage"] == "l2")
+    assert abs(l2(two)["seconds"] - 2 * l2(one)["seconds"]) <= 1 and "× 2 次 = 4 次调用" in l2(two)["note"]

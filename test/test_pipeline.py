@@ -80,7 +80,7 @@ def test_full_scan(client, git_repo):
     chat, agent = FakeChat(), FakeAgent()
     setup_stages(runtime, chat, agent)
     configure(client, admin, git_repo)
-    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"]})
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "l2_passes": 1})
     assert res.status_code == 200, res.text
     task_id = res.json()["id"]
     assert res.json()["branch"] == "master" and res.json()["topics"] == ["concurrency"]   # 代码仓默认主题
@@ -318,7 +318,7 @@ def test_l2_with_agent(client, git_repo):
                                 if "OrderCache.java" in prompt else {"findings": []}), 5, 1)
 
     setup_stages(runtime, chat=l2_agent)
-    task_id = client.post("/api/tasks", headers=admin, json={"repo": "demo"}).json()["id"]
+    task_id = client.post("/api/tasks", headers=admin, json={"repo": "demo", "l2_passes": 1}).json()["id"]
     runtime.execute(task_id)
     detail = client.get(f"/api/tasks/{task_id}", headers=admin).json()
     assert detail["task"]["status"] == "success", detail
@@ -434,7 +434,7 @@ def test_task_options_layers_versions_estimate(client, git_repo):
     assert res.status_code == 422 and "L2" in res.json()["detail"]
     res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "layers": "l2",
                                                          "topic_revisions": {"concurrency": old_revision},
-                                                         "slicing": {"strategy": "methods", "max_lines": 300}})
+                                                         "slicing": {"strategy": "methods", "max_lines": 300}, "l2_passes": 1})
     assert res.status_code == 200, res.text
     task = res.json()
     assert task["topic_revisions"] == {"concurrency": old_revision} and task["slicing"]["strategy"] == "methods"
@@ -508,7 +508,7 @@ def test_l2_free_style(client, git_repo):
 
     setup_stages(runtime, chat, FakeAgent())
     configure(client, admin, git_repo)
-    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "l2_style": "free"})
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "l2_style": "free", "l2_passes": 1})
     assert res.status_code == 200 and res.json()["l2_style"] == "free"
     runtime.execute(res.json()["id"])
     detail = client.get(f"/api/tasks/{res.json()['id']}", headers=admin).json()
@@ -551,5 +551,7 @@ def test_task_name_and_models(client, git_repo):
     runtime.execute(task["id"])
     assert client.get(f"/api/tasks/{task['id']}", headers=admin).json()["task"]["status"] == "success"
     assert seen and all(names == ["chat-b"] for names in seen[:1])  # L2 只用选中的模型
+    events = client.get(f"/api/tasks/{task['id']}", headers=admin).json()["events"]
+    assert any(e["stage"] == "l2" and "扫描 2 次" in e["message"] for e in events)   # 默认扫 2 次取合集
     assert runtime.pool.activity() == {} or all(not a["tasks"] for a in runtime.pool.activity().values())
     assert client.get("/api/configs/model-activity", headers=admin).status_code == 200

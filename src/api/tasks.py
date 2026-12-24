@@ -40,6 +40,7 @@ class TaskCreate(BaseModel):
     dependencies: list[dict[str, str]] = Field(default_factory=list, exclude=True)   # 补全后填入，不接受外部传入
     layers: Layers = "auto"
     l2_style: L2Style = "rules"    # rules 按规则 / free 极简（不给规则）
+    l2_passes: int = Field(default=2, ge=1, le=5)    # L2 扫描次数，取合集；多一次多一倍 L2 调用
     name: str = Field(default="", max_length=100)    # 任务名称；留空自动生成
     models: dict[str, list[str]] = Field(default_factory=dict)   # 层 → 参与的模型；不填表示全部
     topic_revisions: dict[str, int] = Field(default_factory=dict)   # 检查主题 → 版本号；不填用最新版本
@@ -106,7 +107,7 @@ def resolve_request(body: TaskCreate, runtime: Runtime) -> tuple[TaskCreate, int
 def task_options(body: TaskCreate) -> dict:
     """新建任务（扫描、评测）时从请求带过去的选项。"""
     return {"layers": body.layers, "topic_revisions": body.topic_revisions, "slicing": body.slicing,
-            "l2_style": body.l2_style, "models": body.models}
+            "l2_style": body.l2_style, "l2_passes": body.l2_passes, "models": body.models}
 
 
 def task_name(body: TaskCreate, kind_title: str) -> str:
@@ -147,7 +148,7 @@ def history(runtime: Runtime, limit: int = 10) -> list[History]:
                   if e["status"] == "success" and e["duration"] is not None}
         calls = {c["layer"]: c for c in runtime.findings.call_stats([task.id])}
         result.append(History(task.scope["lines"], task.scope.get("bytes", 0), stages, calls,
-                              len(runtime.findings.fingerprints(task.id))))
+                              len(runtime.findings.fingerprints(task.id)), task.l2_passes))
         if len(result) >= limit:
             break
     return result
@@ -176,7 +177,7 @@ def estimate_task(body: TaskCreate, _: CurrentUser, runtime: RuntimeDep) -> dict
     capacity = {layer: sum(r.capacity for r in snapshot.routes(layer)
                            if not body.models.get(layer) or r.name in body.models[layer]) or 1 for layer in ("l2", "l3")}
     return estimate(sizes, body.slicing, run_l1=run["l1"], run_l2=run["l2"], l2_topics=len(rules) if free else sum(bool(r.l2) for r in rules),
-                    capacity=capacity, history=history(runtime))
+                    l2_passes=body.l2_passes, capacity=capacity, history=history(runtime))
 
 
 @router.get("/tasks/{task_id}")
