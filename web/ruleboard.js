@@ -41,7 +41,8 @@ function stackedBar(rule, max, drill) {
 }
 
 export function ruleBoard(rules, filter) {
-  const view = { layer: '', sort: 'hits', query: '' };
+  const view = { layer: '', sort: 'hits', query: '', all: false };
+  const TOP = 12;                     // 规则多时默认只显示前 12 条，可展开
   const body = h('div', {});
   const chips = [['', '全部'], ['l1', 'L1 工具'], ['l2', 'L2 LLM']].map(([value, text]) => h('button', {
     type: 'button', class: 'chip', onclick: () => { view.layer = value; draw(); } }, text));
@@ -55,10 +56,14 @@ export function ruleBoard(rules, filter) {
     const rows = rules.filter((r) => (!view.layer || r.layer === view.layer) && (!view.query || r.rule_id.toLowerCase().includes(view.query)))
       .sort((a, b) => (b[view.sort] ?? -1) - (a[view.sort] ?? -1) || b.hits - a.hits);
     const max = Math.max(1, ...rows.map((r) => r.hits));
+    const shown = view.all || view.query ? rows : rows.slice(0, TOP);
+    const more = rows.length - shown.length;
+    const toggle = rows.length > TOP && !view.query && h('button', { type: 'button', class: 'rb-more',
+      onclick: () => { view.all = !view.all; draw(); } }, view.all ? '收起' : `显示全部 ${rows.length} 条规则（还有 ${more} 条）`);
     body.replaceChildren(rows.length ? h('div', { class: 'rule-board' },
       h('div', { class: 'rb-row rb-head' }, h('span', {}, '规则'), h('span', {}, '命中与去向'), h('span', {}, '命中'),
         h('span', {}, 'C1 + C2'), h('span', {}, '拦截率'), h('span', {}, '确认 / 驳回'), h('span', {}, '准确率')),
-      rows.map((r) => h('div', { class: 'rb-row' },
+      shown.map((r) => h('div', { class: 'rb-row' },
         h('span', { class: 'rb-name' }, h('span', { class: `layer-tag ${r.layer}` }, r.layer.toUpperCase()), h('code', { title: r.rule_id }, r.rule_id)),
         h('span', { class: 'rb-bar' }, stackedBar(r, max, (p, t) => drill({ rule: r.rule_id, ...p }, t))),
         num(r, r.hits, {}, '全部命中'),
@@ -66,7 +71,7 @@ export function ruleBoard(rules, filter) {
         h('span', {}, pct(r.intercept_rate)),
         h('span', {}, num(r, r.confirmed, { decision: 'confirmed' }, '人工确认'), h('span', { class: 'muted' }, ' / '),
           num(r, r.rejected, { decision: 'rejected' }, '人工驳回')),
-        h('span', {}, pct(r.precision)))))
+        h('span', {}, pct(r.precision)))), toggle)
       : h('div', { class: 'empty' }, '没有符合条件的规则'));
   }
   draw();

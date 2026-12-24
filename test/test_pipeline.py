@@ -519,3 +519,37 @@ def test_l2_free_style(client, git_repo):
     assert l2 == [("L2-FREE:check-then-act", "check-then-act"), ("L2-FREE:other", "other")]
     groups = client.get("/api/stats/compare?repo=demo&dimension=l2_style", headers=admin).json()
     assert [g["label"] for g in groups] == ["极简（不给规则）"]
+
+
+def test_task_name_and_models(client, git_repo):
+    """任务名称留空自动生成；可选择参与的模型（只用选中的），模型不存在或不用于该层时拒绝。"""
+    admin = login(client)
+    runtime = client.app.state.runtime
+    chat = FakeChat()
+    setup_stages(runtime, chat, FakeAgent())
+    configure(client, admin, git_repo)
+    client.put("/api/configs/model/chat-b", headers=admin, json={"body": {
+        "use_for": ["l2"], "engine": "chat", "model": "fake-b", "base_url": "http://fake-b.local/v1"}})
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "models": {"l2": ["nope"]}})
+    assert res.status_code == 422 and "nope" in res.json()["detail"]
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "models": {"l3": ["chat-a"]}})
+    assert res.status_code == 422                                   # chat-a 只用于 L2
+
+    seen = []
+    original = runtime.pool.call
+
+    def spy(routes, fn):
+        seen.append([r.name for r in routes])
+        return original(routes, fn)
+
+    runtime.pool.call = spy
+    task = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"],
+                                                          "models": {"l2": ["chat-b"]}}).json()
+    assert task["name"].startswith("demo 全量 ") and task["models"] == {"l2": ["chat-b"]}
+    named = client.post("/api/tasks", headers=admin, json={"repo": "demo", "name": "  夜间回归  "}).json()
+    assert named["name"] == "夜间回归"
+    runtime.execute(task["id"])
+    assert client.get(f"/api/tasks/{task['id']}", headers=admin).json()["task"]["status"] == "success"
+    assert seen and all(names == ["chat-b"] for names in seen[:1])  # L2 只用选中的模型
+    assert runtime.pool.activity() == {} or all(not a["tasks"] for a in runtime.pool.activity().values())
+    assert client.get("/api/configs/model-activity", headers=admin).status_code == 200

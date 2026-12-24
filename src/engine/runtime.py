@@ -48,10 +48,14 @@ class PipelineRunner:
                 if ctx.cancelled():
                     raise Cancelled
                 started = time.monotonic()
+                if stage.name in ("l2", "l3"):         # 记录任务在用哪些模型，配置中心显示
+                    ctx.pool.attach(task_id, ctx.routes(stage.name))
                 try:
                     message, status = stage.run(ctx) or "", "success"
                 except StageSkipped as exc:
                     message, status = str(exc), "skipped"
+                finally:
+                    ctx.pool.detach(task_id)
                 self.tasks.add_event(task_id, stage.name, status, message, round(time.monotonic() - started, 2))
                 if ctx.task.commit_sha:
                     self.tasks.set_commit(task_id, ctx.task.commit_sha, ctx.task.base_sha, ctx.task.dependencies,

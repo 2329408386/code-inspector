@@ -289,7 +289,7 @@ def _task(row) -> Task:
     data["exclude"] = json.loads(data.pop("exclude_paths"))
     data["topics"] = json.loads(data["topics"])
     data["dependencies"] = json.loads(data.get("dependencies") or "[]")
-    for key, default in (("topic_revisions", "{}"), ("slicing", "{}"), ("scope", "{}")):
+    for key, default in (("topic_revisions", "{}"), ("slicing", "{}"), ("scope", "{}"), ("models", "{}")):
         data[key] = json.loads(data.get(key) or default)
     data.pop("cancel_requested", None)
     return Task.model_validate(data)
@@ -304,13 +304,13 @@ class TaskStore:
             conn.execute(
                 """INSERT INTO tasks (id, kind, repo, branch, commit_sha, base_branch, base_sha, include_paths,
                    exclude_paths, topics, config_revision, eval_batch, round, status, created_by, created_at,
-                   scheduled_at, dependencies, layers, topic_revisions, slicing, l2_style)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   scheduled_at, dependencies, layers, topic_revisions, slicing, l2_style, name, models)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (task.id, task.kind, task.repo, task.branch, task.commit_sha, task.base_branch, task.base_sha,
                  json.dumps(task.include), json.dumps(task.exclude), json.dumps(task.topics),
                  task.config_revision, task.eval_batch, task.round, task.created_by, task.created_at,
                  task.scheduled_at, json.dumps(task.dependencies), task.layers, json.dumps(task.topic_revisions),
-                 task.slicing.model_dump_json(), task.l2_style),
+                 task.slicing.model_dump_json(), task.l2_style, task.name, json.dumps(task.models, ensure_ascii=False)),
             )
         return task
 
@@ -369,7 +369,7 @@ class TaskStore:
     def batches(self, limit: int = 50) -> list[dict]:
         with self.db.connect() as conn:
             rows = conn.execute(
-                """SELECT eval_batch AS batch, MIN(repo) AS repo, MIN(branch) AS branch, MIN(commit_sha) AS commit_sha,
+                """SELECT eval_batch AS batch, MIN(name) AS name, MIN(repo) AS repo, MIN(branch) AS branch, MIN(commit_sha) AS commit_sha,
                           MIN(config_revision) AS config_revision, COUNT(*) AS rounds, MIN(created_at) AS created_at,
                           SUM(status IN ('success', 'failed', 'cancelled')) AS finished
                    FROM tasks WHERE eval_batch IS NOT NULL GROUP BY eval_batch ORDER BY created_at DESC LIMIT ?""",

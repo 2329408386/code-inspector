@@ -89,7 +89,7 @@ class ModelRoute(BaseModel):
     keys: list[ModelKey] = Field(default_factory=lambda: [ModelKey(name="key-1")], min_length=1)
     priority: int = Field(default=1, ge=1, le=9)   # 同一层有多个模型时数字小的优先，同级按空闲并发分配
     # 推理强度；"" 表示不传（模型或网关不支持该参数时选它，如 DeepSeek 不接受 medium）
-    reasoning_effort: Literal["", "low", "medium", "high", "xhigh", "max"] = "medium"
+    reasoning_effort: Literal["", "low", "medium", "high", "xhigh", "max"] = "high"
 
     @model_validator(mode="before")
     @classmethod

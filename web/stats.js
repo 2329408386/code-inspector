@@ -1,11 +1,12 @@
 // 统计：拦截率 / 有效率指标、某代码仓每次扫描的趋势折线、阶段漏斗、按规则统计与模型成本。
 // 汇总部分同一问题（指纹）只按最近一次计；趋势图每次扫描一个点。
-import { api, costTable, fmtShort, h, kpi, pageHead, pct, section, table } from './lib.js';
+import { api, costTable, fmtShort, h, kpi, pageHead, pct, section, table, tabbed } from './lib.js';
 import { compareBoard, ruleBoard } from './ruleboard.js';
 import { lineChart } from './chart.js';
 import { funnelCard, rateKpis } from './tasks.js';
 
 let filter = null;
+let currentTab = 'trend';
 
 export const RATE_SERIES = [
   { key: 'l1_intercept', name: 'L1 拦截率', color: 'var(--series-1)', detail: (p) => `${p.l1_intercepted} / ${p.l1_found}` },
@@ -26,11 +27,11 @@ function trendSection(repo, points) {
     ? [lineChart(points.map((p) => ({
       ...p, label: axisLabel(points, p), onClick: () => { location.hash = `#/task/${p.task}`; },
     })), RATE_SERIES, {
-      tooltipHead: (p) => `${fmtShort(p.finished_at)} · ${p.kind === 'incremental' ? '增量' : '全量'} · ${p.task.slice(0, 8)}`
+      tooltipHead: (p) => `${fmtShort(p.finished_at)} · ${p.name || p.task.slice(0, 8)}`
         + (p.eval_batch ? ` · 评测第 ${p.round} 轮` : ''),
     }),
     h('details', { class: 'evidence', style: 'margin-top:10px' }, h('summary', {}, '数据表'), table([
-      ['扫描', (p) => h('a', { href: `#/task/${p.task}` }, p.task.slice(0, 8))],
+      ['扫描', (p) => h('a', { href: `#/task/${p.task}` }, p.name || p.task.slice(0, 8))],
       ['完成时间', (p) => fmtShort(p.finished_at)],
       ['commit', (p) => h('code', {}, (p.commit_sha || '').slice(0, 8))],
       ...RATE_SERIES.map((sr) => [sr.name, (p) => `${pct(p[sr.key])}（${sr.detail(p)}）`]),
@@ -52,13 +53,17 @@ export async function render(view) {
     const q = `repo=${encodeURIComponent(filter.repo)}&limit=${filter.limit}`;
     const [data, points] = await Promise.all([
       api(`/api/stats?${q}`), filter.repo ? api(`/api/stats/trend?${q}`) : Promise.resolve([])]);
+    // 顶部是关键指标，下面按主题分成标签页，避免一页从上到下堆满
+    const scope = { ...filter };
     body.replaceChildren(
       h('div', { class: 'kpis' }, kpi('统计的扫描', data.tasks, '成功完成的扫描次数'), rateKpis(data.funnel.rates)),
-      trendSection(filter.repo, points),
-      section('阶段漏斗', 'L1、L2 尽量多发现，L3 尽量拦截非问题', funnelCard(data.funnel, true)),
-      section('按维度对比', '同一代码仓用不同 L2 模式、切片策略、主题版本、检视层扫描的效果', compareBoard(filter)),
-      section('按规则', '条形长度为命中数，颜色为去向；点击色块或数字查看具体问题（同一问题按最近一次计）', ruleBoard(data.rules, filter)),
-      section('模型成本', '', costTable(data.cost), { flush: true }));
+      tabbed([
+        ['trend', '趋势', () => trendSection(scope.repo, points)],
+        ['funnel', '阶段漏斗', () => section('阶段漏斗', 'L1、L2 尽量多发现，L3 尽量拦截非问题', funnelCard(data.funnel, true))],
+        ['compare', '维度对比', () => section('按维度对比', '同一代码仓用不同 L2 模式、切片策略、主题版本、检视层扫描的效果', compareBoard(scope))],
+        ['rules', `规则（${data.rules.length}）`, () => section('按规则', '条形长度为命中数，颜色为去向；点击色块或数字查看具体问题（同一问题按最近一次计）', ruleBoard(data.rules, scope))],
+        ['cost', '模型成本', () => section('模型成本', '', costTable(data.cost), { flush: true })],
+      ], currentTab, (key) => { currentTab = key; }));
   };
   repo.addEventListener('change', load);
   limit.addEventListener('change', load);

@@ -72,6 +72,7 @@ class ModelPool:
         self._cond = threading.Condition()
         self._usage: dict[str, _Usage] = {}
         self._health: dict[str, _Health] = {}
+        self._tasks: dict[str, set[str]] = {}          # 模型名 → 正在使用它的任务（L2 / L3 阶段执行期间）
 
     @staticmethod
     def gateway(route: ModelRoute, key: ModelKey | None = None) -> Gateway:
@@ -126,6 +127,27 @@ class ModelPool:
                 if health.down_until <= _clock():
                     LOGGER.warning("模型 key %s 冷却 %.0fs：%s", name, COOLDOWN_SECONDS, error)
                 health.down_until = _clock() + COOLDOWN_SECONDS
+
+    def attach(self, task_id: str, routes: list[ModelRoute]) -> None:
+        """任务进入 L2 / L3 阶段：记录它在用哪些模型（配置中心显示每个模型在支撑几个任务）。"""
+        with self._cond:
+            for route in routes:
+                self._tasks.setdefault(route.name, set()).add(task_id)
+
+    def detach(self, task_id: str) -> None:
+        with self._cond:
+            for tasks in self._tasks.values():
+                tasks.discard(task_id)
+
+    def activity(self) -> dict[str, dict]:
+        """每个模型：正在支撑的任务、进行中的调用数（各 key 之和）。"""
+        with self._cond:
+            calls: dict[str, int] = {}
+            for name, usage in self._usage.items():
+                route = name.rsplit("/", 1)[0]
+                calls[route] = calls.get(route, 0) + usage.used
+            names = set(calls) | {name for name, tasks in self._tasks.items() if tasks}
+            return {name: {"tasks": sorted(self._tasks.get(name, ())), "calls": calls.get(name, 0)} for name in names}
 
     def health(self) -> dict[str, dict]:
         now = _clock()

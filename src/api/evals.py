@@ -9,7 +9,7 @@ from ..model.task import Task
 from ..util import git
 from ..util.settings import new_id, now_iso
 from .deps import AdminUser, CurrentUser, RuntimeDep
-from .tasks import TaskCreate, resolve_request, schedule_time, task_options
+from .tasks import TaskCreate, resolve_request, schedule_time, task_name, task_options
 
 router = APIRouter()
 
@@ -42,13 +42,14 @@ def create_eval(body: EvalCreate, admin: AdminUser, runtime: RuntimeDep) -> dict
         except git.GitError as exc:
             raise HTTPException(422, f"无法解析依赖仓 {dep['path']} 的分支 {dep['branch']}：{exc}") from exc
     batch, created_at, scheduled = new_id(), now_iso(), schedule_time(body.scheduled_at)
+    name = task_name(request, "评测")
     for index in range(1, body.rounds + 1):
         runtime.tasks.create(Task(
             id=new_id(), repo=request.repo, branch=request.branch, commit_sha=commit, include=request.include,
             exclude=request.exclude, topics=request.topics, dependencies=dependencies, config_revision=revision,
             eval_batch=batch,
             round=index, created_by=admin["username"], created_at=created_at, scheduled_at=scheduled,
-            **task_options(request),
+            name=name, **task_options(request),
         ))
     return {"batch": batch}
 

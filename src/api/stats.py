@@ -51,7 +51,7 @@ def stats(_: CurrentUser, runtime: RuntimeDep, repo: str = "", limit: int = Quer
 def trend(repo: str, _: CurrentUser, runtime: RuntimeDep, limit: int = Query(30, ge=1, le=200)) -> list[dict]:
     """某个代码仓最近 limit 次成功扫描（按时间正序），每次的 L1 / L2 拦截率与最终有效率。"""
     tasks = [t for t in runtime.tasks.list(limit=1000) if t.status == "success" and t.repo == repo][:limit]
-    return [{"task": t.id, "kind": t.kind, "branch": t.branch, "commit_sha": t.commit_sha,
+    return [{"task": t.id, "name": t.name, "kind": t.kind, "branch": t.branch, "commit_sha": t.commit_sha,
              "eval_batch": t.eval_batch, "round": t.round, "finished_at": t.finished_at,
              **evaluation.rates(runtime.findings.issues(t.id))}
             for t in reversed(tasks)]
@@ -62,9 +62,12 @@ RULE_GROUPS = ("C1", "C2", "C3", "C4", "intercepted")
 
 @router.get("/stats/issues")
 def rule_issues(rule: str, _: CurrentUser, runtime: RuntimeDep, repo: str = "", group: str = "",
-                decision: str = "", limit: int = Query(20, ge=1, le=200)) -> list[dict]:
-    """规则统计里某个数字背后的问题：某条规则命中的问题，可按去向（C1–C4 / intercepted）或人工结论筛选。"""
-    ids = [t.id for t in recent(runtime, repo, limit)]
+                decision: str = "", batch: str = "", limit: int = Query(20, ge=1, le=200)) -> list[dict]:
+    """规则统计里某个数字背后的问题：某条规则命中的问题，可按去向（C1–C4 / intercepted）或人工结论筛选；
+    batch 指定时取该评测批次的各轮。"""
+    tasks = [t for t in runtime.tasks.list(batch=batch, limit=100) if t.status == "success"] if batch \
+        else recent(runtime, repo, limit)
+    ids = [t.id for t in tasks]
     return [i for i in latest_issues(runtime, ids)
             if rule in i["rule_ids"] and i["group"] != "existing"
             and (not group or i["group"] == group) and (not decision or i.get("review_decision") == decision)]

@@ -78,7 +78,7 @@ const MODEL_FIELDS = [
   { key: 'base_url', label: '网关地址', placeholder: 'https://gateway.example.com/v1', hint: 'Agent 留空则用本机登录（如 ~/.codex）；OpenAI 兼容接口必填。' },
   { key: 'keys', label: 'API Key', type: 'keys', hint: '每个 key 的并发数按网关的限制填写；密钥只保存在服务端，页面上不显示，留空表示不修改。Agent 留空则用本机登录。' },
   { key: 'priority', label: '优先级', type: 'select', default: 1, options: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n === 1 ? '1（最高）' : String(n)]), hint: '数字小的先用，满了才用下一级。想让几个模型一起分担，设成同一优先级。' },
-  { key: 'reasoning_effort', label: '推理强度', type: 'select', default: 'medium', options: [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高'], ['max', '最高'], ['', '不传']],
+  { key: 'reasoning_effort', label: '推理强度', type: 'select', default: 'high', options: [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高'], ['max', '最高'], ['', '不传']],
     hint: '模型支持的档位不同：如 DeepSeek 只接受 低 / 高 / 很高 / 最高，不接受“中”。模型或网关不支持该参数时选“不传”。' },
 ];
 
@@ -305,17 +305,42 @@ export async function render(view) {
   const editor = h('div', { class: 'card' });
   const help = h('p', { class: 'muted small' });
 
+  // 模型列表：每 5 秒刷新每个模型正在支撑的任务与进行中的调用数；离开页面或切换类型后停止
+  let activityTimer = null;
+  function watchActivity(activity) {
+    clearTimeout(activityTimer);
+    const tick = async () => {
+      if (currentKind !== 'model' || !list.isConnected) return;
+      try {
+        const data = await api('/api/configs/model-activity');
+        for (const [name, el] of Object.entries(activity)) {
+          const a = data[name] || { tasks: [], calls: 0 };
+          el.className = `activity small${a.tasks.length ? ' busy' : ''}`;
+          el.title = a.tasks.map((t) => t.name).join('\n');
+          el.replaceChildren(a.tasks.length
+            ? h('span', {}, h('i', { class: 'dot' }), `支撑 ${a.tasks.length} 个任务 · 调用中 ${a.calls}`)
+            : h('span', { class: 'muted' }, '空闲'));
+        }
+      } catch { /* 下次再试 */ }
+      activityTimer = setTimeout(tick, 5000);
+    };
+    tick();
+  }
+
   async function loadList(selected) {
     const docs = await api(`/api/configs/${currentKind}`);
     if (currentKind === 'topic') topicNames = docs.map((d) => d.name);
     help.textContent = HELP[currentKind];
+    const activity = {};      // 模型名 → 显示“支撑几个任务”的元素
     list.replaceChildren(
       ...docs.map((d) => h('a', { href: 'javascript:void 0', class: d.name === selected ? 'active' : '', onclick: () => open(d.name) },
-        h('div', {}, d.name), h('div', { class: 'small muted' }, summary(currentKind, d)))),
+        h('div', {}, d.name), h('div', { class: 'small muted' }, summary(currentKind, d)),
+        currentKind === 'model' ? (activity[d.name] = h('div', { class: 'activity small' })) : '')),
       ...(docs.length ? [] : [h('p', { class: 'muted small' }, '暂无')]),
       ...(isAdmin() ? [h('button', { style: 'margin-top:10px;width:100%', onclick: openNew }, `+ 新建${TITLES[currentKind]}`)] : []),
     );
     if (!selected) editor.replaceChildren(h('p', { class: 'muted' }, docs.length ? '选择左侧的一项查看或修改。' : ''));
+    if (currentKind === 'model') watchActivity(activity);
     return docs;
   }
 

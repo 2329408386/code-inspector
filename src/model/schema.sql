@@ -183,3 +183,7 @@ ALTER TABLE config_docs ADD COLUMN note TEXT NOT NULL DEFAULT '';
 -- @migration 010_l2_style
 -- L2 模式：rules 按规则检查 / free 极简（不给规则，模型自己找主题范围内的所有问题）
 ALTER TABLE tasks ADD COLUMN l2_style TEXT NOT NULL DEFAULT 'rules';
+-- @migration 011_task_name_models
+-- 任务名称（未填时自动生成）；任务选择参与的模型（层 → 模型名列表，空表示全部）
+ALTER TABLE tasks ADD COLUMN name TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN models TEXT NOT NULL DEFAULT '{}';

@@ -104,19 +104,36 @@ export function table(columns, rows, empty = '暂无数据') {
 
 export const pct = (v) => (v == null ? '-' : `${(v * 100).toFixed(0)}%`);
 
-// 按规则统计（evaluation.rule_stats）
-export const ruleTable = (rules) => table([
-  ['规则', (r) => h('code', {}, r.rule_id)], ['命中', (r) => r.hits], ['C1 / C2', (r) => `${r.C1} / ${r.C2}`],
-  ['C3 / C4', (r) => `${r.C3} / ${r.C4}`], ['拦截', (r) => r.intercepted],
-  ['人工确认', (r) => r.confirmed], ['人工驳回', (r) => r.rejected], ['准确率', (r) => pct(r.precision)],
-], rules, '暂无数据');
-
 // 模型成本（FindingStore.call_stats）
 export const costTable = (calls) => table([
   ['层', (c) => c.layer.toUpperCase()], ['调用次数', (c) => c.calls], ['失败', (c) => c.failed],
   ['输入 tokens', (c) => c.input_tokens.toLocaleString()], ['输出 tokens', (c) => c.output_tokens.toLocaleString()],
   ['累计耗时', (c) => `${Math.round(c.duration).toLocaleString()}s`],
 ], calls, '没有模型调用记录');
+
+// 页内标签页：items = [[key, 标题, () => 内容（Node 或 Promise<Node>）], ...]；切换时才渲染，渲染过的缓存
+export function tabbed(items, current, onSelect = () => {}) {
+  const bar = h('div', { class: 'page-tabs', role: 'tablist' });
+  const body = h('div', { class: 'page-tab-body' });
+  const cache = {};
+  const show = async (key) => {
+    current = key;
+    onSelect(key);
+    bar.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.key === key));
+    if (!cache[key]) {
+      body.replaceChildren(h('div', { class: 'empty' }, '加载中…'));
+      cache[key] = await items.find(([k]) => k === key)[2]();
+    }
+    if (current === key) body.replaceChildren(cache[key]);
+  };
+  bar.append(...items.map(([key, title]) => {
+    const b = h('button', { type: 'button', role: 'tab', onclick: () => show(key) }, title);
+    b.dataset.key = key;
+    return b;
+  }));
+  show(items.some(([k]) => k === current) ? current : items[0][0]);
+  return h('div', {}, bar, body);
+}
 
 // 弹窗：modal(标题, 内容, [[按钮文字, onClick(close) , class], ...])；点遮罩、右上角 × 或按 Esc 关闭
 export function modal(title, body, actions = [], { wide = false } = {}) {

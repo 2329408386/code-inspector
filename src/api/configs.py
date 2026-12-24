@@ -74,6 +74,16 @@ def config_revision(_: CurrentUser, runtime: RuntimeDep) -> dict:
     return {"revision": runtime.configs.revision()}
 
 
+@router.get("/configs/model-activity")
+def model_activity(_: CurrentUser, runtime: RuntimeDep) -> dict:
+    """每个模型正在支撑的任务（名称）与进行中的调用数，配置中心的模型列表定时刷新显示。"""
+    activity = runtime.pool.activity()
+    names = {tid: (t.name or tid[:8]) for tid in {i for a in activity.values() for i in a["tasks"]}
+             if (t := runtime.tasks.get(tid)) is not None}
+    return {route: {"calls": a["calls"], "tasks": [{"id": i, "name": names.get(i, i[:8])} for i in a["tasks"]]}
+            for route, a in activity.items()}
+
+
 @router.get("/configs/model-health")
 def model_health(_: CurrentUser, runtime: RuntimeDep) -> dict:
     """模型的运行时健康状态（只列出近期失败过的）。"""

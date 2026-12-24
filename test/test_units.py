@@ -569,3 +569,21 @@ def test_agent_reasoning_effort_options():
 
     assert codex_effort("") == [] and codex_effort("max") == ["model_reasoning_effort=xhigh"]
     assert codex_effort("low") == ["model_reasoning_effort=low"]
+
+
+def test_pool_activity():
+    pool = ModelPool()
+    route = ModelRoute(name="m", use_for=["l2"], engine="chat", model="x", base_url="http://g/v1", keys=[{"name": "k", "concurrency": 2}])
+    pool.attach("t1", [route])
+    pool.attach("t2", [route])
+    inside = {}
+
+    def fn(r, gateway):
+        inside.update(pool.activity())
+        return "ok"
+
+    pool.call([route], fn)
+    assert inside["m"] == {"tasks": ["t1", "t2"], "calls": 1}
+    pool.detach("t1")
+    assert pool.activity()["m"] == {"tasks": ["t2"], "calls": 0}
+    assert ModelRoute(name="d").reasoning_effort == "high"

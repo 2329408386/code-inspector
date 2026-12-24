@@ -59,6 +59,31 @@ const SLICINGS = [
   ['methods', '按方法组', 400, '每片 = 类的字段 + 若干方法，模型更聚焦、一致性更好，调用次数更多'],
   ['merge', '小文件合并', 2000, '同目录的小文件合并成一片，调用次数少，适合小文件多的仓'],
 ];
+// 任务名称：老任务没有名称时用“代码仓 + 时间”
+export const taskName = (t) => t.name || `${t.repo} ${fmtShort(t.created_at)}`;
+
+// 参与的模型：每层列出可用于该层的模型，默认全选；全选时提交空列表（表示全部，之后新加的模型也参与）
+function modelPicker(models) {
+  const layers = ['l2', 'l3'].map((layer) => {
+    const usable = models.filter((m) => (m.body.use_for || ['l2', 'l3']).includes(layer));
+    const boxes = usable.map((m) => [m.name, h('input', { type: 'checkbox', checked: true })]);
+    const el = h('div', { class: 'model-layer' }, h('span', { class: 'layer-tag ' + layer }, layer.toUpperCase()),
+      boxes.length ? boxes.map(([name, box]) => h('label', { class: 'check' }, box, name))
+        : h('span', { class: 'muted small' }, layer === 'l3' ? '未配置，使用本机 codex' : '未配置'));
+    const value = () => {
+      const chosen = boxes.filter(([, box]) => box.checked).map(([name]) => name);
+      return chosen.length === boxes.length ? [] : chosen;
+    };
+    return { layer, el, value, boxes };
+  });
+  return {
+    el: h('div', { class: 'model-picker' }, layers.map((l) => l.el)),
+    value: () => Object.fromEntries(layers.map((l) => [l.layer, l.value()]).filter(([, v]) => v.length)),
+    empty: () => layers.find((l) => l.boxes.length && !l.boxes.some(([, box]) => box.checked))?.layer,
+    onChange: (fn) => layers.forEach((l) => l.boxes.forEach(([, box]) => box.addEventListener('change', fn))),
+  };
+}
+
 const fmtDuration = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} 小时 ${Math.round((s % 3600) / 60)} 分` : s >= 60 ? `${Math.round(s / 60)} 分钟` : `${s} 秒`);
 
 // 检查主题：勾选 + 选版本（默认最新）
@@ -108,10 +133,12 @@ function estimateBox() {
 }
 
 export async function taskForm(onSubmit, { withRounds = false } = {}) {
-  const [repos, topics] = await Promise.all([api('/api/configs/repo'), api('/api/configs/topic')]);
+  const [repos, topics, models] = await Promise.all([api('/api/configs/repo'), api('/api/configs/topic'), api('/api/configs/model')]);
   if (!repos.length) {
     return h('div', { class: 'card' }, h('p', { class: 'muted' }, '还没有代码仓，请先到', h('a', { href: '#/configs' }, '配置中心'), '添加。'));
   }
+  const name = h('input', { placeholder: '留空自动生成：代码仓 类型 时间', maxlength: 100 });
+  const modelsBox = modelPicker(models);
   const kind = h('select', {}, h('option', { value: 'full' }, '全量扫描'), h('option', { value: 'incremental' }, '增量扫描（对比目标分支）'));
   const repo = h('select', {}, repos.map((r) => h('option', { value: r.name }, r.name)));
   const branch = h('input', {});
@@ -139,7 +166,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     base_branch: base.value.trim(), include: lines(include.value), exclude: lines(exclude.value),
     topics: picker.names(), topic_revisions: picker.revisions(), layers: layers.value, l2_style: l2Style.value,
     slicing: { strategy: slicing.value, max_lines: Number(maxLines.value) || 0 },
-    scheduled_at: schedule.value(), dependency_branches: deps.value(),
+    scheduled_at: schedule.value(), dependency_branches: deps.value(), name: name.value.trim(), models: modelsBox.value(),
     ...(withRounds ? { rounds: Number(rounds.value) } : {}),
   });
   const changed = () => { if (picker.names().length) estimate.refresh(collect()); };
@@ -163,6 +190,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   kind.addEventListener('change', () => { baseLabel.hidden = kind.value !== 'incremental'; changed(); });
   slicing.addEventListener('change', () => { onSlicing(); changed(); });
   picker.onChange(changed);
+  modelsBox.onChange(changed);
   [layers, l2Style, maxLines, branch, commit, include, exclude].forEach((el) => el.addEventListener('change', changed));
   onSlicing();
   fill();
@@ -170,6 +198,8 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   return h('form', {
     onsubmit: async (event) => {
       event.preventDefault();
+      const empty = modelsBox.empty();
+      if (empty) { toast(`${empty.toUpperCase()} 至少选一个模型`, true); return; }
       button.disabled = true;
       try {
         await onSubmit(collect());
@@ -181,6 +211,8 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     },
   },
   h('div', { class: 'task-form' },
+    h('label', { class: 'span-2' }, '任务名称', name),
+    h('label', { class: 'span-2' }, '参与的模型（选中的全部参与并发）', modelsBox.el),
     h('label', {}, '代码仓', repo),
     withRounds ? h('label', {}, '轮数（同一 commit 重复执行）', rounds) : h('label', {}, '类型', kind),
     h('label', {}, '分支', branch),
@@ -240,7 +272,7 @@ function pager(total, onChange) {
 }
 
 const taskColumns = (refresh) => [
-  ['任务', (t) => h('a', { href: `#/task/${t.id}` }, h('code', {}, t.id.slice(0, 8)))],
+  ['任务', (t) => h('a', { href: `#/task/${t.id}`, class: 'task-name', title: t.name || t.id }, taskName(t))],
   ['状态', statusBadge],
   ['代码仓', (t) => h('b', {}, t.repo)],
   ['类型', (t) => (t.kind === 'incremental' ? `增量 → ${t.base_branch}` : t.eval_batch ? `评测 · 第 ${t.round} 轮` : '全量')],
@@ -354,7 +386,7 @@ export function taskActions(task, done) {
   }
   return h('button', { class: 'danger small-btn', onclick: async (e) => {
     e.preventDefault();
-    if (!confirm(`删除任务 ${task.id.slice(0, 8)}？问题列表和执行记录会一并删除（人工结论按问题保留）。`)) return;
+    if (!confirm(`删除任务“${taskName(task)}”？问题列表和执行记录会一并删除（人工结论按问题保留）。`)) return;
     try { await api(`/api/tasks/${task.id}`, { method: 'DELETE' }); toast('已删除'); done(true); } catch (err) { toast(err.message, true); }
   } }, '删除');
 }
@@ -454,6 +486,7 @@ function infoCard(task) {
   const seconds = task.started_at && task.finished_at ? Math.round((new Date(task.finished_at) - new Date(task.started_at)) / 1000) : null;
   return h('div', { class: 'card info-grid' },
     item('代码仓', task.repo),
+    item('参与的模型', ['l2', 'l3'].map((l) => `${l.toUpperCase()}：${(task.models || {})[l]?.join('、') || '全部'}`).join('；')),
     item('分支', `${task.branch}${task.commit_sha ? ' @ ' + task.commit_sha.slice(0, 10) : ''}`),
     item('类型', task.kind === 'incremental' ? `增量（对比 ${task.base_branch}）` : '全量'),
     item('检查主题', task.topics.join('、')),
@@ -550,7 +583,7 @@ export async function renderDetail(view, id) {
     if (location.hash === route) { view.replaceChildren(); renderDetail(view, id); }
   };
   const status = h('span', {}, statusBadge(task));
-  const head = pageHead(h('span', { class: 'row' }, `扫描任务 ${task.id.slice(0, 8)}`, status),
+  const head = pageHead(h('span', { class: 'row' }, taskName(task), status),
     `${task.repo} · ${task.branch}${task.commit_sha ? ' @ ' + task.commit_sha.slice(0, 8) : ''}`, taskActions(task, reload));
   view.append(head, infoCard(task), task.error ? h('div', { class: 'card error-box' }, task.error) : '');
   const progress = h('div', {}, progressTable(task, detail.events, detail.progress));

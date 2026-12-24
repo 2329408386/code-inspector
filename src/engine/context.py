@@ -82,8 +82,12 @@ class Context:
         return self.config.rules(self.task.topics)
 
     def routes(self, layer: str) -> list[ModelRoute]:
-        """某层的模型；配置中心一个也没配时用本机 codex（~/.codex 的登录与配置）。"""
-        return self.config.routes(layer) or [ModelRoute(name="codex-local", engine="codex")]
+        """某层参与的模型：任务选了模型的只用选中的，没选的用该层全部；配置中心一个也没配时用本机 codex。"""
+        routes = self.config.routes(layer)
+        chosen = set(self.task.models.get(layer) or [])
+        if chosen:
+            routes = [r for r in routes if r.name in chosen] or routes     # 选中的模型都被删了时退回全部
+        return routes or [ModelRoute(name="codex-local", engine="codex")]
 
     def counter(self, stage: str, total: int) -> Callable[[T], T]:
         """返回一个计数函数：线程池中每完成一项调用一次（原样返回参数），更新阶段进度 done / total。"""
