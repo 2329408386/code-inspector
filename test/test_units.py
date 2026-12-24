@@ -544,3 +544,28 @@ def test_compare_dimensions():
     assert a["false_positive"] == 1 / 2 and a["reviewed"] == 2 and a["intercept"] == 1 / 3
     assert a["per_kline"] == 3 / 2000 * 1000 and a["minutes_per_kline"] == 20 / 2000 * 1000 and a["l2_calls"] == 4
     assert result["按方法组"]["l2_stability"] is None and result["按方法组"]["false_positive"] is None
+
+
+def test_agent_reasoning_effort_options():
+    """推理强度为空时不传（DeepSeek 等不接受 medium）；codex 没有 max 档，按 xhigh 传。"""
+    import json as _json
+    from pathlib import Path as _Path
+
+    from src.util.agent import codex_command, opencode_command
+
+    gateway = llm.Gateway(base_url="http://gw/v1", api_key="k")
+
+    def opencode_options(effort):
+        route = ModelRoute(name="o", engine="opencode", model="dpsk", reasoning_effort=effort)
+        config = _json.loads(opencode_command(route, gateway, "t")[1]["OPENCODE_CONFIG_CONTENT"])
+        return config["provider"]["inspector-gateway"]["models"]["dpsk"]["options"]
+
+    assert opencode_options("") == {} and opencode_options("max") == {"reasoningEffort": "max"}
+
+    def codex_effort(effort):
+        route = ModelRoute(name="c", engine="codex", model="m", reasoning_effort=effort)
+        command = codex_command(route, gateway, _Path("/w"), _Path("/o"))[0]
+        return [c for c in command if c.startswith("model_reasoning_effort=")]
+
+    assert codex_effort("") == [] and codex_effort("max") == ["model_reasoning_effort=xhigh"]
+    assert codex_effort("low") == ["model_reasoning_effort=low"]

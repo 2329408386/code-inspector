@@ -78,7 +78,8 @@ const MODEL_FIELDS = [
   { key: 'base_url', label: '网关地址', placeholder: 'https://gateway.example.com/v1', hint: 'Agent 留空则用本机登录（如 ~/.codex）；OpenAI 兼容接口必填。' },
   { key: 'keys', label: 'API Key', type: 'keys', hint: '每个 key 的并发数按网关的限制填写；密钥只保存在服务端，页面上不显示，留空表示不修改。Agent 留空则用本机登录。' },
   { key: 'priority', label: '优先级', type: 'select', default: 1, options: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n === 1 ? '1（最高）' : String(n)]), hint: '数字小的先用，满了才用下一级。想让几个模型一起分担，设成同一优先级。' },
-  { key: 'reasoning_effort', label: '推理强度', type: 'select', default: 'medium', options: [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高']] },
+  { key: 'reasoning_effort', label: '推理强度', type: 'select', default: 'medium', options: [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高'], ['max', '最高'], ['', '不传']],
+    hint: '模型支持的档位不同：如 DeepSeek 只接受 低 / 高 / 很高 / 最高，不接受“中”。模型或网关不支持该参数时选“不传”。' },
 ];
 
 // 代码仓的依赖仓列表：地址、分支、放置目录

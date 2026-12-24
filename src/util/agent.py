@@ -55,8 +55,10 @@ def codex_command(route: ModelRoute, gateway: Gateway, worktree: Path, output: P
         ]
     if route.model:
         command += ["--model", route.model]
+    if route.reasoning_effort:               # codex 没有 max 档，按 xhigh 传
+        command += ["-c", f"model_reasoning_effort={'xhigh' if route.reasoning_effort == 'max' else route.reasoning_effort}"]
     command += [
-        "-c", f"model_reasoning_effort={route.reasoning_effort}", "-c", "model_reasoning_summary=none",
+        "-c", "model_reasoning_summary=none",
         "--sandbox", "read-only", "--ephemeral", "--json", "--skip-git-repo-check",
         "--output-last-message", str(output), "-C", str(worktree), "-",
     ]
@@ -75,7 +77,8 @@ def opencode_command(route: ModelRoute, gateway: Gateway, title: str) -> tuple[l
             "npm": "@ai-sdk/openai-compatible",
             "name": PROVIDER_ID,
             "options": {"baseURL": gateway.base_url, "apiKey": f"{{env:{KEY_ENV}}}"},
-            "models": {route.model: {"name": route.model, "options": {"reasoningEffort": route.reasoning_effort}}},
+            "models": {route.model: {"name": route.model,
+                                     "options": {"reasoningEffort": route.reasoning_effort} if route.reasoning_effort else {}}},
         }}
         model = f"{PROVIDER_ID}/{route.model}"
     command = ["opencode", "run", "--standalone", "--archived", "--format", "json", "--title", title[:100]]
