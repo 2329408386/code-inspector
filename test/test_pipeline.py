@@ -454,3 +454,38 @@ def test_task_options_layers_versions_estimate(client, git_repo):
     est = client.post("/api/tasks/estimate", headers=admin, json={"repo": "demo", "include": ["order/"]}).json()
     assert est["available"] and est["files"] == 1 and est["slices"] == 0       # 最新版本没有 L2 规则
     assert [s["stage"] for s in est["stages"]][0] == "prepare" and est["total"] > 0
+
+
+def test_candidates_export_stats_endpoints(client, git_repo):
+    admin = login(client)
+    runtime = client.app.state.runtime
+    setup_stages(runtime, FakeChat(), FakeAgent())
+    configure(client, admin, git_repo)
+    task_id = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"]}).json()["id"]
+    runtime.execute(task_id)
+
+    data = client.get(f"/api/tasks/{task_id}/candidates", headers=admin).json()
+    assert data["candidates"] and all(c["layer"] in ("l1", "l2") for c in data["candidates"])
+    issue = data["groups"][0]
+    assert issue["candidates"] and issue["group"] in ("C1", "C2", "C3", "C4", "intercepted")
+
+    res = client.get(f"/api/tasks/{task_id}/export?groups=C1,C2,C3,C4,intercepted&format=csv", headers=admin)
+    assert res.status_code == 200 and res.text.startswith("\ufeff级别,问题,文件")
+    assert "attachment" in res.headers["content-disposition"] and "cache" in res.text   # 问题标题含 cache
+    res = client.get(f"/api/tasks/{task_id}/export?groups=C1,C2,C3,C4,intercepted&format=json", headers=admin)
+    assert res.json()["task"] == task_id and len(res.json()["issues"]) == len(data["groups"])
+
+    groups = client.get("/api/stats/compare?repo=demo&dimension=slicing", headers=admin).json()
+    assert groups[0]["label"] == "整文件" and groups[0]["tasks"] == 1
+    versions = client.get("/api/stats/compare?repo=demo&dimension=topic_version", headers=admin).json()
+    assert versions[0]["label"].startswith("concurrency #")
+    rule = client.get("/api/stats?repo=demo", headers=admin).json()["rules"][0]["rule_id"]
+    found = client.get(f"/api/stats/issues?repo=demo&rule={rule}", headers=admin).json()
+    assert found and all(rule in i["rule_ids"] and i["task_id"] == task_id for i in found)
+
+    exported = client.get("/api/configs/topic/concurrency/rules", headers=admin).json()
+    assert exported["l2_rules"] and exported["l1_rules"]
+    topic = client.get("/api/configs/topic/concurrency", headers=admin).json()["body"]
+    res = client.post("/api/configs/topic-rules/import", headers=admin, json={
+        "text": json.dumps({"l2_rules": exported["l2_rules"][:1]}), "current": topic, "repair": False}).json()
+    assert res["diff"]["l2_rules"]["unchanged"] == [exported["l2_rules"][0]["id"]] and not res["errors"]

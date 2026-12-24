@@ -358,10 +358,75 @@ export async function render(view) {
       h('div', { class: 'row actions' },
         !readonly && h('button', { class: 'primary', onclick: save }, '保存'),
         !readonly && currentKind === 'topic' && note,
+        currentKind === 'topic' && h('button', { onclick: () => exportRules(nameInput.value.trim(), content) }, '导出规则'),
+        !readonly && currentKind === 'topic' && h('button', { onclick: () => importRules(nameInput.value.trim() || name, isNew, content, meta) }, '导入规则'),
         !readonly && currentKind === 'model' && h('button', { onclick: test }, '测试连接'),
         !readonly && !isNew && h('button', { class: 'danger', onclick: remove }, '删除'),
         meta && (typeof meta === 'string' ? h('span', { class: 'muted small' }, meta) : meta)),
       currentKind === 'model' ? h('div', { style: 'margin-top:10px' }, result) : '');
+  }
+
+  // 规则导出：导出表单中当前的规则（含未保存的修改、正在查看的历史版本）
+  function exportRules(name, content) {
+    const body = content.read();
+    const data = { topic: name, l1_rules: body.l1_rules, l2_rules: body.l2_rules, level_rules: body.level_rules };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: `${name || 'topic'}-rules.json` });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // 规则导入：粘贴或选择文件 → 解析预览（格式不对可用 L2 模型修正）→ 合并进表单（同 id 覆盖，新的追加），保存后生效
+  function importRules(name, isNew, content, meta) {
+    const text = h('textarea', { rows: 12, class: 'code', placeholder: '粘贴 JSON / YAML：{"l1_rules": [...], "l2_rules": [...], "level_rules": [...]}，或规则列表' });
+    const file = h('input', { type: 'file', accept: '.json,.yaml,.yml,.txt' });
+    file.addEventListener('change', async () => { if (file.files[0]) text.value = await file.files[0].text(); });
+    const repair = h('input', { type: 'checkbox', checked: true });
+    const preview = h('div', {});
+    let parsed = null;
+    const KIND_TITLES = { l1_rules: 'L1 规则', l2_rules: 'L2 规则', level_rules: '分级规则' };
+    const parse = async (event) => {
+      event.target.disabled = true;
+      preview.replaceChildren(h('p', { class: 'muted small' }, repair.checked ? '解析中…（格式不对时会调用模型修正，可能需要几十秒）' : '解析中…'));
+      try {
+        const res = await api('/api/configs/topic-rules/import', { method: 'POST', body: { text: text.value, current: content.read(), repair: repair.checked } });
+        parsed = res.rules;
+        const total = Object.values(res.rules).reduce((n, list) => n + list.length, 0);
+        preview.replaceChildren(
+          res.repaired && h('div', { class: 'notice' }, '原内容格式不对，已由 L2 模型改写成正确格式，请核对下面的规则后再合并。'),
+          res.errors.length > 0 && h('div', { class: 'bad-text small' }, h('b', {}, `${res.errors.length} 处无法导入（这些规则会被跳过）：`),
+            h('ul', {}, res.errors.slice(0, 20).map((e) => h('li', {}, e)))),
+          h('div', { class: 'import-diff' }, Object.entries(res.diff).filter(([kind]) => res.rules[kind].length).map(([kind, d]) => h('div', {},
+            h('b', {}, `${KIND_TITLES[kind]} ${res.rules[kind].length} 条`),
+            d.added.length > 0 && h('div', { class: 'small' }, h('span', { class: 'badge ok' }, `新增 ${d.added.length}`), ' ', d.added.join('、')),
+            d.updated.length > 0 && h('div', { class: 'small' }, h('span', { class: 'badge warn' }, `更新 ${d.updated.length}`), ' ', d.updated.join('、')),
+            d.unchanged.length > 0 && h('div', { class: 'small muted' }, `不变 ${d.unchanged.length} 条`)))),
+          total ? h('details', { class: 'evidence' }, h('summary', {}, '查看解析后的规则'),
+            h('pre', { class: 'code small' }, JSON.stringify(res.rules, null, 2))) : h('p', { class: 'muted' }, '没有可导入的规则'));
+      } catch (err) {
+        parsed = null;
+        preview.replaceChildren(h('div', { class: 'bad-text small' }, err.message));
+      } finally { event.target.disabled = false; }
+    };
+    modal('导入规则', h('div', { class: 'import-form' },
+      h('div', { class: 'row' }, file, h('label', { class: 'check' }, repair, '格式不对时用 L2 配置的模型修正')),
+      text, h('div', {}, h('button', { type: 'button', onclick: parse }, '解析预览')), preview), [
+      ['取消', (close) => close()],
+      ['合并到表单', (close) => {
+        if (!parsed || !Object.values(parsed).some((list) => list.length)) { toast('请先解析出可导入的规则', true); return; }
+        const body = content.read();
+        for (const [kind, list] of Object.entries(parsed)) {
+          const incoming = new Map(list.map((r) => [r.id, r]));
+          const kept = (body[kind] || []).map((r) => { const next = incoming.get(r.id); incoming.delete(r.id); return next || r; });
+          body[kind] = [...kept, ...incoming.values()];
+        }
+        close();
+        show(name, body, isNew, h('span', { class: 'small warn-text' }, '已合并导入的规则，保存后生效'));
+        toast('已合并到表单，确认无误后点“保存”');
+      }, 'primary'],
+    ], { wide: true });
   }
 
   // 新建检查主题时沿用已有主题的提示词和驳回原因，只需填写规则

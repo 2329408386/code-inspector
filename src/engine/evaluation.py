@@ -120,6 +120,63 @@ def consistency(rounds: list[set[str]]) -> float | None:
     return len(set.intersection(*rounds)) / len(union)
 
 
+@dataclass
+class TaskResult:
+    """一次成功扫描用于维度对比的数据。"""
+
+    issues: list[dict]
+    l2_fingerprints: set[str]
+    batch: str | None = None
+    lines: int = 0
+    seconds: float = 0.0
+    l2_calls: int = 0
+
+
+def _mean(values: list[float | None]) -> float | None:
+    values = [v for v in values if v is not None]
+    return sum(values) / len(values) if values else None
+
+
+def compare(groups: dict[str, list[TaskResult]]) -> list[dict]:
+    """按某个维度（切片策略、主题版本、检视层……）分组对比：
+    - stability：同一评测批次内各轮 L2 候选 / 最终问题（C1–C4）指纹的一致性，取各批次平均；没有评测时为空
+    - intercept：去重后的新问题被 L3 拦截的比例；l1_intercept / l2_intercept 同 rates
+    - false_positive：C1、C2 中人工已判断的问题被驳回的比例
+    - per_kline：每千行代码交给用户（C1–C4）的问题数；minutes_per_kline：每千行耗时
+    """
+    result = []
+    for label, tasks in groups.items():
+        batches: dict[str, list[TaskResult]] = {}
+        for t in tasks:
+            if t.batch:
+                batches.setdefault(t.batch, []).append(t)
+        rounds = [b for b in batches.values() if len(b) >= 2]
+        unique: dict[str, dict] = {}
+        for t in tasks:
+            for issue in t.issues:
+                unique.setdefault(issue["fingerprint"], issue)
+        issues = list(unique.values())
+        new = [i for i in issues if i["group"] != "existing"]
+        manual = [i for i in new if i["group"] in MANUAL]
+        reviewed = [i for i in manual if i.get("review_decision")]
+        lines = sum(t.lines for t in tasks)
+        reported = sum(sum(i["group"] in LEVELS for i in t.issues) for t in tasks)
+        result.append({
+            "label": label, "tasks": len(tasks), "batches": len(rounds),
+            "l2_stability": _mean([consistency([t.l2_fingerprints for t in b]) for b in rounds]),
+            "issue_stability": _mean([consistency([{i["fingerprint"] for i in t.issues if i["group"] in LEVELS}
+                                                   for t in b]) for b in rounds]),
+            "intercept": _rate(sum(i["group"] == "intercepted" for i in new), len(new)),
+            **{k: v for k, v in rates(issues).items() if k in ("l1_intercept", "l2_intercept", "valid", "manual")},
+            "false_positive": _rate(sum(i["review_decision"] == "rejected" for i in reviewed), len(reviewed)),
+            "reviewed": len(reviewed),
+            "per_kline": reported / lines * 1000 if lines else None,
+            "minutes_per_kline": sum(t.seconds for t in tasks) / 60 / lines * 1000 if lines else None,
+            "l2_calls": sum(t.l2_calls for t in tasks) / len(tasks) if tasks else None,
+        })
+    return result
+
+
 def l3_accuracy(issues: list[dict]) -> float | None:
     """L3 结论与人工结论一致的比例：有效 ↔ 确认，无效 ↔ 驳回；C4（证据不足）不计。"""
     expected = {"valid": "confirmed", "invalid": "rejected"}

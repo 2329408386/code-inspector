@@ -7,7 +7,13 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ValidationError
 
+import tempfile
+from pathlib import Path
+
+from ..engine import rule_io
+from ..engine.context import invoke
 from ..model.config import KINDS, validate_doc
+from ..util.llm import ModelCancelled, ModelUnavailable
 from .deps import AdminUser, CurrentUser, RuntimeDep
 
 router = APIRouter()
@@ -16,6 +22,12 @@ router = APIRouter()
 class ConfigWrite(BaseModel):
     body: dict
     note: str = ""                 # 版本说明（如“精简规则 v2”），建任务选择主题版本时显示
+
+
+class RuleImport(BaseModel):
+    text: str
+    current: dict = {}             # 表单中当前的主题配置（可能未保存），用于对比新增 / 更新
+    repair: bool = True            # 格式不对时用 L2 配置的模型改写
 
 
 class ModelTest(BaseModel):
@@ -133,3 +145,36 @@ def delete_config(kind: str, name: str, admin: AdminUser, runtime: RuntimeDep) -
         return {"revision": runtime.configs.delete(kind, name, admin["username"])}
     except KeyError as exc:
         raise HTTPException(404, "配置不存在") from exc
+
+
+def _topic(runtime, name: str):
+    topic = runtime.configs.snapshot().topics.get(name)
+    if topic is None:
+        raise HTTPException(404, "检查主题不存在")
+    return topic
+
+
+@router.get("/configs/topic/{name}/rules")
+def export_rules(name: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
+    """导出主题的 L1 / L2 / 分级规则（JSON），可编辑后再导入。"""
+    return rule_io.export_rules(_topic(runtime, name))
+
+
+@router.post("/configs/topic-rules/import")
+def import_rules(body: RuleImport, _: AdminUser, runtime: RuntimeDep) -> dict:
+    """解析导入的规则，返回预览（合法规则、错误、与表单中现有规则的差异），不保存。
+    格式不对时可用 L2 配置的模型改写成正确格式；前端确认后合并进表单，再由用户保存为新版本。"""
+    routes = runtime.configs.snapshot().routes("l2")
+
+    def repair(prompt: str) -> str:
+        def call(route, gateway):
+            with tempfile.TemporaryDirectory(prefix="rules-") as tmp:
+                return invoke(route, gateway, prompt, system="你是配置格式转换助手，只输出 JSON。", workdir=Path(tmp),
+                              log_prefix=Path(tmp) / "repair", cancelled=lambda: False, timeout=300).text
+        try:
+            return runtime.pool.call(routes, call)[1]
+        except (ModelUnavailable, ModelCancelled) as exc:
+            raise HTTPException(502, f"模型改写失败：{exc}") from exc
+
+    return rule_io.import_rules(body.text, body.current, repair if body.repair and routes else None) | {
+        "can_repair": bool(routes)}

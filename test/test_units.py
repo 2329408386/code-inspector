@@ -464,3 +464,83 @@ def test_estimate_slices_and_history():
     assert by["l3"] == round(2 * 200)                                                 # 13.4 个问题，每次 8 个 → 2 次
     r = estimate(sizes, Slicing(), run_l1=False, run_l2=False, l2_topics=1, capacity={}, history=[])
     assert {s["stage"] for s in r["stages"]} == {"prepare", "dedup", "l3"} and "默认" in r["basis"]
+
+
+def test_rule_import_parse_repair_merge():
+    from src.engine import rule_io
+
+    body = {"l2_rules": [{"id": "A", "name": "a", "description": "d"}], "l1_rules": [], "level_rules": []}
+    text = """
+- id: A
+  name: a
+  description: 新描述
+- id: B
+  name: b
+  description: d2
+- id: X
+  tool: semgrep
+  ref: "rules: []"
+- id: LV
+  level: C1
+  keywords: [deadlock]
+"""
+    res = rule_io.import_rules(text, body)
+    assert not res["errors"] and not res["repaired"]
+    assert res["diff"]["l2_rules"] == {"added": ["B"], "updated": ["A"], "unchanged": []}
+    assert [r["id"] for r in res["rules"]["l1_rules"]] == ["X"] and res["rules"]["level_rules"][0]["level"] == "C1"
+    merged = rule_io.merge(body, res["rules"])
+    assert [r["id"] for r in merged["l2_rules"]] == ["A", "B"] and merged["l2_rules"][0]["description"] == "新描述"
+
+    # 格式不对：交给模型改写；没有模型时只报错
+    bad = '{"l2_rules": [{"id": "C", "title": "缺 name 和 description"}]}'
+    assert rule_io.import_rules(bad, body)["errors"] and not rule_io.import_rules(bad, body)["rules"]["l2_rules"]
+    prompts = []
+
+    def repair(prompt):
+        prompts.append(prompt)
+        return '好的：{"l2_rules": [{"id": "C", "name": "c", "description": "缺 name 和 description"}]}'
+
+    res = rule_io.import_rules(bad, body, repair)
+    assert res["repaired"] and not res["errors"] and res["rules"]["l2_rules"][0]["name"] == "c"
+    assert "缺 name" in prompts[0] and "l2_rules" in prompts[0]
+    res = rule_io.import_rules("not: [valid", body, lambda p: "还是不行")
+    assert res["errors"] and not res["repaired"]
+
+
+def test_candidate_groups_and_export_rows():
+    from src.api.tasks import candidate_groups, export_rows
+
+    issues = [
+        {"fingerprint": "f1", "title": "t1", "file": "A.java", "line": 3, "group": "C1", "rule_ids": ["R1"], "sources": ["l1:pmd", "l2:llm"],
+         "duplicates": [{"fingerprint": "f3"}], "review_decision": "confirmed", "review_comment": "确实会触发"},
+        {"fingerprint": "f2", "title": "t2", "file": "B.java", "line": 9, "group": "intercepted", "rule_ids": ["R2"], "sources": ["l2:llm"],
+         "duplicates": []},
+    ]
+    candidates = [{"id": 1, "fingerprint": "f1"}, {"id": 2, "fingerprint": "f1"}, {"id": 3, "fingerprint": "f3"},
+                  {"id": 4, "fingerprint": "f2"}, {"id": 5, "fingerprint": "gone"}]
+    groups = {g["fingerprint"]: g for g in candidate_groups(candidates, issues)}
+    assert groups["f1"]["candidates"] == [1, 2, 3] and groups["f1"]["same_cause"] == ["f3"]
+    assert groups["f2"]["candidates"] == [4]
+    rows = export_rows(issues, ["C1", "intercepted"], "all")
+    assert [r["level"] for r in rows] == ["C1", "L3 拦截"] and rows[0]["review_decision"] == "确认"
+    assert rows[0]["sources"] == "l1:pmd, l2:llm" and rows[0]["review_comment"] == "确实会触发"
+    assert [r["fingerprint"] for r in export_rows(issues, ["C1", "intercepted"], "reviewed")] == ["f1"]
+    assert export_rows(issues, ["C1"], "rejected") == []
+
+
+def test_compare_dimensions():
+    from src.engine.evaluation import TaskResult, compare
+
+    def issue(fp, group, decision=None):
+        return {"fingerprint": fp, "group": group, "sources": ["l2:llm"], "review_decision": decision}
+
+    a1 = TaskResult([issue("x", "C1", "confirmed"), issue("y", "intercepted")], {"x", "y"}, "b1", 1000, 600, 4)
+    a2 = TaskResult([issue("x", "C1", "confirmed"), issue("z", "C2", "rejected")], {"x", "z"}, "b1", 1000, 600, 4)
+    b = TaskResult([issue("x", "C3")], {"x"}, None, 2000, 60, 1)
+    result = {g["label"]: g for g in compare({"整文件": [a1, a2], "按方法组": [b]})}
+    a = result["整文件"]
+    assert a["tasks"] == 2 and a["batches"] == 1
+    assert a["l2_stability"] == 1 / 3 and a["issue_stability"] == 1 / 2
+    assert a["false_positive"] == 1 / 2 and a["reviewed"] == 2 and a["intercept"] == 1 / 3
+    assert a["per_kline"] == 3 / 2000 * 1000 and a["minutes_per_kline"] == 20 / 2000 * 1000 and a["l2_calls"] == 4
+    assert result["按方法组"]["l2_stability"] is None and result["按方法组"]["false_positive"] is None

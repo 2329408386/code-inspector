@@ -1,10 +1,14 @@
 """扫描任务（管理员新建、取消，登录用户查看）与人工判断（登录用户提交，结论按指纹记录，跨轮次、跨版本复用）。"""
 from __future__ import annotations
 
+import csv
+import io
+import json
 from datetime import UTC, datetime
 from typing import Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from ..engine import evaluation
@@ -187,6 +191,84 @@ def cancel_task(task_id: str, _: AdminUser, runtime: RuntimeDep) -> dict:
 @router.get("/tasks/{task_id}/issues")
 def task_issues(task_id: str, _: CurrentUser, runtime: RuntimeDep) -> list[dict]:
     return runtime.findings.issues(task_id)
+
+
+def candidate_groups(candidates: list[dict], issues: list[dict]) -> list[dict]:
+    """去重分组：每个问题由哪些原始候选合并而来（同一位置、同一类别的归一去重，加上 L3 认定同一根因的合并）。"""
+    owner = {i["fingerprint"]: i["fingerprint"] for i in issues}
+    owner |= {d["fingerprint"]: i["fingerprint"] for i in issues for d in i.get("duplicates", [])}
+    members: dict[str, list[int]] = {}
+    for c in candidates:
+        if c["fingerprint"] in owner:
+            members.setdefault(owner[c["fingerprint"]], []).append(c["id"])
+    return [{"fingerprint": i["fingerprint"], "title": i["title"], "file": i["file"], "line": i["line"],
+             "group": i["group"], "candidates": members.get(i["fingerprint"], []),
+             "same_cause": [d["fingerprint"] for d in i.get("duplicates", [])]}
+            for i in issues]
+
+
+@router.get("/tasks/{task_id}/candidates")
+def task_candidates(task_id: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
+    """L1 / L2 的原始候选与去重分组。"""
+    if runtime.tasks.get(task_id) is None:
+        raise HTTPException(404, "任务不存在")
+    candidates = runtime.findings.candidates(task_id)
+    return {"candidates": candidates, "groups": candidate_groups(candidates, runtime.findings.issues(task_id))}
+
+
+EXPORT_FIELDS = [
+    ("level", "级别"), ("title", "问题"), ("file", "文件"), ("line", "行"), ("method", "方法"), ("category", "类别"),
+    ("rule_ids", "规则"), ("sources", "来源"), ("reason", "问题说明"), ("scenario", "触发场景"), ("fix", "修复建议"),
+    ("verdict_reason", "L3 结论"), ("review_decision", "人工结论"), ("review_reason", "人工原因"),
+    ("review_comment", "人工理由"), ("reviewer", "判断人"), ("fingerprint", "指纹"),
+]
+DECISIONS = {"confirmed": "确认", "rejected": "驳回", None: "未判断"}
+
+
+def export_rows(issues: list[dict], groups: list[str], reviewed: str) -> list[dict]:
+    """按去向（C1–C4 / intercepted / existing）与人工结论筛选，转成导出的行。"""
+    rows = []
+    for issue in issues:
+        if issue["group"] not in groups:
+            continue
+        if reviewed == "reviewed" and not issue.get("review_decision") or reviewed in ("confirmed", "rejected") \
+                and issue.get("review_decision") != reviewed:
+            continue
+        row = {key: issue.get(key) for key, _ in EXPORT_FIELDS}
+        row["level"] = {"intercepted": "L3 拦截", "existing": "存量"}.get(issue["group"], issue["group"])
+        row["rule_ids"] = ", ".join(issue.get("rule_ids") or [])
+        row["sources"] = ", ".join(issue.get("sources") or [])
+        row["review_decision"] = DECISIONS.get(issue.get("review_decision"), issue.get("review_decision"))
+        rows.append(row)
+    order = {g: n for n, g in enumerate(["C1", "C2", "C3", "C4", "L3 拦截", "存量"])}
+    return sorted(rows, key=lambda r: (order.get(r["level"], 9), r["file"], r["line"]))
+
+
+def attachment(filename: str) -> dict[str, str]:
+    """下载头：文件名可能含中文，用 RFC 5987 编码。"""
+    return {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"}
+
+
+@router.get("/tasks/{task_id}/export")
+def export_task(task_id: str, _: CurrentUser, runtime: RuntimeDep, groups: str = "C1,C2",
+                reviewed: Literal["all", "reviewed", "confirmed", "rejected"] = "all",
+                format: Literal["csv", "json"] = "csv") -> Response:
+    """导出问题与人工分析结果：groups 为逗号分隔的级别（C1–C4、intercepted、existing），可多选。"""
+    task = runtime.tasks.get(task_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    rows = export_rows(runtime.findings.issues(task_id), [g for g in groups.split(",") if g], reviewed)
+    name = f"{task.repo}-{task.id[:8]}-{groups.replace(',', '_')}"
+    if format == "json":
+        body = json.dumps({"task": task.id, "repo": task.repo, "branch": task.branch, "commit": task.commit_sha,
+                           "issues": rows}, ensure_ascii=False, indent=2)
+        return Response(body, media_type="application/json", headers=attachment(f"{name}.json"))
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow([title for _, title in EXPORT_FIELDS])
+    writer.writerows([[row[key] if row[key] is not None else "" for key, _ in EXPORT_FIELDS] for row in rows])
+    # 带 BOM，Excel 直接打开不乱码
+    return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers=attachment(f"{name}.csv"))
 
 
 class ReviewRequest(BaseModel):

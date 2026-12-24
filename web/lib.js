@@ -23,6 +23,20 @@ export async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
+// 带登录凭据下载文件（导出）
+export async function download(path) {
+  const token = localStorage.getItem('token');
+  const res = await fetch(path, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `下载失败（${res.status}）`);
+  const match = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('content-disposition') || '');
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement('a'), { href: url, download: match ? decodeURIComponent(match[1]) : 'export' });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 // h('div', {class: 'x', onclick: fn}, child1, child2...)
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -105,11 +119,11 @@ export const costTable = (calls) => table([
 ], calls, '没有模型调用记录');
 
 // 弹窗：modal(标题, 内容, [[按钮文字, onClick(close) , class], ...])；点遮罩、右上角 × 或按 Esc 关闭
-export function modal(title, body, actions = []) {
+export function modal(title, body, actions = [], { wide = false } = {}) {
   const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
   const onKey = (e) => { if (e.key === 'Escape') close(); };
   const overlay = h('div', { class: 'modal-overlay', onclick: (e) => { if (e.target === overlay) close(); } },
-    h('div', { class: 'modal', role: 'dialog' },
+    h('div', { class: `modal${wide ? ' wide' : ''}`, role: 'dialog' },
       h('div', { class: 'modal-head' }, h('h3', {}, title), h('button', { type: 'button', class: 'link', onclick: close, title: '关闭' }, '✕')),
       h('div', { class: 'modal-body' }, body),
       actions.length ? h('div', { class: 'modal-foot' }, actions.map(([text, fn, cls]) => h('button', { type: 'button', class: cls || '', onclick: () => fn(close) }, text))) : ''));

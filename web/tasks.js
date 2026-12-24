@@ -1,4 +1,5 @@
 // 扫描任务：列表、新建（管理员）、详情（阶段漏斗 + 执行过程 + 问题 + 人工判断）
+import { candidatesModal, dedupModal, exportModal } from './findings.js';
 import { api, badge, fmtShort, fmtTime, h, isAdmin, kpi, lines, pageHead, pct, section, table, toast } from './lib.js';
 
 // 新建扫描 / 评测的表单。选代码仓后带出它的默认检查主题和目录，可临时修改；可勾选“夜间扫描”定时开始。
@@ -560,5 +561,14 @@ export async function renderDetail(view, id) {
   const link = (file, line) => codeLink(detail.browse_url, task.commit_sha, file, line);
   const issues = await api(`/api/tasks/${id}/issues`);
   const refreshStats = async () => funnel.replaceChildren(...overview((await api(`/api/tasks/${id}`)).stats));
-  view.append(...issuesSection(issues, link, refreshStats));
+  const counts = {};
+  issues.forEach((i) => { counts[i.group] = (counts[i.group] || 0) + 1; });
+  const open = (fn) => () => fn().catch((err) => toast(err.message, true));
+  const s = detail.stats;
+  view.append(h('div', { class: 'finding-tools' },
+    h('button', { type: 'button', onclick: open(() => candidatesModal(id, 'l1', link)), disabled: !s.l1.candidates }, `L1 原始候选（${s.l1.candidates}）`),
+    h('button', { type: 'button', onclick: open(() => candidatesModal(id, 'l2', link)), disabled: !s.l2.candidates }, `L2 原始候选（${s.l2.candidates}）`),
+    h('button', { type: 'button', onclick: open(() => dedupModal(id, link)) }, '去重分组'),
+    h('button', { type: 'button', class: 'primary', onclick: () => exportModal(id, counts) }, '导出')),
+  ...issuesSection(issues, link, refreshStats));
 }

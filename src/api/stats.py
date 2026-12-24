@@ -2,9 +2,14 @@
 某个代码仓每次扫描的拦截率、有效率趋势。"""
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Literal
+
 from fastapi import APIRouter, Query
 
 from ..engine import evaluation
+from ..engine.slicing import STRATEGY_TITLES
+from ..model.task import SLICE_DEFAULT_LINES, Task
 from .deps import CurrentUser, RuntimeDep
 
 router = APIRouter()
@@ -18,16 +23,22 @@ def rule_layers(runtime) -> dict[str, str]:
     return layers
 
 
-@router.get("/stats")
-def stats(_: CurrentUser, runtime: RuntimeDep, repo: str = "", limit: int = Query(20, ge=1, le=200)) -> dict:
-    tasks = [t for t in runtime.tasks.list(limit=1000)
-             if t.status == "success" and (not repo or t.repo == repo)][:limit]
-    ids = [t.id for t in tasks]
+def recent(runtime, repo: str, limit: int) -> list[Task]:
+    return [t for t in runtime.tasks.list(limit=1000) if t.status == "success" and (not repo or t.repo == repo)][:limit]
+
+
+def latest_issues(runtime, ids: list[str]) -> list[dict]:
     issues: dict[str, dict] = {}
     for task_id in ids:                       # 任务按时间倒序，同一指纹保留最近一次
         for issue in runtime.findings.issues(task_id):
-            issues.setdefault(issue["fingerprint"], issue)
-    unique = list(issues.values())
+            issues.setdefault(issue["fingerprint"], issue | {"task_id": task_id})
+    return list(issues.values())
+
+
+@router.get("/stats")
+def stats(_: CurrentUser, runtime: RuntimeDep, repo: str = "", limit: int = Query(20, ge=1, le=200)) -> dict:
+    ids = [t.id for t in recent(runtime, repo, limit)]
+    unique = latest_issues(runtime, ids)
     return {
         "tasks": len(ids),
         "funnel": evaluation.funnel(unique, runtime.findings.candidate_counts(ids)),
@@ -44,3 +55,62 @@ def trend(repo: str, _: CurrentUser, runtime: RuntimeDep, limit: int = Query(30,
              "eval_batch": t.eval_batch, "round": t.round, "finished_at": t.finished_at,
              **evaluation.rates(runtime.findings.issues(t.id))}
             for t in reversed(tasks)]
+
+
+RULE_GROUPS = ("C1", "C2", "C3", "C4", "intercepted")
+
+
+@router.get("/stats/issues")
+def rule_issues(rule: str, _: CurrentUser, runtime: RuntimeDep, repo: str = "", group: str = "",
+                decision: str = "", limit: int = Query(20, ge=1, le=200)) -> list[dict]:
+    """规则统计里某个数字背后的问题：某条规则命中的问题，可按去向（C1–C4 / intercepted）或人工结论筛选。"""
+    ids = [t.id for t in recent(runtime, repo, limit)]
+    return [i for i in latest_issues(runtime, ids)
+            if rule in i["rule_ids"] and i["group"] != "existing"
+            and (not group or i["group"] == group) and (not decision or i.get("review_decision") == decision)]
+
+
+def slicing_label(task: Task) -> str:
+    strategy = task.slicing.strategy
+    if strategy == "file":
+        return STRATEGY_TITLES[strategy]
+    return f"{STRATEGY_TITLES[strategy]} ≤{task.slicing.max_lines or SLICE_DEFAULT_LINES[strategy]} 行"
+
+
+LAYER_TITLES = {"auto": "自动", "both": "L1 + L2", "l1": "只跑 L1", "l2": "只跑 L2"}
+
+
+@router.get("/stats/compare")
+def compare(_: CurrentUser, runtime: RuntimeDep, repo: str = "",
+            dimension: Literal["slicing", "topic_version", "layers"] = "slicing",
+            limit: int = Query(50, ge=1, le=500)) -> list[dict]:
+    """按维度分组对比最近 limit 次成功扫描：稳定性（评测批次内一致性）、拦截率、误报率、问题密度、耗时。"""
+    tasks = recent(runtime, repo, limit)
+    revisions: dict[str, list[dict]] = {}
+
+    def topic_labels(task: Task) -> list[str]:
+        labels = []
+        for name in task.topics:
+            if name not in revisions:
+                revisions[name] = runtime.configs.history("topic", name)
+            pinned = task.topic_revisions.get(name)
+            revision = pinned or next((v["revision"] for v in revisions[name] if v["revision"] <= task.config_revision), 0)
+            note = next((v["note"] for v in revisions[name] if v["revision"] == revision), "")
+            labels.append(f"{name} #{revision}" + (f" {note}" if note else ""))
+        return labels
+
+    groups: dict[str, list[evaluation.TaskResult]] = {}
+    for task in tasks:
+        labels = {"slicing": lambda t: [slicing_label(t)], "topic_version": topic_labels,
+                  "layers": lambda t: [LAYER_TITLES.get(t.layers, t.layers)]}[dimension](task)
+        calls = {c["layer"]: c for c in runtime.findings.call_stats([task.id])}
+        seconds = 0.0
+        if task.started_at and task.finished_at:
+            seconds = (datetime.fromisoformat(task.finished_at) - datetime.fromisoformat(task.started_at)).total_seconds()
+        result = evaluation.TaskResult(
+            issues=runtime.findings.issues(task.id), l2_fingerprints=runtime.findings.fingerprints(task.id, "l2"),
+            batch=task.eval_batch, lines=task.scope.get("lines", 0), seconds=seconds,
+            l2_calls=calls.get("l2", {}).get("calls", 0))
+        for label in labels:
+            groups.setdefault(label, []).append(result)
+    return sorted(evaluation.compare(groups), key=lambda g: -g["tasks"])

@@ -543,6 +543,13 @@ class FindingStore:
             result.append(data)
         return result
 
+    def candidates(self, task_id: str) -> list[dict]:
+        """任务中 L1 / L2 报出的原始候选（去重前），fingerprint 指向合并后的问题。"""
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT * FROM candidates WHERE task_id = ? ORDER BY layer, file, line, id",
+                                (task_id,)).fetchall()
+        return [dict(row) | {"attrs": json.loads(row["attrs"])} for row in rows]
+
     def fingerprints(self, task_id: str, layer: str | None = None) -> set[str]:
         """任务的问题指纹；指定 layer 时为该层候选的指纹。"""
         with self.db.connect() as conn:
