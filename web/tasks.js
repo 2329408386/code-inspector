@@ -48,9 +48,10 @@ function depsBranchBox() {
 }
 
 const LAYERS = [['auto', '自动（按主题有没有对应规则）'], ['both', 'L1 + L2'], ['l1', '只跑 L1 工具'], ['l2', '只跑 L2 LLM']];
+// 实测（6 个文件、各 3～4 轮）极简模式一致性和检出都最好，默认选它；问题数约为按规则的 1.8 倍，L3 复核量相应增加
 const L2_STYLES = [
-  ['rules', '按规则', '把主题的 L2 规则（含正例、反例）写进提示词，逐条检查'],
-  ['free', '极简（不给规则）', '只告诉模型检查主题的范围，让它自己找出所有可能的问题；不受规则限制，适合对比规则是否束缚了模型'],
+  ['free', '极简（推荐）', '不给规则，只告诉模型检查主题的范围，让它自己找出所有可能的问题。实测一致性和检出都最好，L2 发现数约为按规则的 1.8 倍（L3 复核量相应增加）'],
+  ['rules', '按规则', '把主题的 L2 规则（含正例、反例）写进提示词逐条检查；发现数少、L3 负担小，但单轮漏得多'],
 ];
 const SLICINGS = [
   ['file', '整文件（默认）', 0, '一个文件一片，模型看到整个文件，跨方法的问题最全'],
@@ -459,7 +460,7 @@ function infoCard(task) {
     item('扫描范围', h('span', { class: 'small' }, [task.include.join(', ') || '整仓', task.exclude.length ? `排除 ${task.exclude.join(', ')}` : '',
       task.scope?.lines ? `${task.scope.files} 个源文件，${task.scope.lines.toLocaleString()} 行` : ''].filter(Boolean).join('；'))),
     item('检视层', Object.fromEntries(LAYERS)[task.layers] || task.layers),
-    item('L2 模式', (L2_STYLES.find(([v]) => v === task.l2_style) || L2_STYLES[0])[1]),
+    item('L2 模式', (L2_STYLES.find(([v]) => v === task.l2_style) || L2_STYLES[1])[1]),
     item('L2 切片', (() => {
       const [, title, limit] = SLICINGS.find(([v]) => v === task.slicing?.strategy) || SLICINGS[0];
       return limit ? `${title}（每片 ≤ ${task.slicing.max_lines || limit} 行）` : title;

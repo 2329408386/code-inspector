@@ -58,7 +58,8 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
   再由主题的 `level_rules`（类别、规则 id、关键字、路径；字段间 AND、字段内 OR）覆盖，命中的记在 `level_rule`；
   同一批中认定为同一根因的合并（`duplicates`）。
 - 任务选项：检视层 `layers`（auto 按主题有没有对应规则 / both / l1 / l2，不跑的阶段记为跳过）、主题版本 `topic_revisions`、
-  L2 切片 `slicing`（file 整文件 / split 大文件拆分 / methods 按方法组 / merge 小文件合并，拆分的片带类的骨架和原行号，
+  L2 模式 `l2_style`（free 极简：不给规则，模型从主题类别中选 category，规则 id 记为 L2-FREE:类别；rules 按规则。
+  实测极简的一致性和检出都最好，建任务表单默认极简，接口默认 rules 以兼容旧调用）、L2 切片 `slicing`（file 整文件 / split 大文件拆分 / methods 按方法组 / merge 小文件合并，拆分的片带类的骨架和原行号，
   合并的片由模型在输出中标出 file）。准备代码后记录扫描规模 `scope`，供预估耗时（`engine/estimate.py`）。
 - L1 与 L2 规则通过 `category` 对齐，去重指纹 = 主题 + 类别 + 文件 + 方法 + 主题指定的 attrs 字段。
 - 配置每次保存都追加新版本，任务记录创建时的配置版本，全程使用该版本的快照。
