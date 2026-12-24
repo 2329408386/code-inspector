@@ -85,6 +85,7 @@ class LevelRule(BaseModel):
 
 class Prompts(BaseModel):
     l2_scan: str                   # Jinja2 模板，可用变量见 engine/l2_scan.py
+    l2_free: str = ""              # 极简模式的 L2 模板（不给规则）；为空时用 engine/l2_scan.py 的通用模板
     l3_judge: str = ""
 
 

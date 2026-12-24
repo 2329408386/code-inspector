@@ -48,6 +48,10 @@ function depsBranchBox() {
 }
 
 const LAYERS = [['auto', '自动（按主题有没有对应规则）'], ['both', 'L1 + L2'], ['l1', '只跑 L1 工具'], ['l2', '只跑 L2 LLM']];
+const L2_STYLES = [
+  ['rules', '按规则', '把主题的 L2 规则（含正例、反例）写进提示词，逐条检查'],
+  ['free', '极简（不给规则）', '只告诉模型检查主题的范围，让它自己找出所有可能的问题；不受规则限制，适合对比规则是否束缚了模型'],
+];
 const SLICINGS = [
   ['file', '整文件（默认）', 0, '一个文件一片，模型看到整个文件，跨方法的问题最全'],
   ['split', '大文件拆分', 1500, '超过上限的大文件按方法组拆开，其余整文件；适合有几千行大文件的仓'],
@@ -118,6 +122,9 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const picker = topicPicker(topics);
   const rounds = h('input', { type: 'number', min: 2, max: 10, value: 3 });
   const layers = h('select', {}, LAYERS.map(([v, t]) => h('option', { value: v }, t)));
+  const l2Style = h('select', {}, L2_STYLES.map(([v, t]) => h('option', { value: v }, t)));
+  const l2StyleHelp = h('div', { class: 'hint' }, L2_STYLES[0][2]);
+  l2Style.addEventListener('change', () => { l2StyleHelp.textContent = L2_STYLES.find(([v]) => v === l2Style.value)[2]; });
   const slicing = h('select', {}, SLICINGS.map(([v, t]) => h('option', { value: v }, t)));
   const maxLines = h('input', { type: 'number', min: 100, max: 20000, step: 100 });
   const slicingHelp = h('div', { class: 'hint' });
@@ -129,7 +136,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const collect = () => ({
     kind: withRounds ? 'full' : kind.value, repo: repo.value, branch: branch.value.trim(), commit_sha: commit.value.trim(),
     base_branch: base.value.trim(), include: lines(include.value), exclude: lines(exclude.value),
-    topics: picker.names(), topic_revisions: picker.revisions(), layers: layers.value,
+    topics: picker.names(), topic_revisions: picker.revisions(), layers: layers.value, l2_style: l2Style.value,
     slicing: { strategy: slicing.value, max_lines: Number(maxLines.value) || 0 },
     scheduled_at: schedule.value(), dependency_branches: deps.value(),
     ...(withRounds ? { rounds: Number(rounds.value) } : {}),
@@ -155,7 +162,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   kind.addEventListener('change', () => { baseLabel.hidden = kind.value !== 'incremental'; changed(); });
   slicing.addEventListener('change', () => { onSlicing(); changed(); });
   picker.onChange(changed);
-  [layers, maxLines, branch, commit, include, exclude].forEach((el) => el.addEventListener('change', changed));
+  [layers, l2Style, maxLines, branch, commit, include, exclude].forEach((el) => el.addEventListener('change', changed));
   onSlicing();
   fill();
 
@@ -181,6 +188,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     !withRounds && h('label', {}, 'commit', commit),
     h('label', { class: withRounds ? 'span-4' : 'span-2' }, '检查主题（可选版本）', picker.el),
     h('label', {}, '检视层', layers),
+    h('label', { class: 'span-2' }, 'L2 模式', l2Style, l2StyleHelp),
     h('label', { class: 'span-2' }, 'L2 切片策略', h('div', { class: 'row' }, slicing, maxLines), slicingHelp),
     deps.el,
     h('div', { class: 'span-4' }, schedule.el),
@@ -451,6 +459,7 @@ function infoCard(task) {
     item('扫描范围', h('span', { class: 'small' }, [task.include.join(', ') || '整仓', task.exclude.length ? `排除 ${task.exclude.join(', ')}` : '',
       task.scope?.lines ? `${task.scope.files} 个源文件，${task.scope.lines.toLocaleString()} 行` : ''].filter(Boolean).join('；'))),
     item('检视层', Object.fromEntries(LAYERS)[task.layers] || task.layers),
+    item('L2 模式', (L2_STYLES.find(([v]) => v === task.l2_style) || L2_STYLES[0])[1]),
     item('L2 切片', (() => {
       const [, title, limit] = SLICINGS.find(([v]) => v === task.slicing?.strategy) || SLICINGS[0];
       return limit ? `${title}（每片 ≤ ${task.slicing.max_lines || limit} 行）` : title;

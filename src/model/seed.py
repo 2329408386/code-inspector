@@ -5,7 +5,8 @@
   topic.yaml    名称、标题、语言、attrs、指纹字段、驳回原因、预筛关键字
   l1.yaml       L1 工具规则（每条带 tool；Semgrep 规则的 ref 是规则 YAML 全文）
   l2.yaml       L2 规则
-  l2_scan.md    L2 提示词模板
+  l2_scan.md    L2 提示词模板（按规则）
+  l2_free.md    L2 极简模式提示词模板（不给规则，可选）
   l3_judge.md   L3 提示词模板
 """
 from __future__ import annotations
@@ -29,7 +30,7 @@ def load_topic_dir(path: Path) -> dict:
     body = dict(yaml.safe_load(read("topic.yaml")) or {})
     body["l1_rules"] = yaml.safe_load(read("l1.yaml")) or []
     body["l2_rules"] = yaml.safe_load(read("l2.yaml")) or []
-    body["prompts"] = {"l2_scan": read("l2_scan.md"), "l3_judge": read("l3_judge.md")}
+    body["prompts"] = {"l2_scan": read("l2_scan.md"), "l3_judge": read("l3_judge.md"), "l2_free": read("l2_free.md")}
     return body
 
 

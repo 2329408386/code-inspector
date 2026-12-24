@@ -56,7 +56,7 @@ export async function render(view) {
       h('div', { class: 'kpis' }, kpi('统计的扫描', data.tasks, '成功完成的扫描次数'), rateKpis(data.funnel.rates)),
       trendSection(filter.repo, points),
       section('阶段漏斗', 'L1、L2 尽量多发现，L3 尽量拦截非问题', funnelCard(data.funnel, true)),
-      section('按维度对比', '同一代码仓用不同切片策略、主题版本、检视层扫描的效果', compareBoard(filter)),
+      section('按维度对比', '同一代码仓用不同 L2 模式、切片策略、主题版本、检视层扫描的效果', compareBoard(filter)),
       section('按规则', '条形长度为命中数，颜色为去向；点击色块或数字查看具体问题（同一问题按最近一次计）', ruleBoard(data.rules, filter)),
       section('模型成本', '', costTable(data.cost), { flush: true }));
   };

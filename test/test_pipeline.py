@@ -489,3 +489,33 @@ def test_candidates_export_stats_endpoints(client, git_repo):
     res = client.post("/api/configs/topic-rules/import", headers=admin, json={
         "text": json.dumps({"l2_rules": exported["l2_rules"][:1]}), "current": topic, "repair": False}).json()
     assert res["diff"]["l2_rules"]["unchanged"] == [exported["l2_rules"][0]["id"]] and not res["errors"]
+
+
+def test_l2_free_style(client, git_repo):
+    """极简模式：不给规则，模型从主题类别中选 category；规则 id 记为 L2-FREE:类别。"""
+    admin = login(client)
+    runtime = client.app.state.runtime
+    prompts = []
+
+    def chat(route, gateway, prompt, **_):
+        prompts.append(prompt)
+        if "OrderCache.java" not in prompt:
+            return Reply('{"findings": []}')
+        return Reply(json.dumps({"findings": [
+            {"category": "check-then-act", "line": 11, "title": "cache 先查后改", "reason": "两步非原子"},
+            {"category": "不存在的类别", "line": 12, "title": "别的问题"},
+        ]}))
+
+    setup_stages(runtime, chat, FakeAgent())
+    configure(client, admin, git_repo)
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "l2_style": "free"})
+    assert res.status_code == 200 and res.json()["l2_style"] == "free"
+    runtime.execute(res.json()["id"])
+    detail = client.get(f"/api/tasks/{res.json()['id']}", headers=admin).json()
+    assert detail["task"]["status"] == "success", detail
+    assert len(prompts) == 1 and "L2-CHECK-THEN-ACT" not in prompts[0] and "category 从这些里选" in prompts[0]
+    cands = client.get(f"/api/tasks/{res.json()['id']}/candidates", headers=admin).json()["candidates"]
+    l2 = sorted((c["rule_id"], c["category"]) for c in cands if c["layer"] == "l2")
+    assert l2 == [("L2-FREE:check-then-act", "check-then-act"), ("L2-FREE:other", "other")]
+    groups = client.get("/api/stats/compare?repo=demo&dimension=l2_style", headers=admin).json()
+    assert [g["label"] for g in groups] == ["极简（不给规则）"]

@@ -180,3 +180,6 @@ ALTER TABLE tasks ADD COLUMN slicing TEXT NOT NULL DEFAULT '{"strategy": "file",
 ALTER TABLE tasks ADD COLUMN scope TEXT NOT NULL DEFAULT '{}';
 -- 配置版本说明（如“精简规则 v2”），建任务选择主题版本时显示
 ALTER TABLE config_docs ADD COLUMN note TEXT NOT NULL DEFAULT '';
+-- @migration 010_l2_style
+-- L2 模式：rules 按规则检查 / free 极简（不给规则，模型自己找主题范围内的所有问题）
+ALTER TABLE tasks ADD COLUMN l2_style TEXT NOT NULL DEFAULT 'rules';

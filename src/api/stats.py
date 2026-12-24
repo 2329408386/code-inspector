@@ -78,11 +78,12 @@ def slicing_label(task: Task) -> str:
 
 
 LAYER_TITLES = {"auto": "自动", "both": "L1 + L2", "l1": "只跑 L1", "l2": "只跑 L2"}
+L2_STYLE_TITLES = {"rules": "按规则", "free": "极简（不给规则）"}
 
 
 @router.get("/stats/compare")
 def compare(_: CurrentUser, runtime: RuntimeDep, repo: str = "",
-            dimension: Literal["slicing", "topic_version", "layers"] = "slicing",
+            dimension: Literal["slicing", "topic_version", "layers", "l2_style"] = "slicing",
             limit: int = Query(50, ge=1, le=500)) -> list[dict]:
     """按维度分组对比最近 limit 次成功扫描：稳定性（评测批次内一致性）、拦截率、误报率、问题密度、耗时。"""
     tasks = recent(runtime, repo, limit)
@@ -102,7 +103,8 @@ def compare(_: CurrentUser, runtime: RuntimeDep, repo: str = "",
     groups: dict[str, list[evaluation.TaskResult]] = {}
     for task in tasks:
         labels = {"slicing": lambda t: [slicing_label(t)], "topic_version": topic_labels,
-                  "layers": lambda t: [LAYER_TITLES.get(t.layers, t.layers)]}[dimension](task)
+                  "layers": lambda t: [LAYER_TITLES.get(t.layers, t.layers)],
+                  "l2_style": lambda t: [L2_STYLE_TITLES[t.l2_style]]}[dimension](task)
         calls = {c["layer"]: c for c in runtime.findings.call_stats([task.id])}
         seconds = 0.0
         if task.started_at and task.finished_at:

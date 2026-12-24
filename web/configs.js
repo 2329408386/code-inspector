@@ -263,6 +263,7 @@ function topicForm(body, readonly) {
   const advanced = form([
     { key: 'attrs', label: 'L2 额外输出字段', type: 'textarea', rows: 3, hint: '每行“字段名: 说明”，L2 会在结果的 attrs 中输出这些字段。' },
     { key: 'l2_scan', label: 'L2 提示词', type: 'textarea', code: true, rows: 14, hint: 'Jinja2 模板，必须包含 {{ output_format }}。' },
+    { key: 'l2_free', label: 'L2 极简提示词', type: 'textarea', code: true, rows: 10, hint: '任务选择“L2 模式：极简”时使用，不给规则；可用 {{ topic_title }}、{{ focus }}（主题说明）、{{ code }}、{{ hints }}，必须包含 {{ output_format }}。留空用内置的通用模板。' },
     { key: 'l3_judge', label: 'L3 提示词', type: 'textarea', code: true, rows: 14, hint: 'Jinja2 模板，必须包含 {{ output_format }}。' },
   ], { attrs: attrsText, ...body.prompts }, readonly);
   return {
@@ -279,7 +280,7 @@ function topicForm(body, readonly) {
         // 每行“字段名: 说明”，说明里可以有逗号，只按换行分
         attrs: Object.fromEntries(adv.attrs.split('\n').filter((line) => line.trim())
           .map((line) => line.split(/[:：]/)).map(([k, ...v]) => [k.trim(), v.join(':').trim()])),
-        prompts: { l2_scan: adv.l2_scan, l3_judge: adv.l3_judge },
+        prompts: { l2_scan: adv.l2_scan, l2_free: adv.l2_free, l3_judge: adv.l3_judge },
       };
     },
   };

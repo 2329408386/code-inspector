@@ -78,7 +78,7 @@ export function ruleBoard(rules, filter) {
 
 // ---------------------------------------------------------------- 按维度对比
 
-const DIMENSIONS = [['slicing', '切片策略'], ['topic_version', '主题版本'], ['layers', '检视层']];
+const DIMENSIONS = [['l2_style', 'L2 模式'], ['slicing', '切片策略'], ['topic_version', '主题版本'], ['layers', '检视层']];
 const METRICS = [
   { key: 'l2_stability', name: 'L2 稳定性', note: '评测批次内各轮 L2 候选的一致性', rate: true, good: 'high' },
   { key: 'issue_stability', name: '结果稳定性', note: '评测批次内各轮 C1–C4 问题的一致性', rate: true, good: 'high' },
@@ -116,7 +116,7 @@ export function compareBoard(filter) {
       }]),
     ], groups)) : h('div', { class: 'empty' }, '没有成功的扫描'));
   }
-  load('slicing');
+  load('l2_style');
   return h('div', {}, h('div', { class: 'rb-tools' }, h('div', { class: 'row' }, chips),
     h('span', { class: 'muted small' }, '稳定性来自评测（同一 commit 重复执行）；误报率需要人工判断；绿色为该列最好的一组')), body);
 }

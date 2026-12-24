@@ -13,6 +13,7 @@ TaskStatus = Literal["pending", "running", "success", "failed", "cancelled"]
 
 
 Layers = Literal["auto", "l1", "l2", "both"]
+L2Style = Literal["rules", "free"]   # 按规则检查 / 极简：不给规则，让模型自己找主题范围内的所有问题
 SliceStrategy = Literal["file", "split", "methods", "merge"]
 # 各切片策略的默认行数上限
 SLICE_DEFAULT_LINES = {"file": 0, "split": 1500, "methods": 400, "merge": 2000}
@@ -56,6 +57,7 @@ class Task(BaseModel):
     dependencies: list[dict[str, str]] = Field(default_factory=list)
     # 跑哪些层：auto 按主题有没有对应规则决定；l1 / l2 只跑一层；both 两层都跑（L3 总是执行）
     layers: Layers = "auto"
+    l2_style: L2Style = "rules"
     # 检查主题的版本：主题名 → 配置版本号；不在其中的主题用任务创建时的最新版本
     topic_revisions: dict[str, int] = Field(default_factory=dict)
     slicing: Slicing = Field(default_factory=lambda: Slicing())

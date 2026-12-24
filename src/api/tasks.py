@@ -15,7 +15,7 @@ from ..engine import evaluation
 from ..engine.estimate import History, estimate
 from ..engine.prepare import in_scope
 from ..engine.runtime import Runtime
-from ..model.task import Layers, Slicing, Task
+from ..model.task import L2Style, Layers, Slicing, Task
 from ..util import git
 from ..util.lang import for_file
 from ..util.settings import new_id, now_iso
@@ -39,6 +39,7 @@ class TaskCreate(BaseModel):
     dependency_branches: dict[str, str] = Field(default_factory=dict)
     dependencies: list[dict[str, str]] = Field(default_factory=list, exclude=True)   # 补全后填入，不接受外部传入
     layers: Layers = "auto"
+    l2_style: L2Style = "rules"    # rules 按规则 / free 极简（不给规则）
     topic_revisions: dict[str, int] = Field(default_factory=dict)   # 检查主题 → 版本号；不填用最新版本
     slicing: Slicing = Field(default_factory=Slicing)
 
@@ -86,6 +87,8 @@ def resolve_request(body: TaskCreate, runtime: Runtime) -> tuple[TaskCreate, int
         raise HTTPException(404, str(exc).strip("'")) from exc
     rules = pinned.rules(body.topics)
     for layer, title in (("l1", "L1"), ("l2", "L2")):
+        if layer == "l2" and body.l2_style == "free":       # 极简模式不需要 L2 规则
+            continue
         if body.layers in (layer, "both") and not any(getattr(r, layer) for r in rules):
             raise HTTPException(422, f"所选检查主题（及版本）没有启用的 {title} 规则，不能选择跑 {title}")
     return body.model_copy(update={"topic_revisions": pins}), snapshot.revision
@@ -93,7 +96,8 @@ def resolve_request(body: TaskCreate, runtime: Runtime) -> tuple[TaskCreate, int
 
 def task_options(body: TaskCreate) -> dict:
     """新建任务（扫描、评测）时从请求带过去的选项。"""
-    return {"layers": body.layers, "topic_revisions": body.topic_revisions, "slicing": body.slicing}
+    return {"layers": body.layers, "topic_revisions": body.topic_revisions, "slicing": body.slicing,
+            "l2_style": body.l2_style}
 
 
 @router.get("/tasks")
@@ -151,10 +155,11 @@ def estimate_task(body: TaskCreate, _: CurrentUser, runtime: RuntimeDep) -> dict
     except git.GitError as exc:
         return {"available": False, "reason": f"读取代码失败：{exc}"}
     rules = snapshot.rules(body.topics)
-    has = {layer: any(getattr(r, layer) for r in rules) for layer in ("l1", "l2")}
+    free = body.l2_style == "free"
+    has = {"l1": any(r.l1 for r in rules), "l2": free or any(r.l2 for r in rules)}
     run = {layer: has[layer] and body.layers in ("auto", "both", layer) for layer in ("l1", "l2")}
     capacity = {layer: sum(r.capacity for r in snapshot.routes(layer)) or 1 for layer in ("l2", "l3")}
-    return estimate(sizes, body.slicing, run_l1=run["l1"], run_l2=run["l2"], l2_topics=sum(bool(r.l2) for r in rules),
+    return estimate(sizes, body.slicing, run_l1=run["l1"], run_l2=run["l2"], l2_topics=len(rules) if free else sum(bool(r.l2) for r in rules),
                     capacity=capacity, history=history(runtime))
 
 
