@@ -20,6 +20,15 @@ LOG_FILE = ROOT / "logs" / "code-inspector.log"   # 每天零点切分，保留 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 
+
+class FreshStaticFiles(StaticFiles):
+    """前端是不打包的 ES 模块：每次都向服务端确认（未变化时返回 304），避免升级后浏览器混用新旧模块导致白屏。"""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
 def setup_logging() -> None:
     LOG_FILE.parent.mkdir(exist_ok=True)
     file_handler = TimedRotatingFileHandler(LOG_FILE, when="midnight", backupCount=14, encoding="utf-8")
@@ -43,7 +52,7 @@ def create_app(settings: Settings) -> FastAPI:
     def health() -> dict:
         return {"ok": True}
 
-    app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")
+    app.mount("/", FreshStaticFiles(directory=ROOT / "web", html=True), name="web")
     return app
 
 
