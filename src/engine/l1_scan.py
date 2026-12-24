@@ -60,6 +60,8 @@ class L1Stage(Stage):
     title = "L1 工具扫描"
 
     def run(self, ctx: Context) -> str:
+        if ctx.task.layers == "l2":
+            raise StageSkipped("任务选择了只跑 L2")
         by_tool = rules_by_tool(ctx)
         if not by_tool or not ctx.files:
             raise StageSkipped("没有适用的 L1 规则")

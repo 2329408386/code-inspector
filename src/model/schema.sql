@@ -172,3 +172,11 @@ UPDATE issues SET level = CASE
     WHEN verdict = 'invalid' THEN NULL
     ELSE 'C4' END;
 ALTER TABLE issues DROP COLUMN trigger;
+-- @migration 009_task_options
+-- 任务选项：跑哪些层、检查主题的版本、L2 切片策略；准备代码后记录扫描范围的规模（供预估耗时）
+ALTER TABLE tasks ADD COLUMN layers TEXT NOT NULL DEFAULT 'auto';
+ALTER TABLE tasks ADD COLUMN topic_revisions TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE tasks ADD COLUMN slicing TEXT NOT NULL DEFAULT '{"strategy": "file", "max_lines": 0}';
+ALTER TABLE tasks ADD COLUMN scope TEXT NOT NULL DEFAULT '{}';
+-- 配置版本说明（如“精简规则 v2”），建任务选择主题版本时显示
+ALTER TABLE config_docs ADD COLUMN note TEXT NOT NULL DEFAULT '';

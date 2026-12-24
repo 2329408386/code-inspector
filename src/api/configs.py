@@ -15,6 +15,7 @@ router = APIRouter()
 
 class ConfigWrite(BaseModel):
     body: dict
+    note: str = ""                 # 版本说明（如“精简规则 v2”），建任务选择主题版本时显示
 
 
 class ModelTest(BaseModel):
@@ -74,12 +75,20 @@ def list_configs(kind: str, _: CurrentUser, runtime: RuntimeDep) -> list[dict]:
 
 
 @router.get("/configs/{kind}/{name}")
-def get_config(kind: str, name: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
+def get_config(kind: str, name: str, _: CurrentUser, runtime: RuntimeDep, revision: int | None = None) -> dict:
+    """某项配置；指定 revision 时取该版本（必须是这项配置自己的版本）。"""
     _check_kind(kind)
-    doc = runtime.configs.get(kind, name)
-    if doc is None:
+    doc = runtime.configs.get(kind, name, revision)
+    if doc is None or (revision is not None and doc["revision"] != revision):
         raise HTTPException(404, "配置不存在")
     return _mask(doc)
+
+
+@router.get("/configs/{kind}/{name}/versions")
+def config_versions(kind: str, name: str, _: CurrentUser, runtime: RuntimeDep) -> list[dict]:
+    """这项配置的各个版本（新的在前）：版本号、作者、时间、说明；主题附带启用的规则数。"""
+    _check_kind(kind)
+    return [v for v in runtime.configs.history(kind, name) if not v["deleted"]]
 
 
 def _validated(kind: str, name: str, body: dict, runtime) -> BaseModel:
@@ -113,7 +122,8 @@ def test_model(body: ModelTest, _: AdminUser, runtime: RuntimeDep) -> dict:
 def save_config(kind: str, name: str, body: ConfigWrite, admin: AdminUser, runtime: RuntimeDep) -> dict:
     _check_kind(kind)
     model = _validated(kind, name, body.body, runtime)
-    return {"revision": runtime.configs.save(kind, name, model.model_dump(exclude={"name"}), admin["username"])}
+    return {"revision": runtime.configs.save(kind, name, model.model_dump(exclude={"name"}), admin["username"],
+                                             body.note.strip())}
 
 
 @router.delete("/configs/{kind}/{name}")

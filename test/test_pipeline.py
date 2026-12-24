@@ -412,3 +412,45 @@ def test_source_dependencies(client, git_repo, tmp_path):
     finally:
         for cleanup in reversed(ctx.cleanups):
             cleanup()
+
+
+def test_task_options_layers_versions_estimate(client, git_repo):
+    """只跑 L2、指定主题的历史版本、切片策略；预估耗时。"""
+    admin = login(client)
+    runtime = client.app.state.runtime
+    chat = FakeChat()
+    setup_stages(runtime, chat, FakeAgent())
+    configure(client, admin, git_repo)
+    topic = client.get("/api/configs/topic/concurrency", headers=admin).json()
+    old_revision = topic["revision"]
+    body = topic["body"] | {"l2_rules": [r | {"enabled": False} for r in topic["body"]["l2_rules"]]}
+    res = client.put("/api/configs/topic/concurrency", headers=admin, json={"body": body, "note": "关掉 L2"})
+    assert res.status_code == 200
+    versions = client.get("/api/configs/topic/concurrency/versions", headers=admin).json()
+    assert versions[0]["note"] == "关掉 L2" and versions[0]["l2"] == 0 and versions[1]["revision"] == old_revision
+
+    # 最新版本没有 L2 规则：只跑 L2 不允许；指定旧版本可以
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "layers": "l2"})
+    assert res.status_code == 422 and "L2" in res.json()["detail"]
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "layers": "l2",
+                                                         "topic_revisions": {"concurrency": old_revision},
+                                                         "slicing": {"strategy": "methods", "max_lines": 300}})
+    assert res.status_code == 200, res.text
+    task = res.json()
+    assert task["topic_revisions"] == {"concurrency": old_revision} and task["slicing"]["strategy"] == "methods"
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "topic_revisions": {"concurrency": 999999}})
+    assert res.status_code == 404
+
+    # 还没拉取过代码时不能预估
+    assert client.post("/api/tasks/estimate", headers=admin, json={"repo": "demo"}).json()["available"] is False
+    runtime.execute(task["id"])
+    detail = client.get(f"/api/tasks/{task['id']}", headers=admin).json()
+    stages = {e["stage"]: e for e in detail["events"]}
+    assert detail["task"]["status"] == "success", detail
+    assert stages["l1"]["status"] == "skipped" and "只跑 L2" in stages["l1"]["message"]
+    assert "按方法组" in stages["slicing"]["message"] and len(chat.prompts) == 1
+    assert detail["task"]["scope"]["files"] == 1 and detail["task"]["scope"]["lines"] > 0
+
+    est = client.post("/api/tasks/estimate", headers=admin, json={"repo": "demo", "include": ["order/"]}).json()
+    assert est["available"] and est["files"] == 1 and est["slices"] == 0       # 最新版本没有 L2 规则
+    assert [s["stage"] for s in est["stages"]][0] == "prepare" and est["total"] > 0

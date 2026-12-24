@@ -9,7 +9,7 @@ from ..model.task import Task
 from ..util import git
 from ..util.settings import new_id, now_iso
 from .deps import AdminUser, CurrentUser, RuntimeDep
-from .tasks import TaskCreate, resolve_request, schedule_time
+from .tasks import TaskCreate, resolve_request, schedule_time, task_options
 
 router = APIRouter()
 
@@ -48,6 +48,7 @@ def create_eval(body: EvalCreate, admin: AdminUser, runtime: RuntimeDep) -> dict
             exclude=request.exclude, topics=request.topics, dependencies=dependencies, config_revision=revision,
             eval_batch=batch,
             round=index, created_by=admin["username"], created_at=created_at, scheduled_at=scheduled,
+            **task_options(request),
         ))
     return {"batch": batch}
 

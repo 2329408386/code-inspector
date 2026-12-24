@@ -206,11 +206,11 @@ class ConfigStore:
         with self.db.connect() as conn:
             return conn.execute("SELECT COALESCE(MAX(revision), 0) FROM config_docs").fetchone()[0]
 
-    def save(self, kind: str, name: str, body: dict, author: str) -> int:
+    def save(self, kind: str, name: str, body: dict, author: str, note: str = "") -> int:
         with self.db.connect() as conn:
             cursor = conn.execute(
-                "INSERT INTO config_docs (kind, name, body, author, created_at) VALUES (?, ?, ?, ?, ?)",
-                (kind, name, json.dumps(body, ensure_ascii=False), author, now_iso()),
+                "INSERT INTO config_docs (kind, name, body, author, created_at, note) VALUES (?, ?, ?, ?, ?, ?)",
+                (kind, name, json.dumps(body, ensure_ascii=False), author, now_iso(), note),
             )
             return cursor.lastrowid
 
@@ -250,19 +250,34 @@ class ConfigStore:
         return [_doc(row) for row in rows]
 
     def history(self, kind: str, name: str) -> list[dict]:
+        """某个配置的各个版本（新的在前），带版本说明；主题附带启用的 L1 / L2 规则数。"""
         with self.db.connect() as conn:
             rows = conn.execute(
-                "SELECT revision, deleted, author, created_at FROM config_docs WHERE kind = ? AND name = ? "
+                "SELECT revision, deleted, author, created_at, note, body FROM config_docs WHERE kind = ? AND name = ? "
                 "ORDER BY revision DESC",
                 (kind, name),
             ).fetchall()
-        return [dict(row) | {"deleted": bool(row["deleted"])} for row in rows]
+        result = []
+        for row in rows:
+            item = {k: row[k] for k in ("revision", "author", "created_at", "note")} | {"deleted": bool(row["deleted"])}
+            if kind == "topic" and not row["deleted"]:
+                body = json.loads(row["body"])
+                item |= {"l1": sum(r.get("enabled", True) for r in body.get("l1_rules", [])),
+                         "l2": sum(r.get("enabled", True) for r in body.get("l2_rules", []))}
+            result.append(item)
+        return result
 
-    def snapshot(self, revision: int | None = None) -> Snapshot:
+    def snapshot(self, revision: int | None = None, pins: dict[str, int] | None = None) -> Snapshot:
+        """某个配置版本的全部配置；pins 指定检查主题用哪个版本（主题名 → 版本号）。"""
         rev = self.revision() if revision is None else revision
         docs: dict[str, dict[str, dict]] = {}
         for doc in self.list(revision=rev):
             docs.setdefault(doc["kind"], {})[doc["name"]] = doc["body"]
+        for name, pinned in (pins or {}).items():
+            doc = self.get("topic", name, pinned)
+            if doc is None or doc["revision"] != pinned:
+                raise KeyError(f"检查主题 {name} 没有版本 #{pinned}")
+            docs.setdefault("topic", {})[name] = doc["body"]
         return Snapshot(rev, docs)
 
 
@@ -274,6 +289,8 @@ def _task(row) -> Task:
     data["exclude"] = json.loads(data.pop("exclude_paths"))
     data["topics"] = json.loads(data["topics"])
     data["dependencies"] = json.loads(data.get("dependencies") or "[]")
+    for key, default in (("topic_revisions", "{}"), ("slicing", "{}"), ("scope", "{}")):
+        data[key] = json.loads(data.get(key) or default)
     data.pop("cancel_requested", None)
     return Task.model_validate(data)
 
@@ -287,12 +304,13 @@ class TaskStore:
             conn.execute(
                 """INSERT INTO tasks (id, kind, repo, branch, commit_sha, base_branch, base_sha, include_paths,
                    exclude_paths, topics, config_revision, eval_batch, round, status, created_by, created_at,
-                   scheduled_at, dependencies)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)""",
+                   scheduled_at, dependencies, layers, topic_revisions, slicing)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)""",
                 (task.id, task.kind, task.repo, task.branch, task.commit_sha, task.base_branch, task.base_sha,
                  json.dumps(task.include), json.dumps(task.exclude), json.dumps(task.topics),
                  task.config_revision, task.eval_batch, task.round, task.created_by, task.created_at,
-                 task.scheduled_at, json.dumps(task.dependencies)),
+                 task.scheduled_at, json.dumps(task.dependencies), task.layers, json.dumps(task.topic_revisions),
+                 task.slicing.model_dump_json()),
             )
         return task
 
@@ -378,11 +396,12 @@ class TaskStore:
                 (status, error[:4000], now_iso(), task_id),
             )
 
-    def set_commit(self, task_id: str, sha: str, base_sha: str = "", dependencies: list[dict] | None = None) -> None:
-        """记录准备代码时解析出的 commit（主仓、增量基点、各依赖仓）。"""
+    def set_commit(self, task_id: str, sha: str, base_sha: str = "", dependencies: list[dict] | None = None,
+                   scope: dict | None = None) -> None:
+        """记录准备代码时解析出的 commit（主仓、增量基点、各依赖仓）与扫描范围的规模。"""
         with self.db.connect() as conn:
-            conn.execute("UPDATE tasks SET commit_sha = ?, base_sha = ?, dependencies = ? WHERE id = ?",
-                         (sha, base_sha, json.dumps(dependencies or []), task_id))
+            conn.execute("UPDATE tasks SET commit_sha = ?, base_sha = ?, dependencies = ?, scope = ? WHERE id = ?",
+                         (sha, base_sha, json.dumps(dependencies or []), json.dumps(scope or {}), task_id))
 
     def latest_full(self, repo: str, branch: str, before: str) -> Task | None:
         """增量扫描的基线：同一代码仓最近一次成功的全量扫描，优先同一分支。"""

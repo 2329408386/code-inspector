@@ -337,10 +337,11 @@ export async function render(view) {
         result.textContent = err.message;
       } finally { event.target.disabled = false; }
     };
+    const note = h('input', { class: 'version-note', placeholder: '版本说明（选填），如“精简规则 v2”' });
     const save = async () => {
       const target = nameInput.value.trim();
       try {
-        const res = await api(`/api/configs/${currentKind}/${encodeURIComponent(target)}`, { method: 'PUT', body: { body: content.read() } });
+        const res = await api(`/api/configs/${currentKind}/${encodeURIComponent(target)}`, { method: 'PUT', body: { body: content.read(), note: note.value } });
         toast(`已保存（配置版本 #${res.revision}）`);
         await loadList(target);
         open(target);
@@ -356,9 +357,10 @@ export async function render(view) {
       content.el,
       h('div', { class: 'row actions' },
         !readonly && h('button', { class: 'primary', onclick: save }, '保存'),
+        !readonly && currentKind === 'topic' && note,
         !readonly && currentKind === 'model' && h('button', { onclick: test }, '测试连接'),
         !readonly && !isNew && h('button', { class: 'danger', onclick: remove }, '删除'),
-        meta && h('span', { class: 'muted small' }, meta)),
+        meta && (typeof meta === 'string' ? h('span', { class: 'muted small' }, meta) : meta)),
       currentKind === 'model' ? h('div', { style: 'margin-top:10px' }, result) : '');
   }
 
@@ -372,9 +374,20 @@ export async function render(view) {
     show('', body, true);
   }
 
-  async function open(name) {
-    const doc = await api(`/api/configs/${currentKind}/${encodeURIComponent(name)}`);
-    show(name, doc.body, false, `配置版本 #${doc.revision} · ${doc.author}`);
+  // 检查主题可以查看历史版本：选中后载入编辑器，保存即成为最新版本（建任务时也可直接选历史版本）
+  async function open(name, revision = null) {
+    const path = `/api/configs/${currentKind}/${encodeURIComponent(name)}`;
+    const doc = await api(revision ? `${path}?revision=${revision}` : path);
+    let meta = `配置版本 #${doc.revision} · ${doc.author}${doc.note ? ` · ${doc.note}` : ''}`;
+    if (currentKind === 'topic') {
+      const versions = await api(`${path}/versions`);
+      const picker = h('select', { class: 'small-btn', onchange: () => open(name, Number(picker.value) === versions[0].revision ? null : Number(picker.value)) },
+        versions.map((v, i) => h('option', { value: v.revision }, `#${v.revision}${i === 0 ? '（最新）' : ''}${v.note ? ' ' + v.note : ''} · L1 ${v.l1} / L2 ${v.l2} · ${v.author}`)));
+      picker.value = doc.revision;
+      meta = h('span', { class: 'row' }, h('span', { class: 'muted small' }, '版本'), picker,
+        revision ? h('span', { class: 'small warn-text' }, '正在查看历史版本，保存后成为最新版本') : '');
+    }
+    show(name, doc.body, false, meta);
     [...list.querySelectorAll('a')].forEach((a) => a.classList.toggle('active', a.firstChild.textContent === name));
   }
 

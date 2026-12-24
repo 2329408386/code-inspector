@@ -12,6 +12,28 @@ Verdict = Literal["valid", "uncertain", "invalid"]   # uncertain 只出现在旧
 TaskStatus = Literal["pending", "running", "success", "failed", "cancelled"]
 
 
+Layers = Literal["auto", "l1", "l2", "both"]
+SliceStrategy = Literal["file", "split", "methods", "merge"]
+# 各切片策略的默认行数上限
+SLICE_DEFAULT_LINES = {"file": 0, "split": 1500, "methods": 400, "merge": 2000}
+
+
+class Slicing(BaseModel):
+    """L2 切片策略：
+    file     一个文件一片（默认）
+    split    大文件拆分：超过 max_lines 的文件按方法拆成多片，其余整文件
+    methods  按方法组：每片 = 类的字段声明 + 若干方法，不超过 max_lines，模型更聚焦，调用次数多
+    merge    小文件合并：同目录的小文件合并成一片，不超过 max_lines，调用次数少
+    """
+
+    strategy: SliceStrategy = "file"
+    max_lines: int = Field(0, ge=0, le=20000)        # 0 表示用该策略的默认值
+
+    @property
+    def limit(self) -> int:
+        return self.max_lines or SLICE_DEFAULT_LINES[self.strategy]
+
+
 class Task(BaseModel):
     id: str
     kind: Literal["full", "incremental"] = "full"
@@ -32,6 +54,13 @@ class Task(BaseModel):
     created_at: str
     # 源码依赖仓：[{url, branch, path, commit}]，新建时按代码仓配置（分支可临时修改），准备代码时填入实际 commit
     dependencies: list[dict[str, str]] = Field(default_factory=list)
+    # 跑哪些层：auto 按主题有没有对应规则决定；l1 / l2 只跑一层；both 两层都跑（L3 总是执行）
+    layers: Layers = "auto"
+    # 检查主题的版本：主题名 → 配置版本号；不在其中的主题用任务创建时的最新版本
+    topic_revisions: dict[str, int] = Field(default_factory=dict)
+    slicing: Slicing = Field(default_factory=lambda: Slicing())
+    # 扫描范围的规模（准备代码后填入）：files、bytes、lines，供预估耗时
+    scope: dict[str, int] = Field(default_factory=dict)
     scheduled_at: str | None = None   # 定时扫描：到这个时间（UTC，ISO 格式）才开始执行
     started_at: str | None = None
     finished_at: str | None = None

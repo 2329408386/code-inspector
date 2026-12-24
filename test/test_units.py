@@ -389,3 +389,78 @@ def test_rates():
     assert (r["l2_found"], r["l2_intercepted"], r["l2_intercept"]) == (4, 1, 0.25)
     assert (r["manual"], r["rejected"], r["valid"]) == (2, 1, 0.5)     # 只看 C1、C2；未判断的算有效
     assert rates([])["valid"] is None
+
+
+JAVA_BIG = """package a;
+import java.util.*;
+
+public class Big {
+    private final Map<String, Integer> m = new HashMap<>();
+    private int count;
+
+    public void a() {
+        m.put("a", 1);
+    }
+
+    public void b() {
+        count++;
+    }
+
+    public void c() {
+        m.remove("a");
+    }
+}
+"""
+
+
+def test_method_groups_keep_skeleton():
+    from src.engine.slicing import method_groups, numbered_lines
+
+    java = for_file("a/Big.java")
+    assert java.units(JAVA_BIG) == [(8, 10), (12, 14), (16, 18)]
+    groups = method_groups(JAVA_BIG, java, 8)                 # 骨架 4 行 + 每片一个方法
+    assert len(groups) == 3
+    first = numbered_lines(JAVA_BIG.splitlines(), groups[0])
+    assert "    5 |" in first and "    9 |" in first and "   13 |" not in first and "⋮" in first
+    assert method_groups(JAVA_BIG, java, 1000) == []          # 一片放得下：不拆
+
+
+def test_merged_slices_and_finding_file():
+    from src.engine.context import Slice
+    from src.engine.l2_scan import finding_file, output_format
+    from src.engine.slicing import SliceStage
+
+    rules = type("R", (), {"topic": type("T", (), {"name": "t"})(), "l2": []})()
+    java = for_file("a/A.java")
+    files = [(f"d/{n}.java", java, "class X {}\n" * size, rules) for n, size in (("A", 5), ("B", 5), ("C", 30))]
+    slices = list(SliceStage._merged(files, "merge", 12))
+    assert [s.files for s in slices] == [["d/A.java", "d/B.java"], []]
+    assert "===== 文件：d/B.java =====" in slices[0].code and slices[1].file == "d/C.java"
+    piece = slices[0]
+    assert finding_file({"file": "d/B.java"}, piece) == "d/B.java"
+    assert finding_file({"file": "B.java"}, piece) == "d/B.java" and finding_file({}, piece) == "d/A.java"
+    assert finding_file({"file": "x"}, Slice("d/C.java", "java", "t", "", [])) == "d/C.java"
+    topic = type("T", (), {"attrs": {}})()
+    assert '"file"' in output_format(topic, multi_file=True) and '"file"' not in output_format(topic)
+
+
+def test_estimate_slices_and_history():
+    from src.engine.estimate import History, estimate, slice_count
+    from src.model.task import Slicing
+
+    lines = {"a/A.java": 3000, "a/B.java": 100, "a/C.java": 200, "b/D.java": 50}
+    assert slice_count(lines, Slicing()) == 4
+    assert slice_count(lines, Slicing(strategy="split")) == 2 + 3                      # A 拆成 2 片
+    assert slice_count(lines, Slicing(strategy="methods", max_lines=1000)) == 3 + 3
+    assert slice_count(lines, Slicing(strategy="merge", max_lines=500)) == 1 + 1 + 1   # A 单独；B+C；D
+    sizes = {path: n * 40 for path, n in lines.items()}
+    history = [History(10000, 400000, {"prepare": 20, "l1": 30}, {"l2": {"calls": 10, "duration": 2150},
+                                                                   "l3": {"calls": 5, "duration": 1000}}, 40)]
+    r = estimate(sizes, Slicing(), run_l1=True, run_l2=True, l2_topics=1, capacity={"l2": 2, "l3": 1}, history=history)
+    by = {s["stage"]: s["seconds"] for s in r["stages"]}
+    assert r["lines"] == 3350 and r["slices"] == 4 and "1 次" in r["basis"]
+    assert by["prepare"] == 20 and by["l1"] == round(3350 * 0.003)
+    assert by["l2"] == round((4 * 15 + 3350 * 0.2) / 2)                               # (2150 - 150) / 10000 = 0.2
+    assert by["l3"] == round(2 * 200)                                                 # 13.4 个问题，每次 8 个 → 2 次
+    r = estimate(sizes, Slicing(), run_l1=False, run_l2=False, l2_topics=1, capacity={}, history=[])
+    assert {s["stage"] for s in r["stages"]} == {"prepare", "dedup", "l3"} and "默认" in r["basis"]

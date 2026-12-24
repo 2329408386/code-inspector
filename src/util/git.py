@@ -48,6 +48,17 @@ def resolve(mirror: Path, ref: str) -> str:
     return _git("-C", str(mirror), "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
 
 
+def tree_sizes(mirror: Path, sha: str) -> dict[str, int]:
+    """某个 commit 中各文件的字节数（不检出代码，供预估耗时）。"""
+    sizes = {}
+    for line in _git("-C", str(mirror), "ls-tree", "-r", "-l", sha).splitlines():
+        meta, _, path = line.partition("\t")
+        parts = meta.split()
+        if len(parts) == 4 and parts[1] == "blob" and parts[3].isdigit():
+            sizes[path] = int(parts[3])
+    return sizes
+
+
 def ls_remote(url: str, branch: str) -> str:
     output = _git("ls-remote", url, f"refs/heads/{branch}").split()
     if not output:

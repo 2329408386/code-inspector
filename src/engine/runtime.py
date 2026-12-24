@@ -54,7 +54,8 @@ class PipelineRunner:
                     message, status = str(exc), "skipped"
                 self.tasks.add_event(task_id, stage.name, status, message, round(time.monotonic() - started, 2))
                 if ctx.task.commit_sha:
-                    self.tasks.set_commit(task_id, ctx.task.commit_sha, ctx.task.base_sha, ctx.task.dependencies)
+                    self.tasks.set_commit(task_id, ctx.task.commit_sha, ctx.task.base_sha, ctx.task.dependencies,
+                                          ctx.task.scope)
         except Cancelled:
             self.tasks.add_event(task_id, stage.name if stage else "-", "cancelled", "已取消")
             raise
@@ -150,8 +151,13 @@ class Runtime:
             base = self.tasks.latest_full(task.repo, task.base_branch, task.created_at)
             return self.findings.fingerprints(base.id) if base else None
 
+        try:
+            config = self.configs.snapshot(task.config_revision, task.topic_revisions)
+        except KeyError as exc:
+            self.tasks.finish(task.id, "failed", str(exc))
+            return
         ctx = Context(
-            task=task, config=self.configs.snapshot(task.config_revision), settings=self.settings,
+            task=task, config=config, settings=self.settings,
             work_root=self.settings.data_dir / "runs" / task.id, pool=self.pool,
             cancelled=lambda: self.tasks.cancel_requested(task.id),
             record_call=lambda **call: self.findings.record_call(task.id, **call),

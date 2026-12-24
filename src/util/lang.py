@@ -24,6 +24,11 @@ class Language:
         """文件中声明的类型名，增量扫描时用于查找调用方。"""
         return set()
 
+    def units(self, text: str) -> list[tuple[int, int]]:
+        """可以单独切出去的代码单元（方法、初始化块）的行范围 [起, 止]，按行号排序；用于按方法切片。
+        返回空列表表示不支持，按整文件切片。"""
+        return []
+
 
 _REGISTRY: list[Language] = []
 
@@ -178,3 +183,8 @@ class JavaLanguage(Language):
 
     def declared_types(self, text: str) -> set[str]:
         return {m.name for m in _walk(parse(text)) if m.kind == "type"}
+
+    def units(self, text: str) -> list[tuple[int, int]]:
+        # 类型（含嵌套类型）的直接成员中的方法和初始化块；类型本身的声明、字段留在骨架里
+        return sorted((m.start, m.end) for t in _walk(parse(text)) if t.kind == "type"
+                      for m in t.children if m.kind != "type")

@@ -59,6 +59,20 @@ def find_callers(ctx: Context, changed: list[str], candidates: list[str]) -> lis
     return callers
 
 
+def measure(root: Path, files: list[str]) -> dict[str, int]:
+    """扫描范围的规模（只算能识别语言的源文件）：文件数、字节数、行数，供预估耗时。"""
+    size = {"files": 0, "bytes": 0, "lines": 0}
+    for path in files:
+        file = root / path
+        if for_file(path) is None or not file.is_file():
+            continue
+        data = file.read_bytes()
+        size["files"] += 1
+        size["bytes"] += len(data)
+        size["lines"] += data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+    return size
+
+
 class PrepareStage(Stage):
     name = "prepare"
     title = "准备代码"
@@ -80,6 +94,7 @@ class PrepareStage(Stage):
 
         if task.kind == "full":
             ctx.files = scope
+            task.scope = measure(worktree, ctx.files)
             return f"commit {sha[:10]}，范围内 {len(ctx.files)} 个文件{deps}"
 
         base = git.merge_base(mirror, task.base_sha or git.resolve(mirror, task.base_branch), sha)
@@ -88,6 +103,7 @@ class PrepareStage(Stage):
         ctx.changed = [p for p in git.changed_files(mirror, base, sha) if p in in_range]
         callers = find_callers(ctx, ctx.changed, scope)
         ctx.files = ctx.changed + callers
+        task.scope = measure(worktree, ctx.files)
         return (f"commit {sha[:10]}，基点 {base[:10]}，改动 {len(ctx.changed)} 个文件，"
                 f"调用方 {len(callers)} 个文件{deps}")
 

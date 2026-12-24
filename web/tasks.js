@@ -46,6 +46,61 @@ function depsBranchBox() {
   return { el, fill, value };
 }
 
+const LAYERS = [['auto', '自动（按主题有没有对应规则）'], ['both', 'L1 + L2'], ['l1', '只跑 L1 工具'], ['l2', '只跑 L2 LLM']];
+const SLICINGS = [
+  ['file', '整文件（默认）', 0, '一个文件一片，模型看到整个文件，跨方法的问题最全'],
+  ['split', '大文件拆分', 1500, '超过上限的大文件按方法组拆开，其余整文件；适合有几千行大文件的仓'],
+  ['methods', '按方法组', 400, '每片 = 类的字段 + 若干方法，模型更聚焦、一致性更好，调用次数更多'],
+  ['merge', '小文件合并', 2000, '同目录的小文件合并成一片，调用次数少，适合小文件多的仓'],
+];
+const fmtDuration = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} 小时 ${Math.round((s % 3600) / 60)} 分` : s >= 60 ? `${Math.round(s / 60)} 分钟` : `${s} 秒`);
+
+// 检查主题：勾选 + 选版本（默认最新）
+function topicPicker(topics) {
+  const items = topics.map((t) => {
+    const box = h('input', { type: 'checkbox' });
+    const version = h('select', { class: 'version', title: '主题版本' }, h('option', { value: '' }, '最新版本'));
+    api(`/api/configs/topic/${encodeURIComponent(t.name)}/versions`).then((list) => list.slice(1).forEach((v) => version.append(
+      h('option', { value: v.revision }, `#${v.revision}${v.note ? ' ' + v.note : ''} · L1 ${v.l1} / L2 ${v.l2} · ${fmtShort(v.created_at)}`)))).catch(() => {});
+    return { name: t.name, box, version, el: h('span', { class: 'topic-pick' }, h('label', { class: 'check' }, box, t.name), version) };
+  });
+  return {
+    el: h('div', { class: 'checks' }, items.map((i) => i.el)),
+    set: (names) => items.forEach((i) => { i.box.checked = names.includes(i.name); }),
+    names: () => items.filter((i) => i.box.checked).map((i) => i.name),
+    revisions: () => Object.fromEntries(items.filter((i) => i.box.checked && i.version.value).map((i) => [i.name, Number(i.version.value)])),
+    onChange: (fn) => items.forEach((i) => { i.box.addEventListener('change', fn); i.version.addEventListener('change', fn); }),
+  };
+}
+
+// 预估耗时：选项变化后自动刷新
+function estimateBox() {
+  const el = h('div', { class: 'estimate muted small' }, '选好代码仓和选项后显示预估耗时');
+  let timer = null;
+  let seq = 0;
+  const refresh = (body) => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const mine = ++seq;
+      el.textContent = '预估中…';
+      try {
+        const r = await api('/api/tasks/estimate', { method: 'POST', body });
+        if (mine !== seq) return;
+        if (!r.available) { el.replaceChildren(h('span', {}, `暂无法预估：${r.reason}`)); return; }
+        const max = Math.max(...r.stages.map((x) => x.seconds), 1);
+        el.replaceChildren(
+          h('div', { class: 'estimate-head' }, h('b', {}, `预估耗时约 ${fmtDuration(r.total)}`),
+            h('span', {}, `${r.files} 个源文件、约 ${r.lines.toLocaleString()} 行${r.slices ? `、L2 ${r.slices} 片` : ''} · ${r.basis}`)),
+          h('div', { class: 'estimate-bars' }, r.stages.map((x) => h('div', { class: 'estimate-row' },
+            h('span', { class: 'estimate-name' }, x.title),
+            h('span', { class: 'estimate-bar' }, h('i', { style: `width:${Math.max(2, (x.seconds / max) * 100)}%` })),
+            h('span', { class: 'estimate-val' }, fmtDuration(x.seconds)), h('span', { class: 'estimate-note' }, x.note)))));
+      } catch (err) { if (mine === seq) el.textContent = `暂无法预估：${err.message}`; }
+    }, 500);
+  };
+  return { el, refresh };
+}
+
 export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const [repos, topics] = await Promise.all([api('/api/configs/repo'), api('/api/configs/topic')]);
   if (!repos.length) {
@@ -59,22 +114,48 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const commit = h('input', { placeholder: '可选，默认分支最新提交' });
   const include = h('textarea', { rows: 2, placeholder: '每行一个，留空表示整仓' });
   const exclude = h('textarea', { rows: 2, placeholder: '如 **/test/**' });
-  const topicBoxes = topics.map((t) => [t.name, h('input', { type: 'checkbox' })]);
+  const picker = topicPicker(topics);
   const rounds = h('input', { type: 'number', min: 2, max: 10, value: 3 });
+  const layers = h('select', {}, LAYERS.map(([v, t]) => h('option', { value: v }, t)));
+  const slicing = h('select', {}, SLICINGS.map(([v, t]) => h('option', { value: v }, t)));
+  const maxLines = h('input', { type: 'number', min: 100, max: 20000, step: 100 });
+  const slicingHelp = h('div', { class: 'hint' });
   const schedule = scheduleBox();
   const deps = depsBranchBox();
+  const estimate = estimateBox();
   const button = h('button', { class: 'primary', type: 'submit' }, withRounds ? '开始评测' : '开始扫描');
 
+  const collect = () => ({
+    kind: withRounds ? 'full' : kind.value, repo: repo.value, branch: branch.value.trim(), commit_sha: commit.value.trim(),
+    base_branch: base.value.trim(), include: lines(include.value), exclude: lines(exclude.value),
+    topics: picker.names(), topic_revisions: picker.revisions(), layers: layers.value,
+    slicing: { strategy: slicing.value, max_lines: Number(maxLines.value) || 0 },
+    scheduled_at: schedule.value(), dependency_branches: deps.value(),
+    ...(withRounds ? { rounds: Number(rounds.value) } : {}),
+  });
+  const changed = () => { if (picker.names().length) estimate.refresh(collect()); };
+  const onSlicing = () => {
+    const [, , limit, help] = SLICINGS.find(([v]) => v === slicing.value);
+    maxLines.disabled = !limit;
+    maxLines.placeholder = limit ? `默认 ${limit} 行` : '整文件不限';
+    if (!limit) maxLines.value = '';
+    slicingHelp.textContent = help;
+  };
   const fill = () => {
     const r = repos.find((x) => x.name === repo.value).body;
     branch.placeholder = `默认 ${r.default_branch}`;
     include.value = (r.include || []).join('\n');
     exclude.value = (r.exclude || []).join('\n');
-    topicBoxes.forEach(([name, box]) => { box.checked = (r.topics || []).includes(name); });
+    picker.set(r.topics || []);
     deps.fill(r.dependencies);
+    changed();
   };
   repo.addEventListener('change', fill);
-  kind.addEventListener('change', () => { baseLabel.hidden = kind.value !== 'incremental'; });
+  kind.addEventListener('change', () => { baseLabel.hidden = kind.value !== 'incremental'; changed(); });
+  slicing.addEventListener('change', () => { onSlicing(); changed(); });
+  picker.onChange(changed);
+  [layers, maxLines, branch, commit, include, exclude].forEach((el) => el.addEventListener('change', changed));
+  onSlicing();
   fill();
 
   return h('form', {
@@ -82,13 +163,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
       event.preventDefault();
       button.disabled = true;
       try {
-        await onSubmit({
-          kind: withRounds ? 'full' : kind.value, repo: repo.value, branch: branch.value.trim(), commit_sha: commit.value.trim(),
-          base_branch: base.value.trim(), include: lines(include.value), exclude: lines(exclude.value),
-          topics: topicBoxes.filter(([, box]) => box.checked).map(([name]) => name), scheduled_at: schedule.value(),
-          dependency_branches: deps.value(),
-          ...(withRounds ? { rounds: Number(rounds.value) } : {}),
-        });
+        await onSubmit(collect());
       } catch (err) {
         toast(err.message, true);
       } finally {
@@ -103,9 +178,12 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     withRounds ? h('label', {}, 'commit', commit) : baseLabel,
     h('label', { class: 'span-2' }, '扫描目录', include), h('label', { class: 'span-2' }, '排除目录', exclude),
     !withRounds && h('label', {}, 'commit', commit),
-    h('label', { class: withRounds ? 'span-4' : 'span-2' }, '检查主题', h('div', { class: 'checks' }, topicBoxes.map(([name, box]) => h('label', { class: 'check' }, box, name)))),
+    h('label', { class: withRounds ? 'span-4' : 'span-2' }, '检查主题（可选版本）', picker.el),
+    h('label', {}, '检视层', layers),
+    h('label', { class: 'span-2' }, 'L2 切片策略', h('div', { class: 'row' }, slicing, maxLines), slicingHelp),
     deps.el,
-    h('div', { class: 'span-4' }, schedule.el)),
+    h('div', { class: 'span-4' }, schedule.el),
+    h('div', { class: 'span-4' }, estimate.el)),
   h('div', { class: 'form-foot' }, button, h('span', { class: 'muted small' }, '未填写的项使用代码仓的默认配置')));
 }
 
@@ -369,14 +447,21 @@ function infoCard(task) {
     item('分支', `${task.branch}${task.commit_sha ? ' @ ' + task.commit_sha.slice(0, 10) : ''}`),
     item('类型', task.kind === 'incremental' ? `增量（对比 ${task.base_branch}）` : '全量'),
     item('检查主题', task.topics.join('、')),
-    item('扫描范围', h('span', { class: 'small' }, [task.include.join(', ') || '整仓', task.exclude.length ? `排除 ${task.exclude.join(', ')}` : ''].filter(Boolean).join('；'))),
+    item('扫描范围', h('span', { class: 'small' }, [task.include.join(', ') || '整仓', task.exclude.length ? `排除 ${task.exclude.join(', ')}` : '',
+      task.scope?.lines ? `${task.scope.files} 个源文件，${task.scope.lines.toLocaleString()} 行` : ''].filter(Boolean).join('；'))),
+    item('检视层', Object.fromEntries(LAYERS)[task.layers] || task.layers),
+    item('L2 切片', (() => {
+      const [, title, limit] = SLICINGS.find(([v]) => v === task.slicing?.strategy) || SLICINGS[0];
+      return limit ? `${title}（每片 ≤ ${task.slicing.max_lines || limit} 行）` : title;
+    })()),
     item('创建', `${task.created_by} · ${fmtTime(task.created_at)}`),
     task.scheduled_at && item('定时开始', fmtTime(task.scheduled_at)),
     task.dependencies?.length > 0 && item('依赖代码仓', h('div', { class: 'small' }, task.dependencies.map((d) =>
       h('div', {}, h('b', {}, d.path), ` @ ${d.branch}`, d.commit ? h('code', { class: 'muted' }, ` ${d.commit.slice(0, 8)}`) : '')))),
     item('耗时', seconds != null ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
       : task.started_at ? '执行中' : RUNNING.includes(task.status) ? '排队中' : '未开始'),
-    item('配置版本', `#${task.config_revision}`));
+    item('配置版本', `#${task.config_revision}${Object.keys(task.topic_revisions || {}).length
+      ? `；主题版本 ${Object.entries(task.topic_revisions).map(([t, r]) => `${t} #${r}`).join('、')}` : ''}`));
 }
 
 // 进度条：L2、L3 按已完成的调用 / 会话数显示百分比

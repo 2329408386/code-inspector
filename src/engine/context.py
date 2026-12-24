@@ -33,13 +33,21 @@ class Cancelled(Exception):
 
 @dataclass
 class Slice:
-    """一次 L2 调用看到的代码：一个完整的文件。"""
+    """一次 L2 调用看到的代码：一个完整的文件、一个文件的一部分（part），或合并的多个小文件（files）。"""
 
     file: str
     language: str
     topic: str
-    code: str                                         # 带行号的代码
+    code: str                                         # 带行号的代码（原文件行号）
     l2_rules: list[L2Rule]
+    files: list[str] = field(default_factory=list)   # 合并切片中的全部文件；单文件切片为空
+    part: str = ""                                    # 拆分切片的序号，如 2/3
+
+    @property
+    def label(self) -> str:
+        if self.files:
+            return f"{self.file} 等 {len(self.files)} 个文件"
+        return f"{self.file}#{self.part}" if self.part else self.file
 
 
 def _no_record(**_: object) -> None:

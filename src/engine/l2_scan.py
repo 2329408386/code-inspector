@@ -33,14 +33,23 @@ SYSTEM_PROMPT = (
 )
 
 
-def output_format(topic: Topic) -> str:
+def output_format(topic: Topic, multi_file: bool = False) -> str:
     attrs = "".join(f'"{k}": "{v}", ' for k, v in topic.attrs.items()).rstrip(", ")
+    file = '"file": "问题所在文件（代码中“===== 文件：”后的路径）", ' if multi_file else ""
     return (
         "只输出一个 JSON 对象，格式如下：\n"
-        '{"findings": [{"rule_id": "规则 id", "line": 行号, "title": "一句话标题", "reason": "为什么有问题", '
+        f'{{"findings": [{{"rule_id": "规则 id", {file}"line": 行号, "title": "一句话标题", "reason": "为什么有问题", '
         f'"attrs": {{{attrs}}}}}]}}\n'
         '没有发现问题时输出 {"findings": []}'
     )
+
+
+def finding_file(item: dict, piece: Slice) -> str:
+    """问题所在文件：合并切片按模型给出的路径（也接受只写文件名），对不上时取第一个文件。"""
+    if not piece.files:
+        return piece.file
+    named = str(item.get("file") or "").strip()
+    return next((f for f in piece.files if named and (f == named or f.endswith("/" + named.lstrip("/")))), piece.file)
 
 
 def to_candidates(data: dict, piece: Slice, rules: list[L2Rule]) -> list[Candidate]:
@@ -56,7 +65,8 @@ def to_candidates(data: dict, piece: Slice, rules: list[L2Rule]) -> list[Candida
             line = 1
         attrs = item.get("attrs")
         found.append(Candidate(
-            layer="l2", source="llm", topic=piece.topic, rule_id=rule.id, category=rule.category, file=piece.file,
+            layer="l2", source="llm", topic=piece.topic, rule_id=rule.id, category=rule.category,
+            file=finding_file(item, piece),
             line=line, title=str(item.get("title") or rule.name), reason=str(item.get("reason", "")),
             attrs=attrs if isinstance(attrs, dict) else {},
         ))
@@ -71,6 +81,8 @@ class L2Stage(Stage):
         self.call = call
 
     def run(self, ctx: Context) -> str:
+        if ctx.task.layers == "l1":
+            raise StageSkipped("任务选择了只跑 L1")
         if not ctx.slices:
             raise StageSkipped("没有切片")
         jobs = [(s, s.l2_rules[i:i + L2_RULES_PER_CALL]) for s in ctx.slices
@@ -96,12 +108,14 @@ class L2Stage(Stage):
         if ctx.cancelled():
             return []
         topic = ctx.config.topics[piece.topic]
-        hints = [c for c in ctx.candidates if c.layer == "l1" and c.file == piece.file and c.topic == piece.topic]
+        files = set(piece.files or [piece.file])
+        hints = [c for c in ctx.candidates if c.layer == "l1" and c.file in files and c.topic == piece.topic]
         prompt = render(
-            topic.prompts.l2_scan, topic_title=topic.title, rules=rules, file=piece.file, language=piece.language,
-            code=piece.code, hints=hints, output_format=output_format(topic),
+            topic.prompts.l2_scan, topic_title=topic.title, rules=rules, language=piece.language, code=piece.code,
+            file="、".join(piece.files) if piece.files else piece.file, hints=hints,
+            output_format=output_format(topic, multi_file=bool(piece.files)),
         )
-        label = piece.file
+        label = piece.label
         try:
             _, data = ask(ctx, self.call, layer="l2", label=label, log_name=f"{index:05d}", prompt=prompt,
                           parse=extract_json, retry_hint=RETRY_HINT, system=SYSTEM_PROMPT, timeout=CALL_TIMEOUT)

@@ -262,3 +262,21 @@ table.keys tbody tr:hover td { background: none; }
 .rules tr.fresh td { background: var(--primary-soft); transition: background 1.5s; }
 .deps { display: flex; flex-direction: column; gap: 8px; }
 .dep { display: grid; grid-template-columns: 1fr 220px; gap: 12px; align-items: center; color: var(--ink); }
+
+/* 新建任务：主题版本、预估耗时 */
+.topic-pick { display: inline-flex; align-items: center; gap: 6px; }
+.topic-pick select.version { width: auto !important; max-width: 260px; font-size: 12px; padding: 2px 6px; }
+.task-form .row select, .task-form .row input { width: auto; }
+.task-form .row input[type=number] { width: 130px; }
+.estimate { border: 1px dashed var(--line); border-radius: 10px; padding: 12px 14px; background: #fbfcfd; }
+.estimate-head { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
+.estimate-head b { color: var(--ink); font-size: 14px; }
+.estimate-bars { display: grid; gap: 5px; }
+.estimate-row { display: grid; grid-template-columns: 96px 1fr 80px minmax(0, 1.4fr); gap: 10px; align-items: center; }
+.estimate-name { color: var(--ink); }
+.estimate-bar { height: 8px; background: #eef1f4; border-radius: 4px; overflow: hidden; }
+.estimate-bar i { display: block; height: 100%; background: var(--series-1); border-radius: 4px; }
+.estimate-val { text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
+.estimate-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.version-note { width: 260px; }
+.warn-text { color: var(--warn); }
