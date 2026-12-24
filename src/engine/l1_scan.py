@@ -32,31 +32,41 @@ def field_attr(ctx: Context, topic: str, name: str) -> dict:
     return {"field": name} if name and "field" in ctx.config.topics[topic].attrs else {}
 
 
+RuleIndex = dict[str, tuple[L1Rule, str]]       # 规则 id → (规则, 主题)
+
+
+def rules_by_tool(ctx: Context) -> dict[str, RuleIndex]:
+    by_tool: dict[str, RuleIndex] = {}
+    for rules in ctx.rules():
+        for rule in rules.l1:
+            by_tool.setdefault(rule.tool, {})[rule.id] = (rule, rules.topic.name)
+    return by_tool
+
+
+def to_candidate(ctx: Context, source: str, result, rules: RuleIndex) -> Candidate:
+    rule, topic = rules[result.rule_id]
+    title = result.title or rule.title or result.message[:80]
+    if result.field and not result.title:
+        title = f"{title}：{result.field}"
+    return Candidate(
+        layer="l1", source=source, topic=topic, rule_id=rule.id, category=rule.category,
+        file=result.file, line=result.line, title=title, reason=result.message,
+        attrs=field_attr(ctx, topic, result.field),
+    )
+
+
 class L1Stage(Stage):
     name = "l1"
     title = "L1 工具扫描"
 
     def run(self, ctx: Context) -> str:
-        by_tool: dict[str, dict[str, tuple[L1Rule, str]]] = {}   # 工具 → 规则 id → (规则, 主题)
-        for rules in ctx.rules():
-            for rule in rules.l1:
-                by_tool.setdefault(rule.tool, {})[rule.id] = (rule, rules.topic.name)
-        in_scope = set(ctx.files)
+        by_tool = rules_by_tool(ctx)
         if not by_tool or not ctx.files:
             raise StageSkipped("没有适用的 L1 规则")
-
         notes: list[str] = []
-        runnable = []
-        for tool, rules in by_tool.items():
-            adapter = REGISTRY.get(tool)
-            job = ToolJob(ctx.workdir, ctx.files, [r for r, _ in rules.values()], ctx.work_root / "l1" / tool,
-                          ctx.repo.build_command)
-            reason = "没有适配器" if adapter is None else adapter.unavailable_reason(job)
-            if reason:
-                notes.append(f"{tool} 跳过 {len(rules)} 条规则：{reason}")
-            else:
-                runnable.append((adapter, job, rules))
+        runnable = self._runnable(ctx, by_tool, notes)
 
+        in_scope = set(ctx.files)
         built, found = False, 0
         for adapter, job, rules in runnable:
             if ctx.cancelled():
@@ -70,20 +80,24 @@ class L1Stage(Stage):
                 notes.append(f"{adapter.name} 失败：{exc}"[:600])
                 continue
             built = built or adapter.needs_build
-            count = 0
-            for result in results:
-                if result.file not in in_scope or result.rule_id not in rules:
-                    continue
-                rule, topic = rules[result.rule_id]
-                title = result.title or rule.title or result.message[:80]
-                if result.field and not result.title:
-                    title = f"{title}：{result.field}"
-                ctx.candidates.append(Candidate(
-                    layer="l1", source=adapter.name, topic=topic, rule_id=rule.id, category=rule.category,
-                    file=result.file, line=result.line, title=title, reason=result.message,
-                    attrs=field_attr(ctx, topic, result.field),
-                ))
-                count += 1
-            notes.append(f"{adapter.name} 发现 {count} 条")
-            found += count
+            candidates = [to_candidate(ctx, adapter.name, r, rules) for r in results
+                          if r.file in in_scope and r.rule_id in rules]
+            ctx.candidates.extend(candidates)
+            notes.append(f"{adapter.name} 发现 {len(candidates)} 条")
+            found += len(candidates)
         return "；".join([f"共 {found} 条", *notes])
+
+    @staticmethod
+    def _runnable(ctx: Context, by_tool: dict[str, RuleIndex], notes: list[str]) -> list:
+        """可以运行的 (适配器, 作业, 规则)；不可用的工具记一条跳过原因到 notes。"""
+        runnable = []
+        for tool, rules in by_tool.items():
+            adapter = REGISTRY.get(tool)
+            job = ToolJob(ctx.workdir, ctx.files, [r for r, _ in rules.values()], ctx.work_root / "l1" / tool,
+                          ctx.repo.build_command)
+            reason = "没有适配器" if adapter is None else adapter.unavailable_reason(job)
+            if reason:
+                notes.append(f"{tool} 跳过 {len(rules)} 条规则：{reason}")
+            else:
+                runnable.append((adapter, job, rules))
+        return runnable

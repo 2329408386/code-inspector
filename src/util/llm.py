@@ -93,17 +93,20 @@ class ModelPool:
         让调用均匀分摊到各个 key；冷却中的只在没有健康的 key 时使用。
         全部占满时等待，任何一个 key 空出来就重新挑。"""
         with self._cond:
-            while True:
-                healthy = [s for s in slots if not self._cooling(slot_name(*s))] or slots
-                for priority in sorted({route.priority for route, _ in healthy}):
-                    group = [s for s in healthy if s[0].priority == priority]
-                    free, _, index = max((self._free(s), -self._usage[slot_name(*s)].used, -i)
-                                         for i, s in enumerate(group))
-                    if free > 0:
-                        slot = group[-index]
-                        self._usage[slot_name(*slot)].used += 1
-                        return slot
+            while (slot := self._pick_free(slots)) is None:
                 self._cond.wait(timeout=5)
+            self._usage[slot_name(*slot)].used += 1
+            return slot
+
+    def _pick_free(self, slots: list[Slot]) -> Slot | None:
+        healthy = [s for s in slots if not self._cooling(slot_name(*s))] or slots
+        for priority in sorted({route.priority for route, _ in healthy}):
+            group = [s for s in healthy if s[0].priority == priority]
+            free, _, index = max((self._free(s), -self._usage[slot_name(*s)].used, -i)
+                                 for i, s in enumerate(group))
+            if free > 0:
+                return group[-index]
+        return None
 
     def _release(self, slot: Slot) -> None:
         with self._cond:

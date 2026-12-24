@@ -110,31 +110,44 @@ class SarifResult:
     member: str = ""               # 逻辑位置中的成员（字段）全名
 
 
+def _first_location(item: dict) -> tuple[str, int, str] | None:
+    """结果的第一个带文件路径的位置：(路径, 行号, 成员全名)。"""
+    for location in item.get("locations") or []:
+        physical = location.get("physicalLocation", {})
+        uri = physical.get("artifactLocation", {}).get("uri", "")
+        if not uri:
+            continue
+        member = next((l.get("fullyQualifiedName", "") for l in location.get("logicalLocations") or []
+                       if l.get("kind") == "member"), "")
+        return unquote(uri), int(physical.get("region", {}).get("startLine", 1)), member
+    return None
+
+
+def _message_template(item: dict, rules: list[dict]) -> str:
+    index = item.get("ruleIndex")
+    rule = rules[index] if isinstance(index, int) and 0 <= index < len(rules) else {}
+    return rule.get("messageStrings", {}).get(item.get("message", {}).get("id", ""), {}).get("text", "")
+
+
 def parse_sarif(doc: dict) -> list[SarifResult]:
     results = []
     for run in doc.get("runs", []):
         rules = run.get("tool", {}).get("driver", {}).get("rules") or []
         for item in run.get("results", []):
+            location = _first_location(item)
+            if location is None:
+                continue
+            file, line, member = location
             message = item.get("message", {})
-            index = item.get("ruleIndex")
-            rule = rules[index] if isinstance(index, int) and 0 <= index < len(rules) else {}
-            template = rule.get("messageStrings", {}).get(message.get("id", ""), {}).get("text", "")
-            for location in item.get("locations") or []:
-                physical = location.get("physicalLocation", {})
-                uri = physical.get("artifactLocation", {}).get("uri", "")
-                if uri:
-                    member = next((l.get("fullyQualifiedName", "") for l in location.get("logicalLocations") or []
-                                   if l.get("kind") == "member"), "")
-                    results.append(SarifResult(
-                        rule=item.get("ruleId", ""),
-                        file=unquote(uri),
-                        line=int(physical.get("region", {}).get("startLine", 1)),
-                        message=message.get("text", ""),
-                        arguments=[str(a) for a in message.get("arguments") or []],
-                        template=template,
-                        member=member,
-                    ))
-                    break
+            results.append(SarifResult(
+                rule=item.get("ruleId", ""),
+                file=file,
+                line=line,
+                message=message.get("text", ""),
+                arguments=[str(a) for a in message.get("arguments") or []],
+                template=_message_template(item, rules),
+                member=member,
+            ))
     return results
 
 

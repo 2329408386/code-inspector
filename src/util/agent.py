@@ -170,6 +170,70 @@ def _kill(process: subprocess.Popen) -> None:
             continue
 
 
+class _Capture:
+    """收集 Agent 进程的输出：stdout 事件流解析出的用量、消息、错误，以及写诊断日志用的原始内容。"""
+
+    def __init__(self, engine: str):
+        self.parse_usage, self.parse_message, self.parse_error = PARSERS[engine]
+        self.usage = [0, 0]
+        self.messages: deque[str] = deque(maxlen=20)
+        self.errors: deque[str] = deque(maxlen=5)
+        self.events: deque[str] = deque(maxlen=3000)
+        self.stderr: deque[str] = deque(maxlen=2000)
+
+    def read_stdout(self, stream) -> None:
+        for line in stream:
+            self.events.append(line[:20000])
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict):
+                self._absorb(event)
+
+    def read_stderr(self, stream) -> None:
+        self.stderr.extend(line[-10000:] for line in stream)
+
+    def _absorb(self, event: dict) -> None:
+        for i, value in enumerate(self.parse_usage(event)):
+            self.usage[i] += value
+        if message := self.parse_message(event):
+            self.messages.append(message[:MAX_OUTPUT_CHARS])
+        if error := self.parse_error(event):
+            self.errors.append(error[:1000])
+
+    def save(self, log_prefix: Path) -> None:
+        try:
+            Path(f"{log_prefix}.events.jsonl").write_text("".join(self.events), encoding="utf-8")
+            Path(f"{log_prefix}.stderr.log").write_text("".join(self.stderr), encoding="utf-8")
+        except OSError:
+            LOGGER.warning("无法写入 Agent 诊断日志 %s", log_prefix)
+
+    def error_detail(self) -> str:
+        return (self.errors[-1] if self.errors else "") or "".join(self.stderr).strip()[-2000:] or "无错误输出"
+
+
+def _wait(process: subprocess.Popen, cancelled: Callable[[], bool], deadline: float) -> tuple[int, str]:
+    """等待进程结束，返回 (退出码, done | cancelled | timeout)；取消或超时时结束整个进程组。"""
+    while True:
+        try:
+            return process.wait(timeout=POLL_SECONDS), "done"
+        except subprocess.TimeoutExpired:
+            pass
+        outcome = "cancelled" if cancelled() else "timeout" if time.monotonic() > deadline else ""
+        if outcome:
+            _kill(process)
+            return -9, outcome
+
+
+def _send_prompt(process: subprocess.Popen, prompt: str) -> None:
+    try:
+        process.stdin.write(prompt)
+        process.stdin.close()
+    except BrokenPipeError:
+        pass
+
+
 def run(route: ModelRoute, gateway: Gateway, worktree: Path, prompt: str, log_prefix: Path,
         cancelled: Callable[[], bool] = lambda: False, timeout: float = 1800) -> Reply:
     """执行一次 Agent 会话，返回最后一条消息。诊断日志写到 log_prefix.*。"""
@@ -185,13 +249,8 @@ def run(route: ModelRoute, gateway: Gateway, worktree: Path, prompt: str, log_pr
         command, extra = codex_command(route, gateway, worktree, output)
     else:
         command, extra = opencode_command(route, gateway, f"code-inspector {log_prefix.name}")
-    parse_usage, parse_message, parse_error = PARSERS[engine]
 
-    usage = [0, 0]
-    messages: deque[str] = deque(maxlen=20)
-    errors: deque[str] = deque(maxlen=5)
-    events: deque[str] = deque(maxlen=3000)
-    stderr: deque[str] = deque(maxlen=2000)
+    capture = _Capture(engine)
     started = time.monotonic()
     try:
         process = subprocess.Popen(
@@ -201,65 +260,24 @@ def run(route: ModelRoute, gateway: Gateway, worktree: Path, prompt: str, log_pr
         )
     except OSError as exc:
         raise ModelUnavailable(f"无法启动 {engine}：{exc}") from exc
-
-    def read_stdout() -> None:
-        for line in process.stdout:
-            events.append(line[:20000])
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(event, dict):
-                continue
-            for i, value in enumerate(parse_usage(event)):
-                usage[i] += value
-            if message := parse_message(event):
-                messages.append(message[:MAX_OUTPUT_CHARS])
-            if error := parse_error(event):
-                errors.append(error[:1000])
-
-    readers = [threading.Thread(target=read_stdout, daemon=True),
-               threading.Thread(target=lambda: stderr.extend(l[-10000:] for l in process.stderr), daemon=True)]
+    readers = [threading.Thread(target=capture.read_stdout, args=(process.stdout,), daemon=True),
+               threading.Thread(target=capture.read_stderr, args=(process.stderr,), daemon=True)]
     for reader in readers:
         reader.start()
-    outcome = "done"
-    try:
-        process.stdin.write(prompt)
-        process.stdin.close()
-    except BrokenPipeError:
-        pass
-    while True:
-        try:
-            code = process.wait(timeout=POLL_SECONDS)
-            break
-        except subprocess.TimeoutExpired:
-            if cancelled():
-                outcome = "cancelled"
-            elif time.monotonic() - started > timeout:
-                outcome = "timeout"
-            else:
-                continue
-            _kill(process)
-            code = -9
-            break
+    _send_prompt(process, prompt)
+    code, outcome = _wait(process, cancelled, started + timeout)
     for reader in readers:
         reader.join(timeout=3)
-    duration = time.monotonic() - started
-    try:
-        Path(f"{log_prefix}.events.jsonl").write_text("".join(events), encoding="utf-8")
-        Path(f"{log_prefix}.stderr.log").write_text("".join(stderr), encoding="utf-8")
-    except OSError:
-        LOGGER.warning("无法写入 Agent 诊断日志 %s", log_prefix)
-    LOGGER.info("%s 结束 exit=%s 耗时=%.1fs 日志=%s", engine, code, duration, log_prefix.name)
+    capture.save(log_prefix)
+    LOGGER.info("%s 结束 exit=%s 耗时=%.1fs 日志=%s", engine, code, time.monotonic() - started, log_prefix.name)
 
     if outcome == "cancelled":
         raise ModelCancelled
     if outcome == "timeout":
         raise ModelUnavailable(f"{engine} 超时（{timeout:.0f}s）")
     if code != 0:
-        detail = (errors[-1] if errors else "") or "".join(stderr).strip()[-2000:] or "无错误输出"
-        raise ModelUnavailable(f"{engine} 退出码 {code}：{detail}")
+        raise ModelUnavailable(f"{engine} 退出码 {code}：{capture.error_detail()}")
     text = output.read_text(encoding="utf-8", errors="replace") if output.exists() else ""
-    if not text.strip() and messages:
-        text = messages[-1]
-    return Reply(text[:MAX_OUTPUT_CHARS], usage[0], usage[1])
+    if not text.strip() and capture.messages:
+        text = capture.messages[-1]
+    return Reply(text[:MAX_OUTPUT_CHARS], capture.usage[0], capture.usage[1])

@@ -31,6 +31,21 @@ function scheduleBox() {
   };
 }
 
+// 依赖仓：显示代码仓配置的依赖，分支可临时修改（只对这次任务生效）
+function depsBranchBox() {
+  const el = h('div', { class: 'span-4' });
+  let inputs = [];
+  const fill = (dependencies = []) => {
+    inputs = dependencies.map((d) => [d.path, h('input', { value: d.branch, placeholder: d.branch })]);
+    el.replaceChildren(inputs.length ? h('label', {}, '依赖代码仓的分支（源码依赖，编译前检出；可临时修改）',
+      h('div', { class: 'deps' }, dependencies.map((d, i) => h('div', { class: 'dep' },
+        h('span', {}, h('b', {}, d.path), h('span', { class: 'muted small' }, ` ← ${d.url}`)), inputs[i][1])))) : '');
+  };
+  // 只提交填写了分支的依赖：path → 分支
+  const value = () => Object.fromEntries(inputs.map(([path, input]) => [path, input.value.trim()]).filter(([, b]) => b));
+  return { el, fill, value };
+}
+
 export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const [repos, topics] = await Promise.all([api('/api/configs/repo'), api('/api/configs/topic')]);
   if (!repos.length) {
@@ -47,9 +62,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const topicBoxes = topics.map((t) => [t.name, h('input', { type: 'checkbox' })]);
   const rounds = h('input', { type: 'number', min: 2, max: 10, value: 3 });
   const schedule = scheduleBox();
-  // 依赖仓：显示代码仓配置的依赖，分支可临时修改（只对这次任务生效）
-  let depInputs = [];
-  const deps = h('div', { class: 'span-4' });
+  const deps = depsBranchBox();
   const button = h('button', { class: 'primary', type: 'submit' }, withRounds ? '开始评测' : '开始扫描');
 
   const fill = () => {
@@ -58,10 +71,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     include.value = (r.include || []).join('\n');
     exclude.value = (r.exclude || []).join('\n');
     topicBoxes.forEach(([name, box]) => { box.checked = (r.topics || []).includes(name); });
-    depInputs = (r.dependencies || []).map((d) => [d.path, h('input', { value: d.branch, placeholder: d.branch })]);
-    deps.replaceChildren(depInputs.length ? h('label', {}, '依赖代码仓的分支（源码依赖，编译前检出；可临时修改）',
-      h('div', { class: 'deps' }, (r.dependencies || []).map((d, i) => h('div', { class: 'dep' },
-        h('span', {}, h('b', {}, d.path), h('span', { class: 'muted small' }, ` ← ${d.url}`)), depInputs[i][1])))) : '');
+    deps.fill(r.dependencies);
   };
   repo.addEventListener('change', fill);
   kind.addEventListener('change', () => { baseLabel.hidden = kind.value !== 'incremental'; });
@@ -76,7 +86,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
           kind: withRounds ? 'full' : kind.value, repo: repo.value, branch: branch.value.trim(), commit_sha: commit.value.trim(),
           base_branch: base.value.trim(), include: lines(include.value), exclude: lines(exclude.value),
           topics: topicBoxes.filter(([, box]) => box.checked).map(([name]) => name), scheduled_at: schedule.value(),
-          dependency_branches: Object.fromEntries(depInputs.map(([path, el]) => [path, el.value.trim()]).filter(([, b]) => b)),
+          dependency_branches: deps.value(),
           ...(withRounds ? { rounds: Number(rounds.value) } : {}),
         });
       } catch (err) {
@@ -94,7 +104,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     h('label', { class: 'span-2' }, '扫描目录', include), h('label', { class: 'span-2' }, '排除目录', exclude),
     !withRounds && h('label', {}, 'commit', commit),
     h('label', { class: withRounds ? 'span-4' : 'span-2' }, '检查主题', h('div', { class: 'checks' }, topicBoxes.map(([name, box]) => h('label', { class: 'check' }, box, name)))),
-    deps,
+    deps.el,
     h('div', { class: 'span-4' }, schedule.el)),
   h('div', { class: 'form-foot' }, button, h('span', { class: 'muted small' }, '未填写的项使用代码仓的默认配置')));
 }
@@ -292,7 +302,6 @@ function reviewBox(issue, onDone) {
 
 // 标题和说明优先显示 L3 读过代码后改写的中文版本；L1 / L2 的原文折叠在“原始报告”里
 function issueCard(issue, link, onReviewed) {
-  const evidence = issue.evidence || [];
   const original = issue.original || {};
   const duplicates = issue.duplicates || [];
   return h('div', { class: `issue${issue.trigger ? ' trig-' + issue.trigger : ''}` },
@@ -311,12 +320,18 @@ function issueCard(issue, link, onReviewed) {
       duplicates.map((d) => h('span', {}, link(d.file, d.line), d.method ? `${d.method} ` : ''))),
     original.title && h('details', { class: 'evidence' }, h('summary', {}, '原始报告（L1 / L2）'),
       h('div', { class: 'small' }, h('b', {}, original.title)), h('div', { class: 'small muted' }, original.reason)),
-    issue.verdict && h('div', { class: 'l3' },
-      h('div', {}, h('span', { class: 'label' }, 'L3 结论'), issue.verdict_reason),
-      issue.scenario && h('div', { class: 'scenario' }, h('span', { class: 'label' }, '触发场景'), issue.scenario),
-      issue.fix && h('div', { class: 'fix' }, h('span', { class: 'label' }, '修改建议'), issue.fix),
-      evidence.length > 0 && h('details', { class: 'evidence' }, h('summary', {}, `证据 ${evidence.length} 条 · ${issue.verdict_model}`),
-        h('ul', {}, evidence.map((e) => h('li', {}, e.file ? link(e.file, e.line || 1) : '', ' ', e.note))))));
+    issue.verdict && l3Block(issue, link));
+}
+
+function l3Block(issue, link) {
+  const evidence = issue.evidence || [];
+  const labeled = (cls, label, text) => text && h('div', { class: cls }, h('span', { class: 'label' }, label), text);
+  return h('div', { class: 'l3' },
+    h('div', {}, h('span', { class: 'label' }, 'L3 结论'), issue.verdict_reason),
+    labeled('scenario', '触发场景', issue.scenario),
+    labeled('fix', '修改建议', issue.fix),
+    evidence.length > 0 && h('details', { class: 'evidence' }, h('summary', {}, `证据 ${evidence.length} 条 · ${issue.verdict_model}`),
+      h('ul', {}, evidence.map((e) => h('li', {}, e.file ? link(e.file, e.line || 1) : '', ' ', e.note)))));
 }
 
 const FILTERS = [
@@ -377,6 +392,50 @@ function progressTable(task, events, live) {
   ], STAGES);
 }
 
+const costLine = (calls) => (calls.length ? h('p', { class: 'small muted', style: 'margin:10px 0 0' }, calls.map((c) =>
+  `${c.layer.toUpperCase()}：${c.calls} 次调用（失败 ${c.failed}），输入 ${c.input_tokens} / 输出 ${c.output_tokens} tokens，累计 ${c.duration}s`).join('；')) : '');
+
+const overview = (stats) => [h('div', { class: 'kpis' }, rateKpis(stats.rates)),
+  section('阶段漏斗', '各层发现与拦截', funnelCard(stats, true))];
+
+// 执行中：每 3 秒只原地更新状态、进度和调用统计，不重绘整页；结束后整页刷新一次
+function pollProgress(id, route, { status, progress, cost }, reload) {
+  const poll = async () => {
+    if (location.hash !== route) return;
+    try {
+      const d = await api(`/api/tasks/${id}`);
+      if (!RUNNING.includes(d.task.status)) { reload(); return; }
+      status.replaceChildren(statusBadge(d.task));
+      progress.replaceChildren(progressTable(d.task, d.events, d.progress));
+      cost.replaceChildren(costLine(d.calls));
+    } catch { /* 网络抖动时下次再试 */ }
+    setTimeout(poll, 3000);
+  };
+  setTimeout(poll, 3000);
+}
+
+// 问题列表：按分类标签页切换；人工确认/驳回后刷新列表并回调 onReviewed
+function issuesSection(issues, link, onReviewed) {
+  const list = h('div', { class: 'issues' });
+  const tabs = h('div', { class: 'tabs' });
+  const help = h('p', { class: 'small muted' });
+  const reviewed = () => { show(); onReviewed(); };
+  // 默认打开第一个有问题的分类（高发 → 偶发 → 存疑）
+  if (!issues.some(FILTERS.find(([key]) => key === currentFilter)[2]))
+    currentFilter = (FILTERS.slice(0, 3).find(([, , f]) => issues.some(f)) || FILTERS[0])[0];
+  const show = () => {
+    const match = FILTERS.find(([key]) => key === currentFilter)[2];
+    tabs.replaceChildren(...FILTERS.map(([key, title, f]) => h('button', {
+      class: key === currentFilter ? 'active' : '', onclick: () => { currentFilter = key; show(); },
+    }, `${title}（${issues.filter(f).length}）`)));
+    help.textContent = FILTER_HELP[currentFilter];
+    const rows = issues.filter(match);
+    list.replaceChildren(...(rows.length ? rows.map((i) => issueCard(i, link, reviewed)) : [h('div', { class: 'card empty' }, '没有问题')]));
+  };
+  show();
+  return [h('h3', { style: 'font-size:17px;color:var(--ink)' }, '问题'), tabs, help, list];
+}
+
 export async function renderDetail(view, id) {
   const route = `#/task/${id}`;
   const detail = await api(`/api/tasks/${id}`);
@@ -388,62 +447,24 @@ export async function renderDetail(view, id) {
   const status = h('span', {}, statusBadge(task));
   const head = pageHead(h('span', { class: 'row' }, `扫描任务 ${task.id.slice(0, 8)}`, status),
     `${task.repo} · ${task.branch}${task.commit_sha ? ' @ ' + task.commit_sha.slice(0, 8) : ''}`, taskActions(task, reload));
-  view.append(head, infoCard(task),
-  task.error ? h('div', { class: 'card error-box' }, task.error) : '');
-
+  view.append(head, infoCard(task), task.error ? h('div', { class: 'card error-box' }, task.error) : '');
   const progress = h('div', {}, progressTable(task, detail.events, detail.progress));
-  const costLine = (calls) => (calls.length ? h('p', { class: 'small muted', style: 'margin:10px 0 0' }, calls.map((c) =>
-    `${c.layer.toUpperCase()}：${c.calls} 次调用（失败 ${c.failed}），输入 ${c.input_tokens} / 输出 ${c.output_tokens} tokens，累计 ${c.duration}s`).join('；')) : '');
   const cost = h('div', {}, costLine(detail.calls));
 
   if (RUNNING.includes(task.status)) {
-    // 执行中：只轮询并原地更新进度，不重绘整页；结束后整页刷新一次
     const waiting = task.status === 'pending' && task.scheduled_at && new Date(task.scheduled_at) > new Date();
     view.append(section('执行进度', waiting ? `定时任务，将在 ${fmtTime(task.scheduled_at)} 开始` : '任务结束后显示问题列表，本页每 3 秒自动更新',
       h('div', {}, progress, cost), { flush: false }));
-    const poll = async () => {
-      if (location.hash !== route) return;
-      try {
-        const d = await api(`/api/tasks/${id}`);
-        if (!RUNNING.includes(d.task.status)) { reload(); return; }
-        status.replaceChildren(statusBadge(d.task));
-        progress.replaceChildren(progressTable(d.task, d.events, d.progress));
-        cost.replaceChildren(costLine(d.calls));
-      } catch { /* 网络抖动时下次再试 */ }
-      setTimeout(poll, 3000);
-    };
-    setTimeout(poll, 3000);
+    pollProgress(id, route, { status, progress, cost }, reload);
     return;
   }
-
   if (!task.started_at) return;                     // 排队中就被停止：没有执行记录和问题
-  const link = (file, line) => codeLink(detail.browse_url, task.commit_sha, file, line);
-  const overview = (stats) => [h('div', { class: 'kpis' }, rateKpis(stats.rates)),
-    section('阶段漏斗', '各层发现与拦截', funnelCard(stats, true))];
+
   const funnel = h('div', {}, overview(detail.stats));
   view.append(funnel,
     h('details', { class: 'card' }, h('summary', {}, '执行过程与模型调用'), h('div', { style: 'margin-top:12px' }, progress, cost)));
-
+  const link = (file, line) => codeLink(detail.browse_url, task.commit_sha, file, line);
   const issues = await api(`/api/tasks/${id}/issues`);
-  const list = h('div', { class: 'issues' });
-  const tabs = h('div', { class: 'tabs' });
-  const help = h('p', { class: 'small muted' });
-  const onReviewed = async () => {
-    show();
-    funnel.replaceChildren(...overview((await api(`/api/tasks/${id}`)).stats));
-  };
-  // 默认打开第一个有问题的分类（高发 → 偶发 → 存疑）
-  if (!issues.some(FILTERS.find(([key]) => key === currentFilter)[2]))
-    currentFilter = (FILTERS.slice(0, 3).find(([, , f]) => issues.some(f)) || FILTERS[0])[0];
-  const show = () => {
-    const match = FILTERS.find(([key]) => key === currentFilter)[2];
-    tabs.replaceChildren(...FILTERS.map(([key, title, f]) => h('button', {
-      class: key === currentFilter ? 'active' : '', onclick: () => { currentFilter = key; show(); },
-    }, `${title}（${issues.filter(f).length}）`)));
-    help.textContent = FILTER_HELP[currentFilter];
-    const rows = issues.filter(match);
-    list.replaceChildren(...(rows.length ? rows.map((i) => issueCard(i, link, onReviewed)) : [h('div', { class: 'card empty' }, '没有问题')]));
-  };
-  show();
-  view.append(h('h3', { style: 'font-size:17px;color:var(--ink)' }, '问题'), tabs, help, list);
+  const refreshStats = async () => funnel.replaceChildren(...overview((await api(`/api/tasks/${id}`)).stats));
+  view.append(...issuesSection(issues, link, refreshStats));
 }

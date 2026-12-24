@@ -190,8 +190,12 @@ def analyze(rounds: list[Round], calls: list[dict]) -> dict:
 
 
 def advise(result: dict, issues: list[dict]) -> list[Advice]:
-    advice: list[Advice] = []
-    layers = result["layers"]
+    return [*_consistency_advice(result["layers"]), *_rule_advice(result["rules"], issues),
+            *_l3_advice(issues), *_cost_advice(result["cost"])]
+
+
+def _consistency_advice(layers: dict) -> list[Advice]:
+    advice = []
     if layers["l1"] is not None and layers["l1"] < L1_CONSISTENCY:
         advice.append(Advice("warn", "L1", f"L1 一致性 {layers['l1']:.0%}，工具结果本应稳定：检查编译是否可重复、"
                                            "工具版本是否在轮次之间变化。"))
@@ -201,29 +205,41 @@ def advise(result: dict, issues: list[dict]) -> list[Advice]:
     if layers["l3"] is not None and layers["l3"] < LLM_CONSISTENCY:
         advice.append(Advice("warn", "L3", f"L3 结论跨轮一致率 {layers['l3']:.0%}：在判别提示词中把“有效 / 无效”的条件"
                                            "写得更具体，并要求每条结论给出证据位置。"))
+    return advice
 
+
+def _rule_advice(rules: list[dict], issues: list[dict]) -> list[Advice]:
+    """人工结论足够多的规则：有效率低给出驳回原因和建议，有效率高给出肯定。"""
     reasons: dict[str, Counter] = {}
     for issue in issues:
-        if issue.get("review_decision") == "rejected":
-            for rule_id in issue["rule_ids"]:
-                reasons.setdefault(rule_id, Counter())[issue.get("review_reason") or "其他"] += 1
-    for rule in result["rules"]:
+        if issue.get("review_decision") != "rejected":
+            continue
+        for rule_id in issue["rule_ids"]:
+            reasons.setdefault(rule_id, Counter())[issue.get("review_reason") or "其他"] += 1
+    advice = []
+    for rule in rules:
         reviewed = rule["confirmed"] + rule["rejected"]
         if reviewed < MIN_REVIEWED:
             continue
-        if rule["precision"] < LOW_RATE:
-            top = reasons.get(rule["rule_id"], Counter()).most_common(1)
-            text = f"有效率 {rule['precision']:.0%}（{rule['confirmed']}/{reviewed}）"
-            if top:
-                reason, count = top[0]
-                text += f"，驳回原因多为“{reason}”（{count} 条）"
-                text += "：" + REASON_ADVICE.get(reason, "建议查看驳回说明后修改规则描述和反例")
-            else:
-                text += "：建议修改规则描述和反例，或停用该规则"
-            advice.append(Advice("warn", rule["rule_id"], text + "。"))
-        elif rule["precision"] >= GOOD_RATE:
+        if rule["precision"] >= GOOD_RATE:
             advice.append(Advice("ok", rule["rule_id"], f"有效率 {rule['precision']:.0%}，表现良好。"))
+        elif rule["precision"] < LOW_RATE:
+            top = reasons.get(rule["rule_id"], Counter()).most_common(1)
+            advice.append(Advice("warn", rule["rule_id"], _low_precision_text(rule, reviewed, top[0] if top else None)))
+    return advice
 
+
+def _low_precision_text(rule: dict, reviewed: int, top_reason: tuple[str, int] | None) -> str:
+    text = f"有效率 {rule['precision']:.0%}（{rule['confirmed']}/{reviewed}）"
+    if top_reason is None:
+        return text + "：建议修改规则描述和反例，或停用该规则。"
+    reason, count = top_reason
+    return (text + f"，驳回原因多为“{reason}”（{count} 条）："
+            + REASON_ADVICE.get(reason, "建议查看驳回说明后修改规则描述和反例") + "。")
+
+
+def _l3_advice(issues: list[dict]) -> list[Advice]:
+    advice = []
     missed = [i for i in issues if i.get("verdict") == "invalid" and i.get("review_decision") == "confirmed"]
     false_valid = [i for i in issues if i.get("verdict") == "valid" and i.get("review_decision") == "rejected"]
     if missed:
@@ -235,9 +251,10 @@ def advise(result: dict, issues: list[dict]) -> list[Advice]:
                                            "在判别提示词中强调先检查这一点。"))
     if not any(i.get("review_decision") for i in issues):
         advice.append(Advice("info", "人工", "还没有人工结论，有效率和 L3 准确率暂无法计算。"))
-
-    for row in result["cost"]:
-        if row["calls"] and row["failed"] / row["calls"] > FAILURE_RATE:
-            advice.append(Advice("warn", row["layer"].upper(), f"{row['layer'].upper()} 调用失败 {row['failed']}/{row['calls']} 次："
-                                                               "检查模型网关和输出格式，失败的部分没有结果。"))
     return advice
+
+
+def _cost_advice(cost: list[dict]) -> list[Advice]:
+    return [Advice("warn", row["layer"].upper(), f"{row['layer'].upper()} 调用失败 {row['failed']}/{row['calls']} 次："
+                                                 "检查模型网关和输出格式，失败的部分没有结果。")
+            for row in cost if row["calls"] and row["failed"] / row["calls"] > FAILURE_RATE]

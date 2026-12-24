@@ -55,42 +55,49 @@ class Member:
     children: list[Member] = field(default_factory=list)
 
 
+# 整段替换为空格的区间：起始标记、结束标记、结束标记本身是否一并替换
+_BLANK_BLOCKS = (("//", "\n", False), ("/*", "*/", True), ('"""', '"""', True))
+
+
+def _block_end(text: str, i: int) -> int | None:
+    """i 处是注释或文本块时返回它的结束位置，否则返回 None。"""
+    for opener, closer, inclusive in _BLANK_BLOCKS:
+        if text.startswith(opener, i):
+            j = text.find(closer, i + len(opener))
+            return len(text) if j < 0 else j + (len(closer) if inclusive else 0)
+    return None
+
+
+def _quoted_end(text: str, i: int) -> int:
+    """i 处字符串 / 字符字面量的结束位置（不跨行，跳过转义）。"""
+    quote, j = text[i], i + 1
+    while j < len(text) and text[j] not in (quote, "\n"):
+        j += 2 if text[j] == "\\" else 1
+    return j + 1
+
+
 def sanitize(text: str) -> str:
     """把注释、字符串、字符字面量替换为空格，保留换行，方便按括号扫描。"""
     out = list(text)
-    i, n = 0, len(text)
-
-    def blank(a: int, b: int) -> None:
-        for k in range(a, min(b, n)):
+    i = 0
+    while i < len(text):
+        end = _block_end(text, i)
+        if end is None and text[i] in "\"'":
+            end = _quoted_end(text, i)
+        if end is None:
+            i += 1
+            continue
+        for k in range(i, min(end, len(out))):
             if out[k] != "\n":
                 out[k] = " "
-
-    while i < n:
-        c = text[i]
-        if text.startswith("//", i):
-            j = text.find("\n", i)
-            j = n if j < 0 else j
-            blank(i, j)
-            i = j
-        elif text.startswith("/*", i):
-            j = text.find("*/", i + 2)
-            j = n if j < 0 else j + 2
-            blank(i, j)
-            i = j
-        elif text.startswith('"""', i):
-            j = text.find('"""', i + 3)
-            j = n if j < 0 else j + 3
-            blank(i, j)
-            i = j
-        elif c in "\"'":
-            j = i + 1
-            while j < n and text[j] != c and text[j] != "\n":
-                j += 2 if text[j] == "\\" else 1
-            blank(i, j + 1)
-            i = j + 1
-        else:
-            i += 1
+        i = end
     return "".join(out)
+
+
+def _header_line(clean: str, boundary: int, brace: int, line: int) -> int:
+    """'{' 前声明头的起始行：跳过声明头前面的空白和换行。"""
+    header = clean[boundary:brace]
+    return line - clean[boundary + len(header) - len(header.lstrip()):brace].count("\n")
 
 
 @lru_cache(maxsize=32)
@@ -105,26 +112,21 @@ def parse(text: str) -> list[Member]:
         if c == "\n":
             line += 1
         elif c == "{":
-            header = clean[boundary:i]
-            stripped = header.strip()
-            start = line - clean[boundary + len(header) - len(header.lstrip()):i].count("\n")
-            member = _classify(stripped, start, stack)
+            member = _classify(clean[boundary:i].strip(), _header_line(clean, boundary, i, line), stack)
+            parent = next((m for m in reversed(stack) if m is not None), None)
             if member is not None:
-                parent = next((m for m in reversed(stack) if m is not None), None)
                 (parent.children if parent else roots).append(member)
             stack.append(member)
             boundary = i + 1
         elif c == "}":
-            if stack:
-                member = stack.pop()
-                if member is not None:
-                    member.end = line
+            member = stack.pop() if stack else None
+            if member is not None:
+                member.end = line
             boundary = i + 1
         elif c == ";":
             boundary = i + 1
     for member in _walk(roots):
-        if not member.end:
-            member.end = line
+        member.end = member.end or line
     return roots
 
 
