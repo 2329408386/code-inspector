@@ -1,6 +1,7 @@
 // 任务详情：阶段漏斗、执行过程、问题列表与人工判断；阶段漏斗与三个比例也供统计页使用
 import { candidatesModal, dedupModal, exportModal } from './findings.js';
 import { api, badge, fmtTime, h, kpi, pageHead, pct, section, table, toast } from './lib.js';
+import { L2_STYLES, LAYERS, SLICINGS } from './taskform.js';
 import { RUNNING, statusBadge, taskActions, taskName } from './tasks.js';
 
 // ---------------------------------------------------------------- 阶段漏斗（任务详情和统计页共用）
