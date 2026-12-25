@@ -195,7 +195,7 @@ class L3Stage(Stage):
         label = f"{issues[0].file}#{name}"
         fingerprints = {i.fingerprint for i in issues}
         try:
-            route, verdicts = ask(ctx, self.call, layer="l3", label=label, log_name=name, prompt=prompt,
+            model, verdicts = ask(ctx, self.call, layer="l3", label=label, log_name=name, prompt=prompt,
                                   parse=lambda text: parse_verdicts(text, fingerprints), retry_hint=RETRY_HINT,
                                   raise_timeout=True)
         except ModelCancelled:
@@ -210,7 +210,7 @@ class L3Stage(Stage):
             return "Agent 输出两次都不合法"
         for issue in issues:
             if v := verdicts.get(issue.fingerprint):
-                apply_verdict(issue, v, route.model or route.name)
+                apply_verdict(issue, v, model)
         same_as.update({fp: v["same_as"] for fp, v in verdicts.items() if v["same_as"]})
         return None
 

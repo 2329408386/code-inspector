@@ -1,7 +1,8 @@
 // 评测：重复执行同一任务 N 轮，看一致性、按规则统计、成本与 L4 建议
 import { api, costTable, fmtTime, h, isAdmin, kpi, pageHead, pct, section, table, tabbed } from './lib.js';
 import { ruleBoard } from './ruleboard.js';
-import { createPanel, statusBadge, taskForm } from './tasks.js';
+import { createPanel, taskForm } from './taskform.js';
+import { statusBadge } from './tasks.js';
 
 export async function render(view) {
   const form = isAdmin() && createPanel('新建评测', await taskForm(async (body) => {

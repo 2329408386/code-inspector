@@ -1,5 +1,6 @@
 // 入口：登录状态、路由、登录页与用户管理页。其余页面各是一个模块，导出 render(view, ...参数)。
 import { api, fmtTime, h, pageHead, section, state, table, toast } from './lib.js';
+import * as taskdetail from './taskdetail.js';
 import * as tasks from './tasks.js';
 import * as configs from './configs.js';
 import * as evals from './evals.js';
@@ -68,7 +69,7 @@ async function renderUsers(view) {
 const routes = {
   login: renderLogin,
   tasks: tasks.render,
-  task: tasks.renderDetail,
+  task: taskdetail.renderDetail,
   stats: stats.render,
   configs: configs.render,
   evals: evals.render,

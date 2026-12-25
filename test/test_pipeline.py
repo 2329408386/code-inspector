@@ -80,7 +80,8 @@ def test_full_scan(client, git_repo):
     chat, agent = FakeChat(), FakeAgent()
     setup_stages(runtime, chat, agent)
     configure(client, admin, git_repo)
-    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "l2_passes": 1})
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "l2_passes": 1,
+                                                         "l2_style": "rules"})
     assert res.status_code == 200, res.text
     task_id = res.json()["id"]
     assert res.json()["branch"] == "master" and res.json()["topics"] == ["concurrency"]   # 代码仓默认主题
@@ -430,11 +431,12 @@ def test_task_options_layers_versions_estimate(client, git_repo):
     assert versions[0]["note"] == "关掉 L2" and versions[0]["l2"] == 0 and versions[1]["revision"] == old_revision
 
     # 最新版本没有 L2 规则：只跑 L2 不允许；指定旧版本可以
-    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "layers": "l2"})
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "layers": "l2", "l2_style": "rules"})
     assert res.status_code == 422 and "L2" in res.json()["detail"]
     res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "layers": "l2",
                                                          "topic_revisions": {"concurrency": old_revision},
-                                                         "slicing": {"strategy": "methods", "max_lines": 300}, "l2_passes": 1})
+                                                         "slicing": {"strategy": "methods", "max_lines": 300}, "l2_passes": 1,
+                                                         "l2_style": "rules"})
     assert res.status_code == 200, res.text
     task = res.json()
     assert task["topic_revisions"] == {"concurrency": old_revision} and task["slicing"]["strategy"] == "methods"
@@ -451,7 +453,8 @@ def test_task_options_layers_versions_estimate(client, git_repo):
     assert "按方法组" in stages["slicing"]["message"] and len(chat.prompts) == 1
     assert detail["task"]["scope"]["files"] == 1 and detail["task"]["scope"]["lines"] > 0
 
-    est = client.post("/api/tasks/estimate", headers=admin, json={"repo": "demo", "include": ["order/"]}).json()
+    est = client.post("/api/tasks/estimate", headers=admin, json={"repo": "demo", "include": ["order/"],
+                                                                  "l2_style": "rules"}).json()
     assert est["available"] and est["files"] == 1 and est["slices"] == 0       # 最新版本没有 L2 规则
     assert [s["stage"] for s in est["stages"]][0] == "prepare" and est["total"] > 0
 
@@ -583,3 +586,48 @@ def test_l3_timeout_splits_batch(client, git_repo):
     assert L3Stage(call)._judge_batch(ctx, "0000", issues, False, {}) == "超时"
     assert sizes == [4, 2, 2]
     assert [i.verdict for i in issues] == ["invalid", "invalid", None, None]
+
+
+def test_restart_reuses_finished_calls(client, git_repo):
+    """服务重启后中断的任务从头重跑：已完成的 L2 / L3 调用直接用缓存，不再请求模型，调用记录和结果与原来一致。"""
+    admin = login(client)
+    runtime = client.app.state.runtime
+    chat, agent = FakeChat(), FakeAgent()
+    setup_stages(runtime, chat, agent)
+    configure(client, admin, git_repo)
+    task_id = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "l2_style": "rules",
+                                                             "l2_passes": 2}).json()["id"]
+    runtime.execute(task_id)
+    first = client.get(f"/api/tasks/{task_id}", headers=admin).json()
+    issues = client.get(f"/api/tasks/{task_id}/issues", headers=admin).json()
+    prompts = (len(chat.prompts), len(agent.prompts))
+    assert prompts[0] == 2                                   # 扫 2 次，提示词相同也各调一次
+
+    with runtime.db.connect() as conn:                      # 模拟执行中服务被重启
+        conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+    assert runtime.tasks.recover() == 1
+    runtime.execute(task_id)
+
+    again = client.get(f"/api/tasks/{task_id}", headers=admin).json()
+    assert again["task"]["status"] == "success" and (len(chat.prompts), len(agent.prompts)) == prompts
+    ok = lambda calls: {c["layer"]: c["calls"] - c["failed"] for c in calls}  # noqa: E731  失败的调用不缓存
+    assert ok(again["calls"]) == ok(first["calls"])
+    assert client.get(f"/api/tasks/{task_id}/issues", headers=admin).json() == issues
+
+
+def test_cleanup_expired_runs(runtime):
+    from datetime import UTC, datetime, timedelta
+
+    old = (datetime.now(UTC) - timedelta(days=40)).isoformat(timespec="seconds")
+    base = dict(repo="demo", branch="master", config_revision=1, created_by="a", created_at=old)
+    for task_id in ("old", "new", "running"):
+        runtime.tasks.create(Task(id=task_id, **base))
+        (runtime.settings.data_dir / "runs" / task_id / "l2").mkdir(parents=True)
+    runtime.tasks.finish("old", "success")
+    runtime.tasks.finish("new", "success")
+    with runtime.db.connect() as conn:
+        conn.execute("UPDATE tasks SET finished_at = ? WHERE id = 'old'", (old,))
+    assert runtime.cleanup_runs() == 1
+    assert sorted(p.name for p in (runtime.settings.data_dir / "runs").iterdir()) == ["new", "running"]
+    runtime.settings.keep_runs_days = 0                       # 0 表示不清理
+    assert runtime.cleanup_runs() == 0

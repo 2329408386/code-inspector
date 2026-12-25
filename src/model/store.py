@@ -283,16 +283,27 @@ class ConfigStore:
 
 # ---------------------------------------------------------------- 扫描任务与执行事件
 
+def _marks(values: list) -> str:
+    return ",".join("?" * len(values))
+
+
+# tasks 表与 Task 的对应：列名不同的字段、以 JSON 文本存储的字段；其余字段与列同名
+_TASK_RENAMED = {"include": "include_paths", "exclude": "exclude_paths"}
+_TASK_JSON = ("include", "exclude", "topics", "dependencies", "topic_revisions", "slicing", "scope", "models")
+
+
 def _task(row) -> Task:
-    data = dict(row)
-    data["include"] = json.loads(data.pop("include_paths"))
-    data["exclude"] = json.loads(data.pop("exclude_paths"))
-    data["topics"] = json.loads(data["topics"])
-    data["dependencies"] = json.loads(data.get("dependencies") or "[]")
-    for key, default in (("topic_revisions", "{}"), ("slicing", "{}"), ("scope", "{}"), ("models", "{}")):
-        data[key] = json.loads(data.get(key) or default)
-    data.pop("cancel_requested", None)
+    data = {k: v for k, v in dict(row).items() if k != "cancel_requested"}
+    for field, column in _TASK_RENAMED.items():
+        data[field] = data.pop(column)
+    for field in _TASK_JSON:
+        data[field] = json.loads(data[field])
     return Task.model_validate(data)
+
+
+def _task_row(task: Task) -> dict:
+    return {_TASK_RENAMED.get(k, k): json.dumps(v, ensure_ascii=False) if k in _TASK_JSON else v
+            for k, v in task.model_dump(mode="json").items()}
 
 
 class TaskStore:
@@ -300,19 +311,9 @@ class TaskStore:
         self.db = db
 
     def create(self, task: Task) -> Task:
+        row = _task_row(task.model_copy(update={"status": "pending"}))
         with self.db.connect() as conn:
-            conn.execute(
-                """INSERT INTO tasks (id, kind, repo, branch, commit_sha, base_branch, base_sha, include_paths,
-                   exclude_paths, topics, config_revision, eval_batch, round, status, created_by, created_at,
-                   scheduled_at, dependencies, layers, topic_revisions, slicing, l2_style, name, models, l2_passes, l3_batch)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (task.id, task.kind, task.repo, task.branch, task.commit_sha, task.base_branch, task.base_sha,
-                 json.dumps(task.include), json.dumps(task.exclude), json.dumps(task.topics),
-                 task.config_revision, task.eval_batch, task.round, task.created_by, task.created_at,
-                 task.scheduled_at, json.dumps(task.dependencies), task.layers, json.dumps(task.topic_revisions),
-                 task.slicing.model_dump_json(), task.l2_style, task.name, json.dumps(task.models, ensure_ascii=False), task.l2_passes,
-                 task.l3_batch),
-            )
+            conn.execute(f"INSERT INTO tasks ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
         return task
 
     def get(self, task_id: str) -> Task | None:
@@ -320,12 +321,14 @@ class TaskStore:
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return _task(row) if row else None
 
-    def list(self, limit: int = 100, batch: str | None = None) -> list[Task]:
-        sql, args = "SELECT * FROM tasks", []
-        if batch:
-            sql, args = sql + " WHERE eval_batch = ?", [batch]
+    def list(self, limit: int = 100, batch: str = "", repo: str = "", status: str = "", kind: str = "") -> list[Task]:
+        """最新的在前；给出的条件都要满足（空表示不限）。"""
+        where = [(column, value) for column, value in
+                 (("eval_batch", batch), ("repo", repo), ("status", status), ("kind", kind)) if value]
+        clause = " WHERE " + " AND ".join(f"{column} = ?" for column, _ in where) if where else ""
         with self.db.connect() as conn:
-            rows = conn.execute(sql + " ORDER BY created_at DESC, round LIMIT ?", (*args, limit)).fetchall()
+            rows = conn.execute(f"SELECT * FROM tasks{clause} ORDER BY created_at DESC, round LIMIT ?",
+                                (*(value for _, value in where), limit)).fetchall()
         return [_task(row) for row in rows]
 
     def search(self, *, repo: str = "", status: str = "", kind: str = "", created_by: str = "", topic: str = "",
@@ -404,6 +407,13 @@ class TaskStore:
             conn.execute("UPDATE tasks SET commit_sha = ?, base_sha = ?, dependencies = ?, scope = ? WHERE id = ?",
                          (sha, base_sha, json.dumps(dependencies or []), json.dumps(scope or {}), task_id))
 
+    def finished_before(self, cutoff: str) -> list[str]:
+        """在 cutoff（UTC ISO 时间）之前结束的任务。"""
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT id FROM tasks WHERE status IN ('success', 'failed', 'cancelled') "
+                                "AND finished_at < ?", (cutoff,)).fetchall()
+        return [row[0] for row in rows]
+
     def latest_full(self, repo: str, branch: str, before: str) -> Task | None:
         """增量扫描的基线：同一代码仓最近一次成功的全量扫描，优先同一分支。"""
         with self.db.connect() as conn:
@@ -442,8 +452,8 @@ class TaskStore:
         return bool(row and row[0])
 
     def recover(self) -> int:
-        """服务重启后，把中断的执行中任务放回队列，并清掉中断那次的执行记录（重新执行时从头记录）。
-        已请求停止的直接标记为已取消。"""
+        """服务重启后，把中断的执行中任务放回队列，并清掉中断那次的执行记录（重新执行时从头记录；
+        已完成的模型调用有缓存，见 context.ask）。已请求停止的直接标记为已取消。"""
         with self.db.transaction() as conn:
             conn.execute("UPDATE tasks SET status = 'cancelled', finished_at = ? "
                          "WHERE status = 'running' AND cancel_requested = 1", (now_iso(),))
@@ -469,6 +479,16 @@ class TaskStore:
                 (task_id,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def stage_durations(self, task_ids: list[str]) -> dict[str, dict[str, float]]:
+        """各任务中成功的阶段 → 耗时（秒）。"""
+        with self.db.connect() as conn:
+            rows = conn.execute(f"SELECT task_id, stage, duration FROM task_events WHERE task_id IN ({_marks(task_ids)}) "
+                                "AND status = 'success' AND duration IS NOT NULL", task_ids).fetchall()
+        result: dict[str, dict[str, float]] = {}
+        for task_id, stage, duration in rows:
+            result.setdefault(task_id, {})[stage] = duration
+        return result
 
 
 # ---------------------------------------------------------------- 候选问题、问题、人工结论、模型调用记录
@@ -524,16 +544,20 @@ class FindingStore:
 
     def issues(self, task_id: str) -> list[dict]:
         """任务的问题列表，附带该指纹最近一次人工结论、去向（group）与是否抽查（audit）。"""
+        return self.issues_by_task([task_id]).get(task_id, [])
+
+    def issues_by_task(self, task_ids: list[str]) -> dict[str, list[dict]]:
+        """多个任务的问题列表（一次查询），任务 → 问题，按文件、行号排序。"""
         with self.db.connect() as conn:
             rows = conn.execute(
-                """SELECT i.*, r.decision AS review_decision, r.reason AS review_reason,
+                f"""SELECT i.*, r.decision AS review_decision, r.reason AS review_reason,
                           r.comment AS review_comment, r.reviewer AS reviewer
                    FROM issues i
                    LEFT JOIN reviews r ON r.id = (SELECT MAX(id) FROM reviews WHERE fingerprint = i.fingerprint)
-                   WHERE i.task_id = ? ORDER BY i.file, i.line""",
-                (task_id,),
+                   WHERE i.task_id IN ({_marks(task_ids)}) ORDER BY i.file, i.line""",
+                task_ids,
             ).fetchall()
-        result = []
+        result: dict[str, list[dict]] = {}
         for row in rows:
             data = dict(row)
             for key in _JSON_FIELDS:
@@ -541,7 +565,7 @@ class FindingStore:
             data["existing"] = bool(data["existing"])
             data["group"] = group(data)
             data["audit"] = audited(data)
-            result.append(data)
+            result.setdefault(data["task_id"], []).append(data)
         return result
 
     def candidates(self, task_id: str) -> list[dict]:
@@ -553,21 +577,22 @@ class FindingStore:
 
     def fingerprints(self, task_id: str, layer: str | None = None) -> set[str]:
         """任务的问题指纹；指定 layer 时为该层候选的指纹。"""
+        return self.fingerprints_by_task([task_id], layer).get(task_id, set())
+
+    def fingerprints_by_task(self, task_ids: list[str], layer: str | None = None) -> dict[str, set[str]]:
+        sql = (f"SELECT DISTINCT task_id, fingerprint FROM candidates WHERE task_id IN ({_marks(task_ids)}) AND layer = ?"
+               if layer else f"SELECT task_id, fingerprint FROM issues WHERE task_id IN ({_marks(task_ids)})")
         with self.db.connect() as conn:
-            if layer:
-                rows = conn.execute("SELECT DISTINCT fingerprint FROM candidates WHERE task_id = ? AND layer = ?",
-                                    (task_id, layer)).fetchall()
-            else:
-                rows = conn.execute("SELECT fingerprint FROM issues WHERE task_id = ?", (task_id,)).fetchall()
-        return {row[0] for row in rows}
+            rows = conn.execute(sql, [*task_ids, layer] if layer else task_ids).fetchall()
+        result: dict[str, set[str]] = {}
+        for task_id, fingerprint in rows:
+            result.setdefault(task_id, set()).add(fingerprint)
+        return result
 
     def candidate_counts(self, task_ids: list[str]) -> dict[str, dict[str, int]]:
         """各层候选数：{"l1": {"semgrep": 3, ...}, "l2": {"llm": 5}}。"""
-        if not task_ids:
-            return {}
-        marks = ",".join("?" * len(task_ids))
         with self.db.connect() as conn:
-            rows = conn.execute(f"SELECT layer, source, COUNT(*) FROM candidates WHERE task_id IN ({marks}) "
+            rows = conn.execute(f"SELECT layer, source, COUNT(*) FROM candidates WHERE task_id IN ({_marks(task_ids)}) "
                                 "GROUP BY layer, source", task_ids).fetchall()
         result: dict[str, dict[str, int]] = {}
         for layer, source, count in rows:
@@ -595,14 +620,21 @@ class FindingStore:
 
     def call_stats(self, task_ids: list[str]) -> list[dict]:
         """按层汇总调用次数、失败次数、token 与耗时。"""
-        if not task_ids:
-            return []
-        marks = ",".join("?" * len(task_ids))
+        return [{k: v for k, v in row.items() if k != "task_id"} for row in self._call_stats(task_ids, "")]
+
+    def call_stats_by_task(self, task_ids: list[str]) -> dict[str, dict[str, dict]]:
+        """各任务分别按层汇总：任务 → 层 → 统计。"""
+        result: dict[str, dict[str, dict]] = {}
+        for row in self._call_stats(task_ids, "task_id, "):
+            result.setdefault(row.pop("task_id"), {})[row["layer"]] = row
+        return result
+
+    def _call_stats(self, task_ids: list[str], group_by: str) -> list[dict]:
         with self.db.connect() as conn:
             rows = conn.execute(
-                f"""SELECT layer, COUNT(*) AS calls, SUM(ok = 0) AS failed, SUM(input_tokens) AS input_tokens,
+                f"""SELECT {group_by}layer, COUNT(*) AS calls, SUM(ok = 0) AS failed, SUM(input_tokens) AS input_tokens,
                            SUM(output_tokens) AS output_tokens, ROUND(SUM(duration), 1) AS duration
-                    FROM model_calls WHERE task_id IN ({marks}) GROUP BY layer ORDER BY layer""",
+                    FROM model_calls WHERE task_id IN ({_marks(task_ids)}) GROUP BY {group_by}layer ORDER BY layer""",
                 task_ids,
             ).fetchall()
         return [dict(row) for row in rows]

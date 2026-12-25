@@ -39,7 +39,7 @@ class TaskCreate(BaseModel):
     dependency_branches: dict[str, str] = Field(default_factory=dict)
     dependencies: list[dict[str, str]] = Field(default_factory=list, exclude=True)   # 补全后填入，不接受外部传入
     layers: Layers = "auto"
-    l2_style: L2Style = "rules"    # rules 按规则 / free 极简（不给规则）
+    l2_style: L2Style = "free"     # free 极简（不给规则，实测一致性和检出都最好）/ rules 按规则
     l2_passes: int = Field(default=2, ge=1, le=5)    # L2 扫描次数，取合集；多一次多一倍 L2 调用
     l3_batch: int = Field(default=4, ge=1, le=8)     # L3 每次会话最多判别几个问题
     name: str = Field(default="", max_length=100)    # 任务名称；留空自动生成
@@ -141,18 +141,12 @@ def create_task(body: TaskCreate, admin: AdminUser, runtime: RuntimeDep) -> Task
 
 def history(runtime: Runtime, limit: int = 10) -> list[History]:
     """最近几次成功的全量扫描的实际耗时，供预估。"""
-    result = []
-    for task in runtime.tasks.list(limit=200):
-        if task.status != "success" or task.kind != "full" or not task.scope.get("lines"):
-            continue
-        stages = {e["stage"]: e["duration"] for e in runtime.tasks.events(task.id)
-                  if e["status"] == "success" and e["duration"] is not None}
-        calls = {c["layer"]: c for c in runtime.findings.call_stats([task.id])}
-        result.append(History(task.scope["lines"], task.scope.get("bytes", 0), stages, calls,
-                              len(runtime.findings.fingerprints(task.id)), task.l2_passes))
-        if len(result) >= limit:
-            break
-    return result
+    tasks = [t for t in runtime.tasks.list(limit=200, status="success", kind="full") if t.scope.get("lines")][:limit]
+    ids = [t.id for t in tasks]
+    stages, calls = runtime.tasks.stage_durations(ids), runtime.findings.call_stats_by_task(ids)
+    issues = runtime.findings.fingerprints_by_task(ids)
+    return [History(t.scope["lines"], t.scope.get("bytes", 0), stages.get(t.id, {}), calls.get(t.id, {}),
+                    len(issues.get(t.id, ())), t.l2_passes) for t in tasks]
 
 
 @router.post("/tasks/estimate")

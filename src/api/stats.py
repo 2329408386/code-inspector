@@ -24,14 +24,16 @@ def rule_layers(runtime) -> dict[str, str]:
 
 
 def recent(runtime, repo: str, limit: int) -> list[Task]:
-    return [t for t in runtime.tasks.list(limit=1000) if t.status == "success" and (not repo or t.repo == repo)][:limit]
+    """最近 limit 次成功的扫描（最新的在前）。"""
+    return runtime.tasks.list(limit=limit, repo=repo, status="success")
 
 
 def latest_issues(runtime, ids: list[str]) -> list[dict]:
+    by_task = runtime.findings.issues_by_task(ids)
     issues: dict[str, dict] = {}
     for task_id in ids:                       # 任务按时间倒序，同一指纹保留最近一次
-        for issue in runtime.findings.issues(task_id):
-            issues.setdefault(issue["fingerprint"], issue | {"task_id": task_id})
+        for issue in by_task.get(task_id, []):
+            issues.setdefault(issue["fingerprint"], issue)
     return list(issues.values())
 
 
@@ -50,10 +52,11 @@ def stats(_: CurrentUser, runtime: RuntimeDep, repo: str = "", limit: int = Quer
 @router.get("/stats/trend")
 def trend(repo: str, _: CurrentUser, runtime: RuntimeDep, limit: int = Query(30, ge=1, le=200)) -> list[dict]:
     """某个代码仓最近 limit 次成功扫描（按时间正序），每次的 L1 / L2 拦截率与最终有效率。"""
-    tasks = [t for t in runtime.tasks.list(limit=1000) if t.status == "success" and t.repo == repo][:limit]
+    tasks = recent(runtime, repo, limit)
+    issues = runtime.findings.issues_by_task([t.id for t in tasks])
     return [{"task": t.id, "name": t.name, "kind": t.kind, "branch": t.branch, "commit_sha": t.commit_sha,
              "eval_batch": t.eval_batch, "round": t.round, "finished_at": t.finished_at,
-             **evaluation.rates(runtime.findings.issues(t.id))}
+             **evaluation.rates(issues.get(t.id, []))}
             for t in reversed(tasks)]
 
 
@@ -65,8 +68,7 @@ def rule_issues(rule: str, _: CurrentUser, runtime: RuntimeDep, repo: str = "", 
                 decision: str = "", batch: str = "", limit: int = Query(20, ge=1, le=200)) -> list[dict]:
     """规则统计里某个数字背后的问题：某条规则命中的问题，可按去向（C1–C4 / intercepted）或人工结论筛选；
     batch 指定时取该评测批次的各轮。"""
-    tasks = [t for t in runtime.tasks.list(batch=batch, limit=100) if t.status == "success"] if batch \
-        else recent(runtime, repo, limit)
+    tasks = runtime.tasks.list(limit=100, batch=batch, status="success") if batch else recent(runtime, repo, limit)
     ids = [t.id for t in tasks]
     return [i for i in latest_issues(runtime, ids)
             if rule in i["rule_ids"] and i["group"] != "existing"
@@ -103,19 +105,21 @@ def compare(_: CurrentUser, runtime: RuntimeDep, repo: str = "",
             labels.append(f"{name} #{revision}" + (f" {note}" if note else ""))
         return labels
 
+    ids = [t.id for t in tasks]
+    issues, l2 = runtime.findings.issues_by_task(ids), runtime.findings.fingerprints_by_task(ids, "l2")
+    calls = runtime.findings.call_stats_by_task(ids)
     groups: dict[str, list[evaluation.TaskResult]] = {}
     for task in tasks:
         labels = {"slicing": lambda t: [slicing_label(t)], "topic_version": topic_labels,
                   "layers": lambda t: [LAYER_TITLES.get(t.layers, t.layers)],
                   "l2_style": lambda t: [L2_STYLE_TITLES[t.l2_style]]}[dimension](task)
-        calls = {c["layer"]: c for c in runtime.findings.call_stats([task.id])}
         seconds = 0.0
         if task.started_at and task.finished_at:
             seconds = (datetime.fromisoformat(task.finished_at) - datetime.fromisoformat(task.started_at)).total_seconds()
         result = evaluation.TaskResult(
-            issues=runtime.findings.issues(task.id), l2_fingerprints=runtime.findings.fingerprints(task.id, "l2"),
+            issues=issues.get(task.id, []), l2_fingerprints=l2.get(task.id, set()),
             batch=task.eval_batch, lines=task.scope.get("lines", 0), seconds=seconds,
-            l2_calls=calls.get("l2", {}).get("calls", 0))
+            l2_calls=calls.get(task.id, {}).get("l2", {}).get("calls", 0))
         for label in labels:
             groups.setdefault(label, []).append(result)
     return sorted(evaluation.compare(groups), key=lambda g: -g["tasks"])

@@ -154,7 +154,7 @@ def test_config_file_generated_from_example(tmp_path):
     settings = load_settings(path)
     data = json.loads(path.read_text(encoding="utf-8"))
     assert len(settings.admin.password) >= 12 and data["admin"]["password"] == settings.admin.password
-    assert settings.port == 8090 and set(data) == {"port", "admin"}
+    assert settings.port == 8090 and settings.keep_runs_days == 30 and set(data) == {"port", "admin", "keep_runs_days"}
     assert load_settings(path).admin.password == settings.admin.password      # 已存在时不再改写
 
 

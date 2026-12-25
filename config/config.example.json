@@ -1,5 +1,6 @@
 {
   "port": 8090,
+  "keep_runs_days": 30,
   "admin": {
     "username": "admin",
     "password": ""

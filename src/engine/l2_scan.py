@@ -8,7 +8,7 @@
 模型为 chat 时一次对话调用；为 codex / opencode 时在只读 worktree 中运行 Agent，可自行查看相关代码。
 
 主题提示词模板可用的变量：
-  topic_title    主题名称
+  topic_title    主题显示名称（title）
   rules          本次调用的 L2 规则列表（id、name、description、positive、negative、hint、severity）；极简模式为空
   focus          主题说明（极简模式用来描述范围）
   file、language 文件路径与语言

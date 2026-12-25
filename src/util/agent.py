@@ -41,6 +41,19 @@ def safe_environment(gateway_key: str = "") -> dict[str, str]:
     return env
 
 
+def describe(engine: str) -> str:
+    """CLI 的实际路径与版本，供“测试连接”显示：排查用错了版本、装了多个、服务找不到等问题。"""
+    path = shutil.which(engine)
+    if path is None:
+        return f"未找到 {engine}（PATH 和常见安装目录中都没有）"
+    try:
+        proc = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=20)
+        version = (proc.stdout or proc.stderr).strip().splitlines()[0]
+    except (OSError, IndexError, subprocess.TimeoutExpired):
+        version = "版本未知"
+    return f"{path}（{version}）"
+
+
 # ------------------------------------------------------------------ 命令组装
 
 def codex_command(route: ModelRoute, gateway: Gateway, worktree: Path, output: Path) -> tuple[list[str], dict]:

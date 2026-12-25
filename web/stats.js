@@ -3,7 +3,7 @@
 import { api, costTable, fmtShort, h, kpi, pageHead, pct, section, table, tabbed } from './lib.js';
 import { compareBoard, ruleBoard } from './ruleboard.js';
 import { lineChart } from './chart.js';
-import { funnelCard, rateKpis } from './tasks.js';
+import { funnelCard, rateKpis } from './taskdetail.js';
 
 let filter = null;
 let currentTab = 'trend';

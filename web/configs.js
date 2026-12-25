@@ -360,7 +360,8 @@ export async function render(view) {
         const res = await api('/api/configs/model-test', { method: 'POST', body: { name: isNew ? '' : name, body: content.read() } });
         result.className = 'small';
         result.replaceChildren(...res.results.map((r) => h('div', { class: r.ok ? 'ok-text' : 'bad-text' },
-          `${r.key}：${r.ok ? `可用，${r.seconds}s，回复：${r.reply}` : `不可用（${r.seconds}s）：${r.error}`}`)));
+          `${r.key}：${r.ok ? `可用，${r.seconds}s，回复：${r.reply}` : `不可用（${r.seconds}s）：${r.error}`}`)),
+          res.cli && h('div', { class: 'muted' }, `使用的 CLI：${res.cli}`));
       } catch (err) {
         result.className = 'small bad-text';
         result.textContent = err.message;

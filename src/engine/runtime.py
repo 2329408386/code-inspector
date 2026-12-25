@@ -7,11 +7,13 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..model.config import ModelKey, ModelRoute
 from ..model.seed import seed_topics
 from ..model.store import ConfigStore, Database, FindingStore, TaskStore, UserStore
+from ..util import agent
 from ..util.llm import ModelCancelled, ModelPool, ModelUnavailable
 from ..util.settings import Settings
 from .context import Cancelled, Context, Stage, StageSkipped, invoke
@@ -24,6 +26,7 @@ from .slicing import SliceStage
 
 LOGGER = logging.getLogger(__name__)
 POLL_SECONDS = 2.0
+CLEANUP_SECONDS = 3600         # 多久清理一次过期的中间文件
 PROBE_PROMPT = "这是一次连通性测试，不需要查看任何文件，直接回复 OK 两个字母。"
 PROBE_TIMEOUT = 180
 
@@ -99,8 +102,11 @@ class Runtime:
         recovered = self.tasks.recover()
         if recovered:
             LOGGER.info("重新排队 %d 个中断的任务", recovered)
-        for index in range(self.settings.workers):
-            thread = threading.Thread(target=self._work, name=f"worker-{index}", daemon=True)
+        targets = [self._work] * self.settings.workers
+        if targets:
+            targets.append(self._housekeep)           # 定时清理过期的中间文件
+        for index, target in enumerate(targets):
+            thread = threading.Thread(target=target, name=f"{target.__name__.lstrip('_')}-{index}", daemon=True)
             thread.start()
             self._threads.append(thread)
 
@@ -116,6 +122,25 @@ class Runtime:
                 self._stop.wait(POLL_SECONDS)
                 continue
             self.execute(task.id)
+
+    def _housekeep(self) -> None:
+        while True:
+            if removed := self.cleanup_runs():
+                LOGGER.info("已清理 %d 个任务的中间文件（结束超过 %d 天）", removed, self.settings.keep_runs_days)
+            if self._stop.wait(CLEANUP_SECONDS):
+                return
+
+    def cleanup_runs(self) -> int:
+        """删除结束超过 keep_runs_days 天的任务在 data/runs 下的中间文件，返回清理的任务数。"""
+        days = self.settings.keep_runs_days
+        if not days:
+            return 0
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="seconds")
+        runs = self.settings.data_dir / "runs"
+        expired = [runs / task_id for task_id in self.tasks.finished_before(cutoff) if (runs / task_id).exists()]
+        for path in expired:
+            shutil.rmtree(path, ignore_errors=True)
+        return len(expired)
 
     def delete_task(self, task_id: str) -> bool:
         """删除已结束的任务及其中间文件；排队中、执行中的不能删（先停止）。"""
@@ -146,7 +171,8 @@ class Runtime:
         keys = route.active_keys
         with ThreadPoolExecutor(len(keys)) as pool:
             results = list(pool.map(probe, keys))
-        return {"ok": all(r["ok"] for r in results), "results": results}
+        cli = "" if route.engine == "chat" else agent.describe(route.engine)
+        return {"ok": all(r["ok"] for r in results), "results": results, "cli": cli}
 
     def execute(self, task_id: str) -> None:
         task = self.tasks.get(task_id)

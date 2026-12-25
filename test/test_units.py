@@ -1,4 +1,6 @@
 """单元测试：范围、切片、去重、输出解析、指标与 L4 建议、模型路由池、路径还原。"""
+import json
+
 import pytest
 
 from src.engine.dedup import merge
@@ -656,3 +658,59 @@ def test_estimate_l3_batch():
         return next(s["note"] for s in r["stages"] if s["stage"] == "l3")
 
     assert "40 个问题、10 次会话" in note(4) and "40 个问题、40 次会话" in note(1)
+
+
+@pytest.fixture
+def chat_server():
+    """本机假网关：按 path 返回预设的响应体，记录收到的请求。"""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    replies, requests = {}, []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            status, kind, body = replies[self.path.split("/")[1]]
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield lambda name: llm.Gateway(f"http://127.0.0.1:{server.server_port}/{name}"), replies, requests
+    server.shutdown()
+
+
+def test_chat_stream(chat_server):
+    gateway, replies, requests = chat_server
+    sse = "text/event-stream"
+    chunk = lambda **d: f"data: {json.dumps(d)}\n\n"  # noqa: E731
+    replies["ok"] = (200, sse, chunk(choices=[{"delta": {"role": "assistant"}}]) + chunk(choices=[{"delta": {"content": "你"}}])
+                     + chunk(choices=[{"delta": {"content": "好"}}]) + chunk(choices=[], usage={"prompt_tokens": 7, "completion_tokens": 2})
+                     + "data: [DONE]\n\n")
+    replies["json"] = (200, "application/json", json.dumps({"choices": [{"message": {"content": "ok"}}],
+                                                            "usage": {"prompt_tokens": 1, "completion_tokens": 1}}))
+    replies["event"] = (200, sse, "event: error\ndata: litellm.BadRequestError: reasoning_effort must be low\n\n")
+    replies["bad"] = (400, "application/json", '{"error": {"message": "model not found"}}')
+
+    assert llm.complete(gateway("ok"), "m", "sys", "hi", 30) == llm.Reply("你好", 7, 2)
+    assert requests[0]["stream"] is True and requests[0]["messages"][0] == {"role": "system", "content": "sys"}
+    assert llm.complete(gateway("json"), "m", "", "hi", 30).text == "ok"           # 网关不支持流式也能用
+    for name, text in (("event", "reasoning_effort must be low"), ("bad", "HTTP 400")):
+        with pytest.raises(ModelUnavailable, match=text):
+            llm.complete(gateway(name), "m", "", "hi", 30)
+
+
+def test_agent_bin_dirs(tmp_path):
+    from src.util.settings import agent_bin_dirs
+
+    for version in ("v9.11.2", "v20.3.0", "v18.19.1"):
+        (tmp_path / ".nvm" / "versions" / "node" / version / "bin").mkdir(parents=True)
+    dirs = [str(p.relative_to(tmp_path)) for p in agent_bin_dirs(tmp_path)]
+    assert dirs[:3] == [".opencode/bin", ".local/bin", ".npm-global/bin"]
+    assert [d.split("/")[3] for d in dirs[3:]] == ["v20.3.0", "v18.19.1", "v9.11.2"]      # 新版本的 Node 优先

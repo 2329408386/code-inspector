@@ -10,7 +10,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TypeVar
 
 import httpx
@@ -23,6 +23,7 @@ FAILURE_THRESHOLD = 2          # 连续失败多少次后判定这个 key 异常
 MAX_FAILOVER = 4               # 一次调用最多换几个 key / 模型
 COOLDOWN_SECONDS = 300.0       # 判定异常后的冷却时间，到期后重新优先尝试
 CHAT_ATTEMPTS = 2
+CHUNK_TIMEOUT = 300.0          # 流式响应中两段数据之间最长等待
 _clock = time.monotonic
 
 T = TypeVar("T")
@@ -206,24 +207,58 @@ class Reply:
 
 
 def complete(gateway: Gateway, model: str, system: str, user: str, timeout: float) -> Reply:
+    """调用 OpenAI 兼容对话接口。用流式响应：数据持续到达，长请求不会因为连接长时间空闲被网关中途断开；
+    总时长超过 timeout 视为超时。网关不支持流式、直接返回整个 JSON 时同样能解析。"""
     if not gateway.configured or not model:
         raise ModelUnavailable("chat 类型的模型需要填写网关地址和模型名")
     headers = {"Authorization": f"Bearer {gateway.api_key}"} if gateway.api_key else {}
     messages = [{"role": "system", "content": system}] if system else []
-    payload = {"model": model, "temperature": 0, "messages": [*messages, {"role": "user", "content": user}]}
+    payload = {"model": model, "temperature": 0, "messages": [*messages, {"role": "user", "content": user}],
+               "stream": True, "stream_options": {"include_usage": True}}
     error: Exception | None = None
     for _ in range(CHAT_ATTEMPTS):
         try:
-            response = httpx.post(f"{gateway.base_url}/chat/completions", json=payload, headers=headers,
-                                  timeout=timeout)
-            response.raise_for_status()
-            data = response.json()
-            usage = data.get("usage") or {}
-            return Reply(data["choices"][0]["message"]["content"] or "",
-                              int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0))
+            return _post(f"{gateway.base_url}/chat/completions", payload, headers, timeout)
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             error = exc
     raise ModelUnavailable(f"模型调用失败：{type(error).__name__}: {error}")
+
+
+def _post(url: str, payload: dict, headers: dict, timeout: float) -> Reply:
+    deadline = _clock() + timeout
+    with httpx.stream("POST", url, json=payload, headers=headers,
+                      timeout=httpx.Timeout(min(timeout, CHUNK_TIMEOUT), connect=30)) as response:
+        if response.is_error:
+            raise ValueError(f"HTTP {response.status_code}：{response.read().decode(errors='replace')[:500]}")
+        if response.headers.get("content-type", "").startswith("application/json"):
+            data = json.loads(response.read())
+            return _reply(data["choices"][0]["message"]["content"], data.get("usage"))
+        parts: list[str] = []
+        usage = None
+        event = ""
+        for line in response.iter_lines():
+            if _clock() > deadline:
+                raise httpx.ReadTimeout(f"超过 {timeout:.0f}s 仍未输出完")
+            if line.startswith("event:"):
+                event = line[6:].strip()
+                continue
+            data = line[5:].strip() if line.startswith("data:") else ""
+            if not data or data == "[DONE]":
+                continue
+            if event == "error":                       # 如 LiteLLM 转发的上游错误，内容不一定是 JSON
+                raise ValueError(f"网关返回错误：{data[:500]}")
+            chunk = json.loads(data)
+            if chunk.get("error"):
+                raise ValueError(f"网关返回错误：{json.dumps(chunk['error'], ensure_ascii=False)[:500]}")
+            usage = chunk.get("usage") or usage
+            for choice in chunk.get("choices") or []:
+                parts.append((choice.get("delta") or {}).get("content") or "")
+    return _reply("".join(parts), usage)
+
+
+def _reply(text: str | None, usage: dict | None) -> Reply:
+    usage = usage or {}
+    return Reply(text or "", int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0))
 
 
 # ---------------------------------------------------------------- 输出解析与提示词

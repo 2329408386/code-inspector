@@ -11,9 +11,10 @@ api/  HTTP 接口（统一前缀 /api），只做参数校验、权限检查和�
   evals.py     评测：创建批次（同一 commit、同一配置版本的 N 个任务），返回一致性、有效性、成本与 L4 建议
 
 engine/  业务逻辑：扫描流水线、L1 工具、任务执行与训练面
-  runtime.py   运行时：组装存储与模型路由池，工作线程领取排队任务；PipelineRunner 按顺序执行阶段并记录事件
+  runtime.py   运行时：组装存储与模型路由池，工作线程领取排队任务，定时清理过期的中间文件；PipelineRunner 按顺序执行阶段并记录事件
   context.py   流水线上下文（任务、配置快照、文件、候选、问题……）、阶段接口 Stage.run(ctx) -> str；
-               各层共用的模型调用 ask()：按引擎分派（chat / Agent）、经模型池分配、输出不合法重试一次、记录成本
+               各层共用的模型调用 ask()：按引擎分派（chat / Agent）、经模型池分配、输出不合法重试一次、记录成本、
+               缓存成功的结果（服务重启后重跑同一任务时复用）
   prepare.py   准备代码：镜像 clone、检出 worktree、按包含 / 排除目录生成范围；增量时取改动文件并补上调用方
   l1_scan.py   L1 工具扫描：把任务所选主题中启用的规则分发给各工具；需要字节码的工具先执行一次编译命令
   tools.py     L1 工具适配器：Semgrep、PMD、SpotBugs，统一解析 SARIF 并还原文件路径；
@@ -36,10 +37,10 @@ model/  数据：数据模型与持久化
   seed.py      把 topics/ 下的内置检查主题导入配置中心；没被人改过的随版本自动更新
 
 util/  公共实现：与具体业务无关，可单独使用
-  settings.py  读取 config/config.json（端口、初始管理员）；把 tools/ 下的工具加入 PATH；时间与 id
+  settings.py  读取 config/config.json（端口、初始管理员、中间文件保留天数）；把 tools/ 与 Agent CLI 的常见安装目录加入 PATH；时间与 id
   install.py   下载 JDK、Maven、PMD、SpotBugs 到 tools/（./run.sh 调用）；codex / opencode 用系统的
   git.py       镜像 clone、worktree、改动文件、合并基点；codegraph 索引（装了 codegraph 时 L3 使用）
-  llm.py       模型池（以“模型 × key”为单位按优先级和每个 key 的并发分配、均匀分摊、失败切换、按 key 冷却）、OpenAI 兼容对话接口、调用结果 Reply、JSON 解析、提示词渲染
-  agent.py     codex / opencode 执行引擎：只读沙箱、流式解析事件与 token、超时与取消
+  llm.py       模型池（以“模型 × key”为单位按优先级和每个 key 的并发分配、均匀分摊、失败切换、按 key 冷却）、OpenAI 兼容对话接口（流式）、调用结果 Reply、JSON 解析、提示词渲染
+  agent.py     codex / opencode 执行引擎：只读沙箱、流式解析事件与 token、超时与取消、CLI 路径与版本
   lang.py      语言支持（目前是 Java）：定位某行所在方法（去重指纹）、列出声明的类型名（增量扫描找调用方）、方法单元（切片拆分）
 """

@@ -25,7 +25,8 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 
 ## 配置
 
-- `config/config.json` 只有 `port` 和 `admin`（没有任何用户时用它创建第一个管理员），不入库、不用环境变量；
+- `config/config.json` 只有 `port`、`admin`（没有任何用户时用它创建第一个管理员）和 `keep_runs_days`
+  （已结束任务在 data/runs 下的中间文件保留天数，默认 30，0 不清理；后台每小时清理一次），不入库、不用环境变量；
   首次启动从 `config.example.json` 生成并填入随机管理员密码。
 - 业务配置都在网页的配置中心（表单编辑，带版本），只有三类：
   - 代码仓：地址、默认分支、编译命令、源码依赖仓（地址、分支、放置目录）、默认检查主题、默认扫描 / 排除目录。新建任务时带出，可临时修改（依赖仓可改分支）。
@@ -43,12 +44,14 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 - `src/engine/`：业务逻辑。流水线每个阶段一个文件（prepare → l1_scan → slicing → l2_scan → dedup → l3_judge），
   阶段顺序在 `runtime.default_stages()`；`tools.py` 是 L1 工具适配器；`evaluation.py` 是训练面（纯计算）。
   L2、L3 调模型都走 `context.ask()`（分派 chat / Agent、模型池分配、输出不合法重试一次、记录成本），
-  测试里给 `L2Stage(call)` / `L3Stage(call)` 传假的 `invoke` 即可。
+  合法的结果按“log_name + 提示词”缓存在 data/runs/<任务>/<层>/cache/：服务重启后中断的任务从头重跑，已完成的调用直接复用；
+  chat 用流式请求（长请求不因连接空闲被网关断开，也兼容直接返回 JSON 的网关）。测试里给 `L2Stage(call)` / `L3Stage(call)` 传假的 `invoke` 即可。
 - `src/model/`：数据模型与 SQLite 存储；改表在 `schema.sql` 末尾追加一节 `-- @migration 名称`，已发布的不改。
 - `src/util/`：与业务无关的公共实现：配置读取、工具下载、git、模型调用、Agent、语言支持（定位方法、类型名）。
 
 依赖方向：api → engine → model / util，model 与 util 不依赖 engine、api。
-其它目录：`web/` 原生 JS 前端（无构建步骤；`lib.js` 公共部件与页面结构，`chart.js` SVG 折线图，`ruleboard.js` 统计页的规则图与维度对比，`findings.js` 任务页的原始候选 / 去重 / 导出弹窗，样式全在 `style.css`）；`topics/<主题>/` 内置检查主题，首次启动导入配置中心；`test/` 测试。
+其它目录：`web/` 原生 JS 前端（无构建步骤；`lib.js` 公共部件与页面结构，`tasks.js` 任务列表与共用的状态 / 操作，
+`taskform.js` 新建扫描 / 评测表单，`taskdetail.js` 任务详情与阶段漏斗，`chart.js` SVG 折线图，`ruleboard.js` 统计页的规则图与维度对比，`findings.js` 任务页的原始候选 / 去重 / 导出弹窗，样式全在 `style.css`）；`topics/<主题>/` 内置检查主题，首次启动导入配置中心；`test/` 测试。
 
 ## 约定
 
@@ -59,7 +62,7 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
   同一批中认定为同一根因的合并（`duplicates`）。
 - 任务选项：检视层 `layers`（auto 按主题有没有对应规则 / both / l1 / l2，不跑的阶段记为跳过）、主题版本 `topic_revisions`、
   L2 模式 `l2_style`（free 极简：不给规则，模型从主题类别中选 category，规则 id 记为 L2-FREE:类别；rules 按规则。
-  实测极简的一致性和检出都最好，建任务表单默认极简，接口默认 rules 以兼容旧调用）、L2 切片 `slicing`（file 整文件 / split 大文件拆分 / methods 按方法组 / merge 小文件合并，拆分的片带类的骨架和原行号，
+  实测极简的一致性和检出都最好，表单和接口都默认极简；老任务迁移为 rules）、L2 切片 `slicing`（file 整文件 / split 大文件拆分 / methods 按方法组 / merge 小文件合并，拆分的片带类的骨架和原行号，
   合并的片由模型在输出中标出 file）、L2 扫描次数 `l2_passes`（1–5，接口默认 2；同样的调用独立做 N 遍，结果在去重阶段按指纹合并，即取合集）、
   L3 每批问题数 `l3_batch`（1–8，接口默认 4；老任务 8）、
   任务名称 `name`（留空自动生成）、参与的模型 `models`（层 → 模型名，空表示该层全部；`Context.routes` 按它过滤）。

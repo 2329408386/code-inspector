@@ -2,9 +2,12 @@
 
 每个阶段实现 Stage.run(ctx) -> str，返回一句话结果记入任务事件。
 L2、L3 都通过 ask() 调用模型：经模型池分配，输出不合法时在同一模型上追加提示重试一次，每次调用记入 model_calls。
+成功的结果缓存在任务目录下：服务重启后任务从头重跑时，已完成的调用直接复用，不再请求模型。
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -138,13 +141,21 @@ def invoke(route: ModelRoute, gateway: Gateway, prompt: str, *, system: str, wor
 
 
 def ask(ctx: Context, call: Invoke, *, layer: str, label: str, log_name: str, prompt: str,
-        parse: Callable[[str], T], retry_hint: str, system: str = "", raise_timeout: bool = False) -> tuple[ModelRoute, T | None]:
-    """经模型池调用某层的模型，返回 (实际使用的模型, parse 的结果)。
+        parse: Callable[[str], T], retry_hint: str, system: str = "", raise_timeout: bool = False) -> tuple[str, T | None]:
+    """经模型池调用某层的模型，返回 (实际使用的模型名, parse 的结果)。
 
     parse 抛 ValueError 表示输出不合法：在同一模型上追加 retry_hint 重试一次，仍不合法返回 None。
     调用本身失败（ModelUnavailable）由模型池换下一个模型；全部失败时抛出。单次超时按模型的 timeout_minutes。
     raise_timeout：Agent 没做完就超时（ModelTimeout）时不换模型、直接抛出，供能缩小任务的调用方处理。
+    合法的结果按 log_name + 提示词缓存（log_name 区分同一提示词的多次扫描），命中时重放当时的调用记录。
     """
+    digest = hashlib.sha1(f"{system}\n{prompt}".encode()).hexdigest()[:16]
+    cache = ctx.work_root / layer / "cache" / f"{log_name}-{digest}.json"
+    if cache.exists():
+        saved = json.loads(cache.read_text(encoding="utf-8"))
+        ctx.record_call(**saved["record"])
+        return saved["model"], parse(saved["text"])
+
     def attempt(route: ModelRoute, gateway: Gateway) -> T | None:
         slot = (gateway.slot or route.name).replace("/", "_")
         for n in (1, 2):
@@ -164,10 +175,21 @@ def ask(ctx: Context, call: Invoke, *, layer: str, label: str, log_name: str, pr
                 value, error = parse(reply.text), ""
             except ValueError as exc:
                 value, error = None, f"输出不合法：{exc}"
-            ctx.record_call(**record, ok=value is not None, error=error, input_tokens=reply.input_tokens,
-                            output_tokens=reply.output_tokens, duration=time.monotonic() - started)
+            record |= dict(ok=value is not None, error=error, input_tokens=reply.input_tokens,
+                           output_tokens=reply.output_tokens, duration=time.monotonic() - started)
+            ctx.record_call(**record)
             if value is not None:
+                _save(cache, {"model": route.model or route.name, "text": reply.text, "record": record})
                 return value
         return None
 
-    return ctx.pool.call(ctx.routes(layer), attempt)
+    route, value = ctx.pool.call(ctx.routes(layer), attempt)
+    return route.model or route.name, value
+
+
+def _save(path: Path, data: dict) -> None:
+    """先写临时文件再改名：进程中途被杀时不会留下半个缓存文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".part")
+    temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    temp.replace(path)
