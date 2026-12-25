@@ -6,6 +6,7 @@
 #   ./run.sh run       前台运行（调试用）：下载缺少的依赖（首次较慢）后启动；首次启动会生成 config/config.json
 #   ./run.sh setup     只下载依赖：tools/ 下的 uv、Python、JDK、Maven、PMD、SpotBugs
 #   ./run.sh test ...  运行测试，参数传给 pytest
+#   ./run.sh lint      检查 Python 代码格式（ruff，规则见 pyproject.toml）
 #
 # 系统只需要 bash、curl、tar、git；L2 / L3 的 Agent 用系统安装的 codex（或 opencode）。
 set -euo pipefail
@@ -51,8 +52,8 @@ case "${1:-start}" in
   stop) stop; exit 0 ;;
   restart) stop; start; exit 0 ;;
   status) if running; then echo "运行中（PID $(cat "$PID_FILE")），日志：$LOG_FILE"; else echo "未运行"; exit 1; fi; exit 0 ;;
-  run | setup | test) ;;
-  *) echo "用法：./run.sh [start|stop|restart|status|run|setup|test]" >&2; exit 2 ;;
+  run | setup | test | lint) ;;
+  *) echo "用法：./run.sh [start|stop|restart|status|run|setup|test|lint]" >&2; exit 2 ;;
 esac
 
 if [ ! -x "$UV" ]; then
@@ -70,6 +71,7 @@ fi
 # 安装 Python 与依赖到 .venv（目录移动过时会自动重建），再下载缺少的扫描工具
 "$UV" sync --quiet
 case "$1" in
+  lint) exec "$UV" run ruff check . ;;
   setup) exec "$UV" run python -m src.util.install ;;
   *) "$UV" run python -m src.util.install --quiet \
     || echo "部分工具下载失败，对应的 L1 工具会被跳过；可稍后执行 ./run.sh setup 重试" >&2 ;;

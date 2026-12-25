@@ -4,11 +4,11 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ValidationError
-
 import tempfile
 from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, ValidationError
 
 from ..engine import rule_io
 from ..engine.context import invoke
@@ -62,6 +62,14 @@ def _saved_keys(current: dict | None) -> dict[str, str]:
     except (ValidationError, ValueError):
         return {}
     return {key.name: key.api_key for key in route.keys}
+
+
+def _with_saved_key(key: dict, saved: dict[str, str]) -> dict:
+    """前端提交的一个 key：去掉前端用的字段；api_key 留空时沿用已保存的（改名时 saved_as 指向原名）。"""
+    result = {k: v for k, v in key.items() if k not in ("has_api_key", "saved_as")}
+    if not key.get("api_key"):
+        result["api_key"] = saved.get(key.get("saved_as") or key.get("name"), "")
+    return result
 
 
 @router.get("/configs/kinds")
@@ -118,13 +126,12 @@ def _validated(kind: str, name: str, body: dict, runtime) -> BaseModel:
     data = {k: v for k, v in body.items() if k != "name" and not k.startswith("has_")}
     if kind == "model":
         if "keys" not in data and ("api_key" in data or "concurrency" in data):     # 旧格式：单个 key
-            data["keys"] = [{"name": "key-1", "api_key": data.pop("api_key", ""), "concurrency": data.pop("concurrency", 2)}]
+            data["keys"] = [{"name": "key-1", "api_key": data.pop("api_key", ""),
+                             "concurrency": data.pop("concurrency", 2)}]
         if isinstance(data.get("keys"), list):
             # api_key 留空：沿用已保存的同名 key（改了名称时前端带 saved_as 指向原名）
             saved = _saved_keys(runtime.configs.get(kind, name) if name else None)
-            data["keys"] = [{k: v for k, v in key.items() if k not in ("has_api_key", "saved_as")}
-                            | ({} if key.get("api_key") else {"api_key": saved.get(key.get("saved_as") or key.get("name"), "")})
-                            for key in data["keys"] if isinstance(key, dict)]
+            data["keys"] = [_with_saved_key(key, saved) for key in data["keys"] if isinstance(key, dict)]
     try:
         return validate_doc(kind, name or "probe", data)
     except ValidationError as exc:

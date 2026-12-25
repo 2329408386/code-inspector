@@ -133,8 +133,8 @@ def create_task(body: TaskCreate, admin: AdminUser, runtime: RuntimeDep) -> Task
         id=new_id(), kind=body.kind, repo=body.repo, branch=body.branch, commit_sha=body.commit_sha,
         base_branch=body.base_branch, include=body.include, exclude=body.exclude, topics=body.topics,
         dependencies=body.dependencies, config_revision=revision, created_by=admin["username"], created_at=now_iso(),
-        scheduled_at=schedule_time(body.scheduled_at), name=task_name(body, "增量" if body.kind == "incremental" else "全量"),
-        **task_options(body),
+        scheduled_at=schedule_time(body.scheduled_at),
+        name=task_name(body, "增量" if body.kind == "incremental" else "全量"), **task_options(body),
     )
     return runtime.tasks.create(task)
 
@@ -169,9 +169,11 @@ def estimate_task(body: TaskCreate, _: CurrentUser, runtime: RuntimeDep) -> dict
     free = body.l2_style == "free"
     has = {"l1": any(r.l1 for r in rules), "l2": free or any(r.l2 for r in rules)}
     run = {layer: has[layer] and body.layers in ("auto", "both", layer) for layer in ("l1", "l2")}
-    capacity = {layer: sum(r.capacity for r in snapshot.routes(layer)
-                           if not body.models.get(layer) or r.name in body.models[layer]) or 1 for layer in ("l2", "l3")}
-    return estimate(sizes, body.slicing, run_l1=run["l1"], run_l2=run["l2"], l2_topics=len(rules) if free else sum(bool(r.l2) for r in rules),
+    chosen = {layer: [r for r in snapshot.routes(layer) if not body.models.get(layer) or r.name in body.models[layer]]
+              for layer in ("l2", "l3")}
+    capacity = {layer: sum(r.capacity for r in routes) or 1 for layer, routes in chosen.items()}
+    l2_topics = len(rules) if free else sum(bool(r.l2) for r in rules)
+    return estimate(sizes, body.slicing, run_l1=run["l1"], run_l2=run["l2"], l2_topics=l2_topics,
                     l2_passes=body.l2_passes, l3_batch=body.l3_batch, capacity=capacity, history=history(runtime))
 
 

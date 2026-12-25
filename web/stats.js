@@ -9,8 +9,10 @@ let filter = null;
 let currentTab = 'trend';
 
 export const RATE_SERIES = [
-  { key: 'l1_intercept', name: 'L1 拦截率', color: 'var(--series-1)', detail: (p) => `${p.l1_intercepted} / ${p.l1_found}` },
-  { key: 'l2_intercept', name: 'L2 拦截率', color: 'var(--series-2)', detail: (p) => `${p.l2_intercepted} / ${p.l2_found}` },
+  { key: 'l1_intercept', name: 'L1 拦截率', color: 'var(--series-1)',
+    detail: (p) => `${p.l1_intercepted} / ${p.l1_found}` },
+  { key: 'l2_intercept', name: 'L2 拦截率', color: 'var(--series-2)',
+    detail: (p) => `${p.l2_intercepted} / ${p.l2_found}` },
   { key: 'valid', name: '有效率', color: 'var(--series-3)', detail: (p) => `${p.manual - p.rejected} / ${p.manual}` },
 ];
 
@@ -43,7 +45,8 @@ function trendSection(repo, points) {
 export async function render(view) {
   const repos = await api('/api/configs/repo');
   filter ??= { repo: repos[0]?.name || '', limit: 20 };
-  const repo = h('select', {}, h('option', { value: '' }, '全部代码仓'), repos.map((r) => h('option', { value: r.name }, r.name)));
+  const repo = h('select', {}, h('option', { value: '' }, '全部代码仓'),
+    repos.map((r) => h('option', { value: r.name }, r.name)));
   const limit = h('select', {}, [10, 20, 50, 100].map((n) => h('option', { value: n }, `最近 ${n} 次扫描`)));
   repo.value = filter.repo;
   limit.value = filter.limit;
@@ -61,7 +64,8 @@ export async function render(view) {
         ['trend', '趋势', () => trendSection(scope.repo, points)],
         ['funnel', '阶段漏斗', () => section('阶段漏斗', 'L1、L2 尽量多发现，L3 尽量拦截非问题', funnelCard(data.funnel, true))],
         ['compare', '维度对比', () => section('按维度对比', '同一代码仓用不同 L2 模式、切片策略、主题版本、检视层扫描的效果', compareBoard(scope))],
-        ['rules', `规则（${data.rules.length}）`, () => section('按规则', '条形长度为命中数，颜色为去向；点击色块或数字查看具体问题（同一问题按最近一次计）', ruleBoard(data.rules, scope))],
+        ['rules', `规则（${data.rules.length}）`, () => section('按规则',
+          '条形长度为命中数，颜色为去向；点击色块或数字查看具体问题（同一问题按最近一次计）', ruleBoard(data.rules, scope))],
         ['cost', '模型成本', () => section('模型成本', '', costTable(data.cost), { flush: true })],
       ], currentTab, (key) => { currentTab = key; }));
   };

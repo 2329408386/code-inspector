@@ -100,7 +100,8 @@ def compare(_: CurrentUser, runtime: RuntimeDep, repo: str = "",
             if name not in revisions:
                 revisions[name] = runtime.configs.history("topic", name)
             pinned = task.topic_revisions.get(name)
-            revision = pinned or next((v["revision"] for v in revisions[name] if v["revision"] <= task.config_revision), 0)
+            revision = pinned or next(
+                (v["revision"] for v in revisions[name] if v["revision"] <= task.config_revision), 0)
             note = next((v["note"] for v in revisions[name] if v["revision"] == revision), "")
             labels.append(f"{name} #{revision}" + (f" {note}" if note else ""))
         return labels
@@ -115,7 +116,8 @@ def compare(_: CurrentUser, runtime: RuntimeDep, repo: str = "",
                   "l2_style": lambda t: [L2_STYLE_TITLES[t.l2_style]]}[dimension](task)
         seconds = 0.0
         if task.started_at and task.finished_at:
-            seconds = (datetime.fromisoformat(task.finished_at) - datetime.fromisoformat(task.started_at)).total_seconds()
+            elapsed = datetime.fromisoformat(task.finished_at) - datetime.fromisoformat(task.started_at)
+            seconds = elapsed.total_seconds()
         result = evaluation.TaskResult(
             issues=issues.get(task.id, []), l2_fingerprints=l2.get(task.id, set()),
             batch=task.eval_batch, lines=task.scope.get("lines", 0), seconds=seconds,

@@ -16,6 +16,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
+    "ruff==0.17.8",
 ]
 
 [tool.uv]
@@ -24,3 +25,11 @@ package = false
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["test"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+# 基础检查：语法与常见错误（E、W）、未使用的导入和变量等（F）、导入顺序（I）
+select = ["E", "W", "F", "I"]

@@ -19,6 +19,7 @@ import yaml
 
 from ..model.topic import L1Rule
 
+
 @dataclass
 class ToolResult:
     rule_id: str                   # 对应的 L1Rule.id
@@ -39,6 +40,7 @@ class ToolJob:
 
 
 class ToolAdapter(ABC):
+    """一种 L1 工具。子类用 @register 登记，L1 按规则的 tool 字段找到对应的适配器。"""
     name: str
     command: str = ""
     needs_build: bool = False      # 需要编译产物（扫描前必须先构建）
@@ -57,6 +59,7 @@ class ToolAdapter(ABC):
         """执行规则，返回结果。结果的 file 需是相对代码仓根目录的路径。"""
 
     def exec(self, command: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+        """执行工具命令；退出码不在 ok_codes 中时抛错（有的工具发现问题时退出码非 0）。"""
         proc = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=self.timeout)
         if proc.returncode not in ok_codes:
             raise RuntimeError(f"{self.name} 执行失败（退出码 {proc.returncode}）："
@@ -75,6 +78,7 @@ class PathResolver:
             self.by_name.setdefault(PurePosixPath(f).name, []).append(f)
 
     def __call__(self, reported: str) -> str | None:
+        """找不到或匹配到多个文件时返回 None，调用方丢弃该结果。"""
         path = reported.removeprefix("file://")
         if path.startswith("/"):
             try:
@@ -117,19 +121,21 @@ def _first_location(item: dict) -> tuple[str, int, str] | None:
         uri = physical.get("artifactLocation", {}).get("uri", "")
         if not uri:
             continue
-        member = next((l.get("fullyQualifiedName", "") for l in location.get("logicalLocations") or []
-                       if l.get("kind") == "member"), "")
+        member = next((loc.get("fullyQualifiedName", "") for loc in location.get("logicalLocations") or []
+                       if loc.get("kind") == "member"), "")
         return unquote(uri), int(physical.get("region", {}).get("startLine", 1)), member
     return None
 
 
 def _message_template(item: dict, rules: list[dict]) -> str:
+    """结果对应规则的消息模板（SpotBugs 用 {0} {1} 占位），没有时返回空。"""
     index = item.get("ruleIndex")
     rule = rules[index] if isinstance(index, int) and 0 <= index < len(rules) else {}
     return rule.get("messageStrings", {}).get(item.get("message", {}).get("id", ""), {}).get("text", "")
 
 
 def parse_sarif(doc: dict) -> list[SarifResult]:
+    """SARIF 文档 → 结果列表；没有文件位置的结果跳过。路径仍是工具报告的原样，需再经 PathResolver 还原。"""
     results = []
     for run in doc.get("runs", []):
         rules = run.get("tool", {}).get("driver", {}).get("rules") or []
@@ -162,6 +168,7 @@ def short_name(name: str) -> str:
 
 
 def field_name(name: str) -> str:
+    """成员全名 → 字段名：org.x.A.count → count。"""
     return name.strip("`").split("(")[0].split(".")[-1]
 
 
@@ -259,6 +266,7 @@ SOURCE_DIRS = ("src/main/java", "src")
 
 
 def _find_dirs(workdir: Path, suffixes: tuple[str, ...]) -> list[Path]:
+    """worktree 中所有以 suffixes 结尾的目录（多模块项目每个模块各有一个）。"""
     found = []
     for suffix in suffixes:
         found += [p for p in workdir.glob(f"**/{suffix}") if p.is_dir() and ".git" not in p.parts]

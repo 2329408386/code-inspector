@@ -2,6 +2,7 @@
 import json
 import re
 import subprocess
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -10,8 +11,8 @@ from src.engine.l2_scan import L2Stage
 from src.engine.l3_judge import L3Stage
 from src.engine.prepare import PrepareStage
 from src.engine.runtime import default_stages
-from src.model.task import Task
-from src.util.llm import ModelUnavailable, Reply
+from src.model.task import Issue, Task
+from src.util.llm import ModelTimeout, ModelUnavailable, Reply
 
 from .conftest import login
 
@@ -366,21 +367,25 @@ def test_source_dependencies(client, git_repo, tmp_path):
     base = _dep_repo(tmp_path / "base-lib", {"pom.xml": "<project/>\n"})
     deps = [{"url": str(lib), "branch": "master", "path": "libs/common"},
             {"url": str(base), "branch": "release", "path": "../base-lib"}]
-    res = client.put("/api/configs/repo/demo", headers=admin, json={"body": {"url": str(git_repo), "dependencies": deps}})
+    repo = {"body": {"url": str(git_repo), "dependencies": deps}}
+    res = client.put("/api/configs/repo/demo", headers=admin, json=repo)
     assert res.status_code == 200, res.text
     # 放置目录校验
     for bad in ("/abs", "../../x", "a/../b", "."):
         assert client.put("/api/configs/repo/bad", headers=admin, json={"body": {
             "url": "x", "dependencies": [{"url": "y", "branch": "m", "path": bad}]}}).status_code == 422
-    assert client.put("/api/configs/repo/bad", headers=admin, json={"body": {"url": "x", "dependencies": [
-        {"url": "y", "branch": "m", "path": "libs"}, {"url": "z", "branch": "m", "path": "libs/a"}]}}).status_code == 422
+    nested = [{"url": "y", "branch": "m", "path": "libs"}, {"url": "z", "branch": "m", "path": "libs/a"}]
+    assert client.put("/api/configs/repo/bad", headers=admin,
+                      json={"body": {"url": "x", "dependencies": nested}}).status_code == 422
 
     # 新建任务：依赖仓的分支可按放置目录临时修改；不存在的目录报错
-    assert client.post("/api/tasks", headers=admin, json={
-        "repo": "demo", "dependency_branches": {"nope": "x"}, "scheduled_at": "2099-01-01T00:00:00Z"}).status_code == 422
-    task = client.post("/api/tasks", headers=admin, json={
-        "repo": "demo", "dependency_branches": {"libs/common": "release"}, "scheduled_at": "2099-01-01T00:00:00Z"}).json()
-    assert [(d["path"], d["branch"]) for d in task["dependencies"]] == [("libs/common", "release"), ("../base-lib", "release")]
+    later = {"repo": "demo", "scheduled_at": "2099-01-01T00:00:00Z"}
+    assert client.post("/api/tasks", headers=admin,
+                       json=later | {"dependency_branches": {"nope": "x"}}).status_code == 422
+    task = client.post("/api/tasks", headers=admin,
+                       json=later | {"dependency_branches": {"libs/common": "release"}}).json()
+    assert [(d["path"], d["branch"]) for d in task["dependencies"]] == [("libs/common", "release"),
+                                                                        ("../base-lib", "release")]
     client.post(f"/api/tasks/{task['id']}/cancel", headers=admin)
 
     def prepare(task_id, dependencies):
@@ -433,10 +438,9 @@ def test_task_options_layers_versions_estimate(client, git_repo):
     # 最新版本没有 L2 规则：只跑 L2 不允许；指定旧版本可以
     res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "layers": "l2", "l2_style": "rules"})
     assert res.status_code == 422 and "L2" in res.json()["detail"]
-    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "layers": "l2",
-                                                         "topic_revisions": {"concurrency": old_revision},
-                                                         "slicing": {"strategy": "methods", "max_lines": 300}, "l2_passes": 1,
-                                                         "l2_style": "rules"})
+    res = client.post("/api/tasks", headers=admin, json={
+        "repo": "demo", "include": ["order/"], "layers": "l2", "topic_revisions": {"concurrency": old_revision},
+        "slicing": {"strategy": "methods", "max_lines": 300}, "l2_passes": 1, "l2_style": "rules"})
     assert res.status_code == 200, res.text
     task = res.json()
     assert task["topic_revisions"] == {"concurrency": old_revision} and task["slicing"]["strategy"] == "methods"
@@ -511,7 +515,8 @@ def test_l2_free_style(client, git_repo):
 
     setup_stages(runtime, chat, FakeAgent())
     configure(client, admin, git_repo)
-    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "l2_style": "free", "l2_passes": 1})
+    body = {"repo": "demo", "include": ["order/"], "l2_style": "free", "l2_passes": 1}
+    res = client.post("/api/tasks", headers=admin, json=body)
     assert res.status_code == 200 and res.json()["l2_style"] == "free"
     runtime.execute(res.json()["id"])
     detail = client.get(f"/api/tasks/{res.json()['id']}", headers=admin).json()
@@ -562,9 +567,6 @@ def test_task_name_and_models(client, git_repo):
 
 def test_l3_timeout_splits_batch(client, git_repo):
     """L3 会话超时后把这批拆成两半各重试一次；只拆一次，仍超时的那半没有结论。"""
-    from src.model.task import Issue
-    from src.util.llm import ModelTimeout
-
     issues = [Issue(fingerprint=f"{n:016x}", topic="concurrency", category="c", file="A.java", line=n, title="t")
               for n in range(1, 5)]
     sizes = []
@@ -575,14 +577,15 @@ def test_l3_timeout_splits_batch(client, git_repo):
         assert timeout == 30 * 60 and "不要重复" in prompt
         if len(fps) == 4 or issues[3].fingerprint in fps:
             raise ModelTimeout("超时")
-        return Reply(json.dumps({"verdicts": [{"fingerprint": f, "verdict": "invalid", "reason": "不共享"} for f in fps]}))
+        verdicts = [{"fingerprint": f, "verdict": "invalid", "reason": "不共享"} for f in fps]
+        return Reply(json.dumps({"verdicts": verdicts}))
 
     runtime = client.app.state.runtime
     snapshot = runtime.configs.snapshot()
-    from src.engine.context import Context
-    from src.model.task import Task
-    ctx = Context(task=Task(id="t", kind="full", repo="demo", branch="master", config_revision=1, l3_batch=4, created_by="a", created_at=""),
-                  config=snapshot, settings=runtime.settings, work_root=git_repo, pool=runtime.pool, issues=issues)
+    task = Task(id="t", kind="full", repo="demo", branch="master", config_revision=1, l3_batch=4,
+                created_by="a", created_at="")
+    ctx = Context(task=task, config=snapshot, settings=runtime.settings, work_root=git_repo, pool=runtime.pool,
+                  issues=issues)
     assert L3Stage(call)._judge_batch(ctx, "0000", issues, False, {}) == "超时"
     assert sizes == [4, 2, 2]
     assert [i.verdict for i in issues] == ["invalid", "invalid", None, None]
@@ -610,14 +613,14 @@ def test_restart_reuses_finished_calls(client, git_repo):
 
     again = client.get(f"/api/tasks/{task_id}", headers=admin).json()
     assert again["task"]["status"] == "success" and (len(chat.prompts), len(agent.prompts)) == prompts
-    ok = lambda calls: {c["layer"]: c["calls"] - c["failed"] for c in calls}  # noqa: E731  失败的调用不缓存
-    assert ok(again["calls"]) == ok(first["calls"])
+    def succeeded(calls):                     # 失败的调用不缓存，只比较成功的次数
+        return {c["layer"]: c["calls"] - c["failed"] for c in calls}
+
+    assert succeeded(again["calls"]) == succeeded(first["calls"])
     assert client.get(f"/api/tasks/{task_id}/issues", headers=admin).json() == issues
 
 
 def test_cleanup_expired_runs(runtime):
-    from datetime import UTC, datetime, timedelta
-
     old = (datetime.now(UTC) - timedelta(days=40)).isoformat(timespec="seconds")
     base = dict(repo="demo", branch="master", config_revision=1, created_by="a", created_at=old)
     for task_id in ("old", "new", "running"):

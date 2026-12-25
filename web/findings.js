@@ -24,8 +24,10 @@ function candidateRow(c, owner, link, { showLayer = false } = {}) {
       h('div', { class: 'cand-title' },
         showLayer && h('span', { class: `layer-tag ${c.layer}` }, c.layer === 'l1' ? c.source : 'L2'),
         h('b', {}, c.title)),
-      h('div', { class: 'small muted' }, link(c.file, c.line), ' · ', h('code', {}, c.rule_id), c.method ? ` · ${c.method}` : ''),
-      c.reason && h('details', { class: 'cand-reason' }, h('summary', {}, '说明'), h('div', { class: 'small' }, c.reason))),
+      h('div', { class: 'small muted' },
+        link(c.file, c.line), ' · ', h('code', {}, c.rule_id), c.method ? ` · ${c.method}` : ''),
+      c.reason && h('details', { class: 'cand-reason' },
+        h('summary', {}, '说明'), h('div', { class: 'small' }, c.reason))),
     owner !== undefined && h('div', { class: 'cand-owner', title: owner ? `归入问题：${owner.title}` : '' },
       owner ? groupBadge(owner.group) : h('span', { class: 'badge' }, '未进入问题')));
 }
@@ -36,12 +38,14 @@ export async function candidatesModal(id, layer, link) {
   const owner = owners(data);
   const items = data.candidates.filter((c) => c.layer === layer);
   const rules = [...new Set(items.map((c) => c.rule_id))].sort();
-  const rule = h('select', {}, h('option', { value: '' }, `全部规则（${rules.length}）`), rules.map((r) => h('option', { value: r }, r)));
+  const rule = h('select', {}, h('option', { value: '' }, `全部规则（${rules.length}）`),
+    rules.map((r) => h('option', { value: r }, r)));
   const search = h('input', { placeholder: '搜索文件 / 标题' });
   const list = h('div', { class: 'cand-list' });
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    const rows = items.filter((c) => (!rule.value || c.rule_id === rule.value) && (!q || `${c.file} ${c.title}`.toLowerCase().includes(q)));
+    const rows = items.filter((c) => (!rule.value || c.rule_id === rule.value)
+      && (!q || `${c.file} ${c.title}`.toLowerCase().includes(q)));
     const files = {};
     rows.forEach((c) => (files[c.file] ??= []).push(c));
     list.replaceChildren(...(rows.length ? Object.entries(files).map(([file, cs]) => h('div', { class: 'cand-file' },
@@ -83,7 +87,8 @@ export async function dedupModal(id, link) {
           h('div', { class: 'dedup-label small muted' }, '归一去重（同一位置、同一类别）'),
           direct.map((c) => candidateRow(c, undefined, link, { showLayer: true })),
           g.same_cause.length > 0 && h('div', { class: 'dedup-label small muted' }, 'L3 判定为同一根因，一并合并'),
-          g.same_cause.flatMap((fp) => (byFingerprint[fp] || []).map((c) => candidateRow(c, undefined, link, { showLayer: true })))));
+          g.same_cause.flatMap((fp) => (byFingerprint[fp] || [])
+            .map((c) => candidateRow(c, undefined, link, { showLayer: true })))));
     }) : [h('div', { class: 'empty' }, '没有合并了多条候选的问题')]));
   };
   onlyMerged.addEventListener('change', draw);
@@ -93,7 +98,8 @@ export async function dedupModal(id, link) {
   modal('去重分组', h('div', {},
     h('div', { class: 'dedup-summary' },
       h('div', {}, h('b', {}, total), h('span', {}, '条原始候选')), h('span', { class: 'arrow' }, '→'),
-      h('div', {}, h('b', {}, data.groups.length + same), h('span', {}, '个归一去重后的问题')), h('span', { class: 'arrow' }, '→'),
+      h('div', {}, h('b', {}, data.groups.length + same), h('span', {}, '个归一去重后的问题')),
+      h('span', { class: 'arrow' }, '→'),
       h('div', {}, h('b', {}, data.groups.length), h('span', {}, `个问题（L3 同根因合并 ${same} 个）`))),
     h('p', { class: 'small muted' }, '归一去重：同一文件、同一类别、行号相近（同一方法内）的候选视为同一问题，L1 和 L2 都报出时合并来源。',
       'L3 判别时，同一根因在多处出现的问题再合并为一个，其余位置列在问题的“也出现在”。'),
@@ -104,11 +110,13 @@ export async function dedupModal(id, link) {
 export function exportModal(id, counts) {
   const boxes = Object.entries(GROUP_TITLES).map(([key, title]) => {
     const box = h('input', { type: 'checkbox', checked: key === 'C1' || key === 'C2' });
-    return { key, box, el: h('label', { class: 'check' }, box, title, h('span', { class: 'muted small' }, `（${counts[key] || 0}）`)) };
+    const count = h('span', { class: 'muted small' }, `（${counts[key] || 0}）`);
+    return { key, box, el: h('label', { class: 'check' }, box, title, count) };
   });
-  const reviewed = h('select', {}, [['all', '全部'], ['reviewed', '只要已人工判断的'], ['confirmed', '只要人工确认的'], ['rejected', '只要人工驳回的']]
-    .map(([v, t]) => h('option', { value: v }, t)));
-  const format = h('select', {}, h('option', { value: 'csv' }, 'CSV（Excel 可直接打开）'), h('option', { value: 'json' }, 'JSON'));
+  const options = (pairs) => pairs.map(([v, t]) => h('option', { value: v }, t));
+  const reviewed = h('select', {}, options([
+    ['all', '全部'], ['reviewed', '只要已人工判断的'], ['confirmed', '只要人工确认的'], ['rejected', '只要人工驳回的']]));
+  const format = h('select', {}, options([['csv', 'CSV（Excel 可直接打开）'], ['json', 'JSON']]));
   modal('导出问题与人工分析', h('div', { class: 'export-form' },
     h('label', {}, '级别（可多选）', h('div', { class: 'checks' }, boxes.map((b) => b.el))),
     h('label', {}, '人工结论', reviewed), h('label', {}, '格式', format),
@@ -118,7 +126,10 @@ export function exportModal(id, counts) {
       const groups = boxes.filter((b) => b.box.checked).map((b) => b.key);
       if (!groups.length) { toast('请至少选择一个级别', true); return; }
       try {
-        await download(`/api/tasks/${id}/export?${new URLSearchParams({ groups: groups.join(','), reviewed: reviewed.value, format: format.value })}`);
+        const params = new URLSearchParams({
+          groups: groups.join(','), reviewed: reviewed.value, format: format.value,
+        });
+        await download(`/api/tasks/${id}/export?${params}`);
         close();
       } catch (err) { toast(err.message, true); }
     }, 'primary'],

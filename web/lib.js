@@ -30,7 +30,8 @@ export async function download(path) {
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `下载失败（${res.status}）`);
   const match = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('content-disposition') || '');
   const url = URL.createObjectURL(await res.blob());
-  const a = Object.assign(document.createElement('a'), { href: url, download: match ? decodeURIComponent(match[1]) : 'export' });
+  const name = match ? decodeURIComponent(match[1]) : 'export';
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
   document.body.append(a);
   a.click();
   a.remove();
@@ -66,7 +67,8 @@ export const fmtShort = (s) => {
   if (!s) return '';
   const d = new Date(s);
   const pad = (n) => String(n).padStart(2, '0');
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} 周${'日一二三四五六'[d.getDay()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const weekday = '日一二三四五六'[d.getDay()];
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} 周${weekday} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 export const lines = (text) => text.split(/[\n,，]/).map((s) => s.trim()).filter(Boolean);
 
@@ -86,11 +88,13 @@ export const pageHead = (title, desc, ...right) => h('div', { class: 'page-head'
 
 // 带标题的分区卡片；flush 时表格贴边
 export const section = (title, sub, body, { extra = null, flush = false } = {}) => h('div', { class: 'section' },
-  h('div', { class: 'section-head' }, h('h3', {}, title), sub && h('span', { class: 'sub' }, sub), extra && h('span', { class: 'grow' }), extra),
+  h('div', { class: 'section-head' },
+    h('h3', {}, title), sub && h('span', { class: 'sub' }, sub), extra && h('span', { class: 'grow' }), extra),
   h('div', { class: `section-body${flush ? ' flush' : ''}` }, body));
 
 // 指标卡：color 为左侧色条（与图表系列一致时传 var(--series-n)）
-export const kpi = (label, value, note, color) => h('div', { class: 'kpi', style: color ? `--kpi-color:${color}` : null },
+export const kpi = (label, value, note, color) => h('div',
+  { class: 'kpi', style: color ? `--kpi-color:${color}` : null },
   h('div', { class: 'label' }, color && h('span', { class: 'swatch', style: `--c:${color}` }), label),
   h('div', { class: 'value' }, value), note && h('div', { class: 'note' }, note));
 
@@ -141,9 +145,11 @@ export function modal(title, body, actions = [], { wide = false } = {}) {
   const onKey = (e) => { if (e.key === 'Escape') close(); };
   const overlay = h('div', { class: 'modal-overlay', onclick: (e) => { if (e.target === overlay) close(); } },
     h('div', { class: `modal${wide ? ' wide' : ''}`, role: 'dialog' },
-      h('div', { class: 'modal-head' }, h('h3', {}, title), h('button', { type: 'button', class: 'link', onclick: close, title: '关闭' }, '✕')),
+      h('div', { class: 'modal-head' }, h('h3', {}, title),
+        h('button', { type: 'button', class: 'link', onclick: close, title: '关闭' }, '✕')),
       h('div', { class: 'modal-body' }, body),
-      actions.length ? h('div', { class: 'modal-foot' }, actions.map(([text, fn, cls]) => h('button', { type: 'button', class: cls || '', onclick: () => fn(close) }, text))) : ''));
+      actions.length ? h('div', { class: 'modal-foot' }, actions.map(([text, fn, cls]) =>
+        h('button', { type: 'button', class: cls || '', onclick: () => fn(close) }, text))) : ''));
   document.addEventListener('keydown', onKey);
   document.body.append(overlay);
   return close;

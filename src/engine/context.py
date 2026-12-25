@@ -140,8 +140,8 @@ def invoke(route: ModelRoute, gateway: Gateway, prompt: str, *, system: str, wor
                      cancelled, timeout)
 
 
-def ask(ctx: Context, call: Invoke, *, layer: str, label: str, log_name: str, prompt: str,
-        parse: Callable[[str], T], retry_hint: str, system: str = "", raise_timeout: bool = False) -> tuple[str, T | None]:
+def ask(ctx: Context, call: Invoke, *, layer: str, label: str, log_name: str, prompt: str, parse: Callable[[str], T],
+        retry_hint: str, system: str = "", raise_timeout: bool = False) -> tuple[str, T | None]:
     """经模型池调用某层的模型，返回 (实际使用的模型名, parse 的结果)。
 
     parse 抛 ValueError 表示输出不合法：在同一模型上追加 retry_hint 重试一次，仍不合法返回 None。

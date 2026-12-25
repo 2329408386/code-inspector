@@ -48,8 +48,10 @@ def rates(history: list[History]) -> tuple[dict[str, float], int]:
         r["l1_per_line"] = sum(t for t, _ in l1) / sum(n for _, n in l1)
     l2 = [(h.calls["l2"], h.lines * h.l2_passes) for h in usable if h.calls.get("l2", {}).get("calls")]
     if l2:
-        r["l2_per_line"] = max(0.01, sum(c["duration"] - CALL_OVERHEAD * c["calls"] for c, _ in l2) / sum(n for _, n in l2))
-    r["issues_per_kline"] = sum(h.issues for h in usable) / sum(h.lines for h in usable) * 1000 or DEFAULTS["issues_per_kline"]
+        model_seconds = sum(c["duration"] - CALL_OVERHEAD * c["calls"] for c, _ in l2)   # 去掉每次调用的固定开销
+        r["l2_per_line"] = max(0.01, model_seconds / sum(n for _, n in l2))
+    per_kline = sum(h.issues for h in usable) / sum(h.lines for h in usable) * 1000
+    r["issues_per_kline"] = per_kline or DEFAULTS["issues_per_kline"]
     l3 = [h.calls["l3"] for h in usable if h.calls.get("l3", {}).get("calls")]
     if l3:
         r["l3_call"] = sum(c["duration"] for c in l3) / sum(c["calls"] for c in l3)
@@ -95,7 +97,8 @@ def estimate(sizes: dict[str, int], slicing: Slicing, *, run_l1: bool, run_l2: b
         ("l2", "L2 LLM 直扫", l2_passes * (slices * CALL_OVERHEAD + total_lines * l2_topics * r["l2_per_line"]) / cap_l2
          if run_l2 else 0, f"{l2_note}，并发 {cap_l2}，约 {l2_rounds} 轮"),
         ("dedup", "归一去重", 5, ""),
-        ("l3", "L3 判别", batches * r["l3_call"] / cap_l3, f"约 {round(issues)} 个问题、{batches} 次会话，并发 {cap_l3}"),
+        ("l3", "L3 判别", batches * r["l3_call"] / cap_l3,
+         f"约 {round(issues)} 个问题、{batches} 次会话，并发 {cap_l3}"),
     ]
     items = [{"stage": key, "title": title, "seconds": round(seconds), "note": note}
              for key, title, seconds, note in stages if seconds or key in ("prepare", "dedup")]

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from ..model.task import Issue
@@ -32,6 +33,7 @@ DEFAULT_LEVEL = "C3"           # 有效但没给等级时
 WEAK_LEVEL = "C4"              # 证据不足（说不清触发场景、拿不出代码位置，或旧格式的“存疑”）
 RANK = {"valid": 0, "uncertain": 1, "invalid": 2, None: 3}   # 合并同一根因时取最严重的结论，同为有效取更高的等级
 
+# 结论的 JSON 格式
 VERDICT_FORMAT = (
     "最后只输出一个 JSON 对象（不要 Markdown 围栏），对每个问题给出结论：\n"
     '{"verdicts": [{"fingerprint": "问题方括号中的指纹", "verdict": "valid | invalid", '
@@ -44,16 +46,18 @@ VERDICT_FORMAT = (
     '"same_as": "与本批另一个问题同一根因（改一处就都修好）时填它的指纹，否则留空", '
     '"fix": "建议改法，可留空"}]}'
 )
-# 有的模型会来回查同样的代码直到超时。只要求不重复，不限制查多少：调用链可能很长，限制数量会漏掉真问题。
-# 放在平台固定的部分，自定义过提示词的主题也生效
-OUTPUT_FORMAT = """## 查阅代码的方式
+# 查阅代码的方式。有的模型会来回查同样的代码直到超时：只要求不重复，不限制查多少（调用链可能很长，限制数量会漏掉真问题）
+REVIEW_GUIDE = """## 查阅代码的方式
 - 调用链该追多深就追多深，一直追到真实入口；不要因为链路长就提前下结论。
   以“非并发场景”“不共享”判 invalid 前，要查过所有相关的调用方。
 - 不要重复：已经看过的代码、已经搜过的关键字不再查，直接用前面的结果；同一批问题共用已查到的入口和调用关系。
 - 每个问题查清后就定下结论，转到下一个，不再回头反复确认；接下来的查询如果不会带来新信息，就该下结论了。
 - 尽量把几个相关的查询合并到一条命令里，一次读完整个方法，不要一小段一小段地读。
 
-""" + VERDICT_FORMAT
+"""
+
+# 提示词模板中的 {{ output_format }}：查阅方式 + 结论格式。由平台固定拼接，自定义过 l3_judge 模板的主题也生效
+OUTPUT_FORMAT = REVIEW_GUIDE + VERDICT_FORMAT
 
 
 RETRY_HINT = "\n\n上一次输出不是合法的 JSON 或缺少字段。请从头重试，严格只输出上面要求的 JSON 对象。"
@@ -151,7 +155,8 @@ class L3Stage(Stage):
         merged = merge_same_cause(ctx.issues, same_as)
         todo = [i for i in ctx.issues if not i.existing]
         overridden = apply_level_rules(todo, ctx.config.topics)
-        levels = "、".join(f"{lv} {n}" for lv in LEVELS if (n := sum(i.level == lv for i in todo if i.verdict == "valid")))
+        counts = Counter(i.level for i in todo if i.verdict == "valid")
+        levels = "、".join(f"{lv} {counts[lv]}" for lv in LEVELS if counts[lv])
         intercepted = sum(i.verdict == "invalid" for i in todo)
         notes.insert(0, f"{len(batches)} 次会话，判别 {judged} 个问题"
                         + (f"，其中 {merged} 个与其它问题同一根因、已合并" if merged else "")

@@ -89,14 +89,16 @@ def parse(text: str) -> tuple[dict[str, list[dict]], list[str]]:
             errors.append(f"{kind} 应当是列表")
             continue
         for index, item in enumerate(items, 1):
-            label = f"{TITLES[kind]}第 {index} 条" + (f"（{item.get('id')}）" if isinstance(item, dict) and item.get("id") else "")
+            rule_id = item.get("id") if isinstance(item, dict) else None
+            label = f"{TITLES[kind]}第 {index} 条" + (f"（{rule_id}）" if rule_id else "")
             if not isinstance(item, dict):
                 errors.append(f"{label}：不是对象")
                 continue
             try:
                 rules[kind].append(model.model_validate(item).model_dump())
             except ValidationError as exc:
-                errors.append(f"{label}：" + "；".join(f"{'.'.join(map(str, e['loc']))} {e['msg']}" for e in exc.errors()))
+                problems = (f"{'.'.join(map(str, e['loc']))} {e['msg']}" for e in exc.errors())
+                errors.append(f"{label}：" + "；".join(problems))
     return rules, errors
 
 

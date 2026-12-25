@@ -10,7 +10,7 @@ import json
 import re
 import secrets
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sized
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -132,7 +132,8 @@ class UserStore:
             if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone() is None:
                 raise KeyError(username)
             if password is not None:
-                conn.execute("UPDATE users SET password_hash = ? WHERE username = ?", (hash_password(password), username))
+                conn.execute("UPDATE users SET password_hash = ? WHERE username = ?",
+                             (hash_password(password), username))
                 conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
             if role is not None:
                 conn.execute("UPDATE users SET role = ? WHERE username = ?", (role, username))
@@ -228,7 +229,8 @@ class ConfigStore:
         rev = self.revision() if revision is None else revision
         with self.db.connect() as conn:
             row = conn.execute(
-                "SELECT * FROM config_docs WHERE kind = ? AND name = ? AND revision <= ? ORDER BY revision DESC LIMIT 1",
+                "SELECT * FROM config_docs WHERE kind = ? AND name = ? AND revision <= ? "
+                "ORDER BY revision DESC LIMIT 1",
                 (kind, name, rev),
             ).fetchone()
         if row is None or row["deleted"]:
@@ -283,7 +285,8 @@ class ConfigStore:
 
 # ---------------------------------------------------------------- 扫描任务与执行事件
 
-def _marks(values: list) -> str:
+def _marks(values: Sized) -> str:
+    """IN (...) / VALUES (...) 中的占位符。"""
     return ",".join("?" * len(values))
 
 
@@ -313,7 +316,7 @@ class TaskStore:
     def create(self, task: Task) -> Task:
         row = _task_row(task.model_copy(update={"status": "pending"}))
         with self.db.connect() as conn:
-            conn.execute(f"INSERT INTO tasks ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+            conn.execute(f"INSERT INTO tasks ({', '.join(row)}) VALUES ({_marks(row)})", tuple(row.values()))
         return task
 
     def get(self, task_id: str) -> Task | None:
@@ -364,7 +367,8 @@ class TaskStore:
                           SUM(status = 'running') AS running,
                           SUM(status = 'pending' AND (scheduled_at IS NULL OR scheduled_at <= ?)) AS queued,
                           SUM(status = 'pending' AND scheduled_at > ?) AS scheduled,
-                          MIN(CASE WHEN status = 'pending' AND scheduled_at > ? THEN scheduled_at END) AS next_scheduled,
+                          MIN(CASE WHEN status = 'pending' AND scheduled_at > ? THEN scheduled_at END)
+                              AS next_scheduled,
                           SUM(eval_batch IS NOT NULL) AS evals
                    FROM tasks""", (now, now, now)).fetchone()
             creators = [r[0] for r in conn.execute("SELECT DISTINCT created_by FROM tasks ORDER BY created_by")]
@@ -373,7 +377,8 @@ class TaskStore:
     def batches(self, limit: int = 50) -> list[dict]:
         with self.db.connect() as conn:
             rows = conn.execute(
-                """SELECT eval_batch AS batch, MIN(name) AS name, MIN(repo) AS repo, MIN(branch) AS branch, MIN(commit_sha) AS commit_sha,
+                """SELECT eval_batch AS batch, MIN(name) AS name, MIN(repo) AS repo, MIN(branch) AS branch,
+                          MIN(commit_sha) AS commit_sha,
                           MIN(config_revision) AS config_revision, COUNT(*) AS rounds, MIN(created_at) AS created_at,
                           SUM(status IN ('success', 'failed', 'cancelled')) AS finished
                    FROM tasks WHERE eval_batch IS NOT NULL GROUP BY eval_batch ORDER BY created_at DESC LIMIT ?""",
@@ -468,7 +473,8 @@ class TaskStore:
                   duration: float | None = None) -> None:
         with self.db.connect() as conn:
             conn.execute(
-                "INSERT INTO task_events (task_id, stage, status, message, duration, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO task_events (task_id, stage, status, message, duration, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (task_id, stage, status, message[:4000], duration, now_iso()),
             )
 
@@ -483,7 +489,8 @@ class TaskStore:
     def stage_durations(self, task_ids: list[str]) -> dict[str, dict[str, float]]:
         """各任务中成功的阶段 → 耗时（秒）。"""
         with self.db.connect() as conn:
-            rows = conn.execute(f"SELECT task_id, stage, duration FROM task_events WHERE task_id IN ({_marks(task_ids)}) "
+            rows = conn.execute(f"SELECT task_id, stage, duration FROM task_events "
+                                f"WHERE task_id IN ({_marks(task_ids)}) "
                                 "AND status = 'success' AND duration IS NOT NULL", task_ids).fetchall()
         result: dict[str, dict[str, float]] = {}
         for task_id, stage, duration in rows:
@@ -580,8 +587,9 @@ class FindingStore:
         return self.fingerprints_by_task([task_id], layer).get(task_id, set())
 
     def fingerprints_by_task(self, task_ids: list[str], layer: str | None = None) -> dict[str, set[str]]:
-        sql = (f"SELECT DISTINCT task_id, fingerprint FROM candidates WHERE task_id IN ({_marks(task_ids)}) AND layer = ?"
-               if layer else f"SELECT task_id, fingerprint FROM issues WHERE task_id IN ({_marks(task_ids)})")
+        marks = _marks(task_ids)
+        sql = (f"SELECT DISTINCT task_id, fingerprint FROM candidates WHERE task_id IN ({marks}) AND layer = ?"
+               if layer else f"SELECT task_id, fingerprint FROM issues WHERE task_id IN ({marks})")
         with self.db.connect() as conn:
             rows = conn.execute(sql, [*task_ids, layer] if layer else task_ids).fetchall()
         result: dict[str, set[str]] = {}
@@ -604,7 +612,8 @@ class FindingStore:
             if conn.execute("SELECT 1 FROM issues WHERE fingerprint = ? LIMIT 1", (fingerprint,)).fetchone() is None:
                 raise KeyError(fingerprint)
             conn.execute(
-                "INSERT INTO reviews (fingerprint, decision, reason, comment, reviewer, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO reviews (fingerprint, decision, reason, comment, reviewer, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (fingerprint, decision, reason, comment, reviewer, now_iso()),
             )
 

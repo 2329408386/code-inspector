@@ -1,8 +1,15 @@
-"""接口：登录与权限、配置中心（校验、密钥隐藏）、配置版本、内置主题导入与更新。"""
+"""接口：登录与权限、配置中心（校验、密钥隐藏）、配置版本、内置主题导入与更新、任务定时与筛选、候选分组与导出。"""
 import json
+from datetime import UTC, datetime, timedelta
 
+import pytest
+from fastapi import HTTPException
+
+from src.api.tasks import candidate_groups, export_rows, schedule_time
 from src.model.config import Snapshot
 from src.model.seed import seed_topics
+from src.model.store import Database, TaskStore
+from src.model.task import Task
 from src.util.settings import load_settings
 
 from .conftest import login
@@ -15,12 +22,15 @@ def test_login_and_permissions(client, admin):
     assert client.get("/api/auth/me", headers=admin).json()["role"] == "admin"
 
     # 管理员可以创建多个管理员和普通用户
-    assert client.post("/api/users", headers=admin, json={"username": "ops", "password": "ops-pass-1", "role": "admin"}).status_code == 200
-    assert client.post("/api/users", headers=admin, json={"username": "dev", "password": "dev-pass-1"}).status_code == 200
+    ops_user = {"username": "ops", "password": "ops-pass-1", "role": "admin"}
+    assert client.post("/api/users", headers=admin, json=ops_user).status_code == 200
+    dev_user = {"username": "dev", "password": "dev-pass-1"}
+    assert client.post("/api/users", headers=admin, json=dev_user).status_code == 200
     ops = login(client, "ops", "ops-pass-1")
     dev = login(client, "dev", "dev-pass-1")
 
-    assert client.put("/api/configs/repo/backend", headers=ops, json={"body": {"url": "https://x/y.git"}}).status_code == 200
+    repo = {"body": {"url": "https://x/y.git"}}
+    assert client.put("/api/configs/repo/backend", headers=ops, json=repo).status_code == 200
     assert client.get("/api/configs/repo", headers=dev).status_code == 200
     assert client.put("/api/configs/repo/backend", headers=dev, json={"body": {"url": "z"}}).status_code == 403
     assert client.get("/api/users", headers=dev).status_code == 403
@@ -46,7 +56,8 @@ def test_config_api_validation(client, admin):
 
 
 def test_model_api_key_hidden_and_kept(client, admin):
-    keys = [{"name": "k1", "api_key": "sk-one", "concurrency": 2}, {"name": "k2", "api_key": "sk-two", "concurrency": 2}]
+    keys = [{"name": "k1", "api_key": "sk-one", "concurrency": 2},
+            {"name": "k2", "api_key": "sk-two", "concurrency": 2}]
     body = {"use_for": ["l2"], "engine": "chat", "model": "m", "base_url": "http://gw/v1", "keys": keys}
     assert client.put("/api/configs/model/gw", headers=admin, json={"body": body}).status_code == 200
     got = client.get("/api/configs/model/gw", headers=admin).json()["body"]
@@ -63,7 +74,8 @@ def test_model_api_key_hidden_and_kept(client, admin):
         ("k1", "sk-one", 3), ("k2-renamed", "sk-two", 2), ("k3", "sk-three", 1)]
 
     # 旧格式（单个 api_key）仍可读写
-    client.app.state.runtime.configs.save("model", "old", {"engine": "codex", "api_key": "sk-old", "concurrency": 4}, "t")
+    old = {"engine": "codex", "api_key": "sk-old", "concurrency": 4}
+    client.app.state.runtime.configs.save("model", "old", old, "t")
     old = client.get("/api/configs/model/old", headers=admin).json()["body"]
     assert [(k["name"], k["concurrency"], k["has_api_key"]) for k in old["keys"]] == [("key-1", 4, True)]
 
@@ -101,8 +113,10 @@ def test_revision_history_and_tombstone(runtime):
 def test_snapshot_rules_and_routes():
     topic = {
         "title": "t", "prompts": {"l2_scan": "x"},
-        "l1_rules": [{"id": "A", "tool": "semgrep", "ref": "r"}, {"id": "B", "tool": "semgrep", "ref": "r", "enabled": False}],
-        "l2_rules": [{"id": "X", "name": "x", "description": "d"}, {"id": "Y", "name": "y", "description": "d", "enabled": False}],
+        "l1_rules": [{"id": "A", "tool": "semgrep", "ref": "r"},
+                     {"id": "B", "tool": "semgrep", "ref": "r", "enabled": False}],
+        "l2_rules": [{"id": "X", "name": "x", "description": "d"},
+                     {"id": "Y", "name": "y", "description": "d", "enabled": False}],
     }
     snap = Snapshot(1, {
         "topic": {"t": topic},
@@ -159,15 +173,6 @@ def test_config_file_generated_from_example(tmp_path):
 
 
 def test_scheduled_task_waits(tmp_path):
-    from datetime import UTC, datetime, timedelta
-
-    import pytest
-    from fastapi import HTTPException
-
-    from src.api.tasks import schedule_time
-    from src.model.store import Database, TaskStore
-    from src.model.task import Task
-
     db = Database(tmp_path / "t.db")
     db.migrate()
     store = TaskStore(db)
@@ -185,20 +190,21 @@ def test_scheduled_task_waits(tmp_path):
 
 
 def test_task_search_and_paging(tmp_path, client, admin):
-    from src.model.store import Database, TaskStore
-    from src.model.task import Task
-
     db = Database(tmp_path / "s.db")
     db.migrate()
     store = TaskStore(db)
     base = dict(branch="main", config_revision=1)
-    specs = [("a1", "a", "full", None, ["concurrency"], "alice"), ("a2", "a", "incremental", None, ["concurrency", "sql"], "bob"),
-             ("a3", "a", "full", "b1", ["sql"], "alice"), ("b1", "b", "full", None, ["concurrency"], "bob")]
+    specs = [("a1", "a", "full", None, ["concurrency"], "alice"),
+             ("a2", "a", "incremental", None, ["concurrency", "sql"], "bob"),
+             ("a3", "a", "full", "b1", ["sql"], "alice"),
+             ("b1", "b", "full", None, ["concurrency"], "bob")]
     for i, (tid, repo, kind, batch, topics, who) in enumerate(specs):
         store.create(Task(id=tid, repo=repo, kind=kind, eval_batch=batch, topics=topics, created_by=who,
                           created_at=f"2026-01-0{i + 1}T00:00:00+00:00", **base))
     store.finish("a1", "success")
-    ids = lambda **kw: [t.id for t in store.search(**kw)[0]]
+    def ids(**kw):
+        return [t.id for t in store.search(**kw)[0]]
+
     assert ids() == ["b1", "a3", "a2", "a1"]                                  # 最新的在前
     assert ids(repo="a") == ["a3", "a2", "a1"] and ids(status="success") == ["a1"]
     assert ids(kind="full") == ["b1", "a1"] and ids(kind="eval") == ["a3"] and ids(kind="incremental") == ["a2"]
@@ -212,3 +218,23 @@ def test_task_search_and_paging(tmp_path, client, admin):
 
     res = client.get("/api/tasks?page=1&page_size=5&status=running", headers=admin).json()
     assert res["items"] == [] and res["total"] == 0 and res["page_size"] == 5 and "creators" in res["summary"]
+
+
+def test_candidate_groups_and_export_rows():
+    issues = [
+        {"fingerprint": "f1", "title": "t1", "file": "A.java", "line": 3, "group": "C1", "rule_ids": ["R1"],
+         "sources": ["l1:pmd", "l2:llm"], "duplicates": [{"fingerprint": "f3"}],
+         "review_decision": "confirmed", "review_comment": "确实会触发"},
+        {"fingerprint": "f2", "title": "t2", "file": "B.java", "line": 9, "group": "intercepted", "rule_ids": ["R2"],
+         "sources": ["l2:llm"], "duplicates": []},
+    ]
+    candidates = [{"id": 1, "fingerprint": "f1"}, {"id": 2, "fingerprint": "f1"}, {"id": 3, "fingerprint": "f3"},
+                  {"id": 4, "fingerprint": "f2"}, {"id": 5, "fingerprint": "gone"}]
+    groups = {g["fingerprint"]: g for g in candidate_groups(candidates, issues)}
+    assert groups["f1"]["candidates"] == [1, 2, 3] and groups["f1"]["same_cause"] == ["f3"]
+    assert groups["f2"]["candidates"] == [4]
+    rows = export_rows(issues, ["C1", "intercepted"], "all")
+    assert [r["level"] for r in rows] == ["C1", "L3 拦截"] and rows[0]["review_decision"] == "确认"
+    assert rows[0]["sources"] == "l1:pmd, l2:llm" and rows[0]["review_comment"] == "确实会触发"
+    assert [r["fingerprint"] for r in export_rows(issues, ["C1", "intercepted"], "reviewed")] == ["f1"]
+    assert export_rows(issues, ["C1"], "rejected") == []

@@ -66,7 +66,8 @@ def free_output_format(topic: Topic, multi_file: bool = False) -> str:
     file = '"file": "问题所在文件（代码中“===== 文件：”后的路径）", ' if multi_file else ""
     return (
         "只输出一个 JSON 对象，格式如下：\n"
-        f'{{"findings": [{{"category": "问题类别", {file}"line": 行号, "title": "一句话标题", "reason": "为什么有问题", '
+        f'{{"findings": [{{"category": "问题类别", {file}"line": 行号, '
+        '"title": "一句话标题", "reason": "为什么有问题", '
         f'"attrs": {{{attrs}}}}}]}}\n'
         f"category 从这些里选最接近的一个，都不合适填 {OTHER_CATEGORY}：{'、'.join(categories(topic))}\n"
         '没有发现问题时输出 {"findings": []}'
@@ -127,7 +128,8 @@ def to_candidates(data: dict, piece: Slice, rules: list[L2Rule]) -> list[Candida
         attrs = item.get("attrs")
         found.append(Candidate(
             layer="l2", source="llm", topic=piece.topic, rule_id=rule.id, category=rule.category,
-            file=finding_file(item, piece), line=_line(item), title=str(item.get("title") or rule.name), reason=str(item.get("reason", "")),
+            file=finding_file(item, piece), line=_line(item),
+            title=str(item.get("title") or rule.name), reason=str(item.get("reason", "")),
             attrs=attrs if isinstance(attrs, dict) else {},
         ))
     return found

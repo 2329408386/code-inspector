@@ -7,7 +7,10 @@ const TITLES = { repo: '代码仓', topic: '检查主题', model: '模型' };
 const HELP = {
   repo: '要扫描的代码仓。新建扫描任务时会带出这里的检查主题和目录，可临时修改。',
   topic: '一类要检查的问题：L1 工具规则 + L2 规则 + 提示词。内置的“多线程”没被改过时会随版本自动更新。',
-  model: '模型是全局的，所有代码仓共用。一个模型可以配多个 API Key，每个 key 单独设置并发数（如公司网关每个 key 只允许 2 个并发）；所有启用的 key 一起分担调用，总并发越大 L2 / L3 越快。分配：按优先级先用排前面的，同级的 key 之间均匀分摊，都满了排队；调用失败换别的 key 或模型，连续失败 2 次的 key 冷却 5 分钟。一个都不配时，L2、L3 都用服务器本机的 codex。',
+  model: '模型是全局的，所有代码仓共用。一个模型可以配多个 API Key，每个 key 单独设置并发数（如公司网关每个 key 只允许 2 个并发）；'
+    + '所有启用的 key 一起分担调用，总并发越大 L2 / L3 越快。'
+    + '分配：按优先级先用排前面的，同级的 key 之间均匀分摊，都满了排队；调用失败换别的 key 或模型，连续失败 2 次的 key 冷却 5 分钟。'
+    + '一个都不配时，L2、L3 都用服务器本机的 codex。',
 };
 
 // ---------------------------------------------------------------- 通用表单字段
@@ -23,7 +26,8 @@ function field(def, value, readonly) {
       box.checked = (value || []).includes(v);
       return [v, box, h('label', { class: 'check' }, box, text)];
     });
-    input = h('div', { class: 'checks' }, boxes.map(([, , label]) => label), boxes.length ? null : h('span', { class: 'muted small' }, '暂无可选项'));
+    input = h('div', { class: 'checks' }, boxes.map(([, , label]) => label),
+      boxes.length ? null : h('span', { class: 'muted small' }, '暂无可选项'));
     read = () => boxes.filter(([, box]) => box.checked).map(([v]) => v);
   } else if (def.type === 'select') {
     input = h('select', { disabled: readonly }, options.map(([v, text]) => h('option', { value: v }, text)));
@@ -34,7 +38,9 @@ function field(def, value, readonly) {
   } else if (def.type === 'keys') {
     ({ el: input, read } = keysEditor(value || [], readonly));
   } else if (def.type === 'lines' || def.type === 'textarea') {
-    input = h('textarea', { rows: def.rows || 3, readonly, class: def.code ? 'code-sm' : '', placeholder: def.placeholder || '' });
+    input = h('textarea', {
+      rows: def.rows || 3, readonly, class: def.code ? 'code-sm' : '', placeholder: def.placeholder || '',
+    });
     input.value = def.type === 'lines' ? (value || []).join('\n') : value || '';
     read = () => (def.type === 'lines' ? lines(input.value) : input.value);
   } else {
@@ -42,11 +48,16 @@ function field(def, value, readonly) {
     input.value = value ?? '';
     read = () => (def.type === 'number' ? Number(input.value) : input.value.trim());
   }
+  const hint = typeof def.hint === 'function' ? def.hint(value) : def.hint;
   const el = h('div', { class: 'field' },
     h('div', { class: 'field-label' }, def.label, def.required && h('span', { class: 'req' }, ' *')),
-    h('div', { class: 'field-input' }, input, def.hint && h('div', { class: 'hint' }, typeof def.hint === 'function' ? def.hint(value) : def.hint)));
+    h('div', { class: 'field-input' }, input, hint && h('div', { class: 'hint' }, hint)));
   return { el, read };
 }
+
+// 编辑表格的表头与行内“删除”按钮
+const headRow = (titles) => h('thead', {}, h('tr', {}, titles.map((t) => h('th', {}, t))));
+const removeButton = (onclick) => h('button', { type: 'button', class: 'link danger', onclick }, '删除');
 
 function form(defs, body, readonly) {
   const fields = defs.map((def) => [def.key, field(def, body[def.key] ?? def.default, readonly)]);
@@ -63,24 +74,38 @@ let topicNames = [];
 const REPO_FIELDS = [
   { key: 'url', label: '仓库地址', required: true, placeholder: 'https://git.example.com/group/repo.git 或 git@...' },
   { key: 'default_branch', label: '默认分支', default: 'master' },
-  { key: 'topics', label: '检查主题', type: 'checks', default: ['concurrency'], options: () => topicNames.map((t) => [t, t]) },
-  { key: 'build_command', label: '编译命令', placeholder: 'mvn -q -DskipTests compile', hint: 'SpotBugs 需要先编译。留空则跳过 SpotBugs。' },
+  { key: 'topics', label: '检查主题', type: 'checks', default: ['concurrency'],
+    options: () => topicNames.map((t) => [t, t]) },
+  { key: 'build_command', label: '编译命令', placeholder: 'mvn -q -DskipTests compile',
+    hint: 'SpotBugs 需要先编译。留空则跳过 SpotBugs。' },
   { key: 'include', label: '扫描目录', type: 'lines', placeholder: '每行一个，如 order/', hint: '留空表示整仓。' },
   { key: 'exclude', label: '排除目录', type: 'lines', placeholder: '**/test/**', hint: '支持通配符。' },
-  { key: 'dependencies', label: '依赖代码仓', type: 'deps', hint: '以源码形式依赖的其它代码仓：编译前按指定分支检出到指定目录（相对项目根目录，如 common-lib、libs/common，或同级目录 ../common-lib）。只用于编译和 L3 查阅，不会被扫描。新建扫描时可临时换分支。' },
-  { key: 'browse_url', label: '代码浏览链接', placeholder: 'https://git.example.com/group/repo/blob/{commit}/{file}#L{line}', hint: '可选。填写后可以从问题直接跳到代码。' },
+  { key: 'dependencies', label: '依赖代码仓', type: 'deps',
+    hint: '以源码形式依赖的其它代码仓：编译前按指定分支检出到指定目录（相对项目根目录，如 common-lib、libs/common，或同级目录 ../common-lib）。'
+      + '只用于编译和 L3 查阅，不会被扫描。新建扫描时可临时换分支。' },
+  { key: 'browse_url', label: '代码浏览链接', placeholder: 'https://git.example.com/group/repo/blob/{commit}/{file}#L{line}',
+    hint: '可选。填写后可以从问题直接跳到代码。' },
 ];
 
 const MODEL_FIELDS = [
-  { key: 'use_for', label: '用于', type: 'checks', default: ['l2', 'l3'], options: [['l2', 'L2 直扫（找问题）'], ['l3', 'L3 判别（拦截非问题）']] },
-  { key: 'engine', label: '类型', type: 'select', options: [['codex', 'codex（Agent，可自行查代码）'], ['opencode', 'opencode（Agent）'], ['chat', 'OpenAI 兼容接口（只看给定代码）']], hint: 'L3 需要自行查阅代码，只能用 codex / opencode；OpenAI 兼容接口只能用于 L2。' },
+  { key: 'use_for', label: '用于', type: 'checks', default: ['l2', 'l3'],
+    options: [['l2', 'L2 直扫（找问题）'], ['l3', 'L3 判别（拦截非问题）']] },
+  { key: 'engine', label: '类型', type: 'select',
+    options: [['codex', 'codex（Agent，可自行查代码）'], ['opencode', 'opencode（Agent）'], ['chat', 'OpenAI 兼容接口（只看给定代码）']],
+    hint: 'L3 需要自行查阅代码，只能用 codex / opencode；OpenAI 兼容接口只能用于 L2。' },
   { key: 'model', label: '模型名', placeholder: '如 gpt-5.5', hint: 'Agent 留空则用本机默认模型；OpenAI 兼容接口必填。' },
-  { key: 'base_url', label: '网关地址', placeholder: 'https://gateway.example.com/v1', hint: 'Agent 留空则用本机登录（如 ~/.codex）；OpenAI 兼容接口必填。' },
-  { key: 'keys', label: 'API Key', type: 'keys', hint: '每个 key 的并发数按网关的限制填写；密钥只保存在服务端，页面上不显示，留空表示不修改。Agent 留空则用本机登录。' },
-  { key: 'priority', label: '优先级', type: 'select', default: 1, options: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n === 1 ? '1（最高）' : String(n)]), hint: '数字小的先用，满了才用下一级。想让几个模型一起分担，设成同一优先级。' },
-  { key: 'reasoning_effort', label: '推理强度', type: 'select', default: 'high', options: [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高'], ['max', '最高'], ['', '不传']],
+  { key: 'base_url', label: '网关地址', placeholder: 'https://gateway.example.com/v1',
+    hint: 'Agent 留空则用本机登录（如 ~/.codex）；OpenAI 兼容接口必填。' },
+  { key: 'keys', label: 'API Key', type: 'keys',
+    hint: '每个 key 的并发数按网关的限制填写；密钥只保存在服务端，页面上不显示，留空表示不修改。Agent 留空则用本机登录。' },
+  { key: 'priority', label: '优先级', type: 'select', default: 1,
+    options: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n === 1 ? '1（最高）' : String(n)]),
+    hint: '数字小的先用，满了才用下一级。想让几个模型一起分担，设成同一优先级。' },
+  { key: 'reasoning_effort', label: '推理强度', type: 'select', default: 'high',
+    options: [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高'], ['max', '最高'], ['', '不传']],
     hint: '模型支持的档位不同：如 DeepSeek 只接受 低 / 高 / 很高 / 最高，不接受“中”。模型或网关不支持该参数时选“不传”。' },
-  { key: 'timeout_minutes', label: '单次超时', type: 'select', default: 30, options: [5, 10, 15, 20, 30, 45, 60, 90, 120].map((n) => [n, `${n} 分钟`]),
+  { key: 'timeout_minutes', label: '单次超时', type: 'select', default: 30,
+    options: [5, 10, 15, 20, 30, 45, 60, 90, 120].map((n) => [n, `${n} 分钟`]),
     hint: 'Agent 为一次会话的总时长，OpenAI 兼容接口为等待回复的时长。L3 会话超时后会把这批问题拆成两半各重试一次。' },
 ];
 
@@ -97,13 +122,15 @@ function depsEditor(value, readonly) {
     h('td', {}, input(row, 'url', 'git@git.example.com:group/common.git', 'width:100%')),
     h('td', {}, input(row, 'branch', '如 master', 'width:130px')),
     h('td', {}, input(row, 'path', '如 common-lib 或 ../common-lib', 'width:190px')),
-    h('td', {}, !readonly && h('button', { type: 'button', class: 'link danger', onclick: () => { rows.splice(i, 1); draw(); } }, '删除'))))
+    h('td', {}, !readonly && removeButton(() => { rows.splice(i, 1); draw(); }))))
     : [h('tr', {}, h('td', { colspan: 4, class: 'muted small' }, '没有依赖仓'))]));
+  const add = () => { rows.push({ url: '', branch: 'master', path: '' }); draw(); };
   draw();
   return {
     el: h('div', {},
-      h('table', { class: 'keys' }, h('thead', {}, h('tr', {}, ['仓库地址', '分支', '放置目录', ''].map((t) => h('th', {}, t)))), body),
-      !readonly && h('button', { type: 'button', class: 'small-btn', style: 'margin-top:8px', onclick: () => { rows.push({ url: '', branch: 'master', path: '' }); draw(); } }, '+ 添加依赖仓')),
+      h('table', { class: 'keys' }, headRow(['仓库地址', '分支', '放置目录', '']), body),
+      !readonly && h('button', { type: 'button', class: 'small-btn', style: 'margin-top:8px', onclick: add },
+        '+ 添加依赖仓')),
     read: () => rows.filter((r) => r.url || r.path),
   };
 }
@@ -125,23 +152,30 @@ function keysEditor(value, readonly) {
       const secret = h('input', { type: 'password', readonly, autocomplete: 'new-password', style: 'width:100%',
         placeholder: row.has_api_key ? '已设置，留空表示不修改' : '填写密钥（Agent 可留空用本机登录）' });
       secret.addEventListener('input', () => { row.api_key = secret.value.trim(); });
-      const conc = h('input', { type: 'number', min: 1, max: 64, value: row.concurrency ?? 2, readonly, style: 'width:80px' });
+      const conc = h('input', {
+        type: 'number', min: 1, max: 64, value: row.concurrency ?? 2, readonly, style: 'width:80px',
+      });
       conc.addEventListener('input', () => { row.concurrency = Number(conc.value); sum(); });
       const on = h('input', { type: 'checkbox', disabled: readonly });
       on.checked = row.enabled !== false;
       on.addEventListener('change', () => { row.enabled = on.checked; sum(); });
       return h('tr', {}, h('td', {}, name), h('td', {}, secret), h('td', {}, conc), h('td', {}, on),
-        h('td', {}, !readonly && rows.length > 1 && h('button', { type: 'button', class: 'link danger', onclick: () => { rows.splice(i, 1); draw(); } }, '删除')));
+        h('td', {}, !readonly && rows.length > 1 && removeButton(() => { rows.splice(i, 1); draw(); })));
     }));
     sum();
   };
-  const nextName = () => { let n = rows.length + 1; while (rows.some((r) => r.name === `key-${n}`)) n += 1; return `key-${n}`; };
+  const nextName = () => {
+    let n = rows.length + 1;
+    while (rows.some((r) => r.name === `key-${n}`)) n += 1;
+    return `key-${n}`;
+  };
+  const add = () => { rows.push({ name: nextName(), concurrency: 2, enabled: true }); draw(); };
   draw();
   return {
     el: h('div', {},
-      h('table', { class: 'keys' }, h('thead', {}, h('tr', {}, ['名称', '密钥', '并发', '启用', ''].map((t) => h('th', {}, t)))), body),
+      h('table', { class: 'keys' }, headRow(['名称', '密钥', '并发', '启用', '']), body),
       h('div', { class: 'row', style: 'margin-top:8px' },
-        !readonly && h('button', { type: 'button', class: 'small-btn', onclick: () => { rows.push({ name: nextName(), concurrency: 2, enabled: true }); draw(); } }, '+ 添加 key'),
+        !readonly && h('button', { type: 'button', class: 'small-btn', onclick: add }, '+ 添加 key'),
         total)),
     read: () => rows.map(({ has_api_key: _, ...r }) => r),
   };
@@ -151,12 +185,14 @@ function keysEditor(value, readonly) {
 
 const TOOLS = [['semgrep', 'Semgrep'], ['pmd', 'PMD'], ['spotbugs', 'SpotBugs']];
 const SEVERITY = [['high', '高'], ['medium', '中'], ['low', '低']];
+const TEMPLATE_HINT = 'Jinja2 模板，必须包含 {{ output_format }}。';
 const SEVERITY_TEXT = Object.fromEntries(SEVERITY);
 
 const L1_FIELDS = [
   { key: 'id', label: '规则 id', required: true },
   { key: 'tool', label: '工具', type: 'select', options: TOOLS },
-  { key: 'ref', label: '检测器', type: 'textarea', code: true, rows: 3, hint: 'SpotBugs 填 bug pattern，PMD 填 category/java/xxx.xml/规则名，Semgrep 填规则 YAML 全文。' },
+  { key: 'ref', label: '检测器', type: 'textarea', code: true, rows: 3,
+    hint: 'SpotBugs 填 bug pattern，PMD 填 category/java/xxx.xml/规则名，Semgrep 填规则 YAML 全文。' },
   { key: 'title', label: '标题' },
   { key: 'category', label: '问题类别', hint: '与 L2 规则的类别一致时，同一位置的结果会合并为一个问题。' },
   { key: 'severity', label: '严重度', type: 'select', options: SEVERITY, default: 'medium' },
@@ -197,14 +233,21 @@ function ruleTable(title, rules, defs, columns, readonly) {
   const edit = (index) => {
     const isNew = index < 0;
     const editor = form(defs, isNew ? { enabled: true } : rules[index], readonly);
-    modal(isNew ? `添加${title}` : `${readonly ? '查看' : '编辑'}规则 ${rules[index].id || ''}`, editor.el, readonly ? [['关闭', (close) => close()]] : [
+    const heading = isNew ? `添加${title}` : `${readonly ? '查看' : '编辑'}规则 ${rules[index].id || ''}`;
+    modal(heading, editor.el, readonly ? [['关闭', (close) => close()]] : [
       ['取消', (close) => close()],
       [isNew ? '添加' : '确定', (close) => {
         const value = editor.read();
         const missing = required.filter((k) => !String(value[k] ?? '').trim());
-        if (missing.length) { toast(`请填写：${missing.map((k) => defs.find((d) => d.key === k).label).join('、')}`, true); return; }
+        if (missing.length) {
+          toast(`请填写：${missing.map((k) => defs.find((d) => d.key === k).label).join('、')}`, true);
+          return;
+        }
         if (rules.some((r, i) => i !== index && r.id === value.id)) { toast(`规则 id 重复：${value.id}`, true); return; }
-        if (isNew) { rules.unshift({ enabled: true, ...value }); fresh = rules[0]; } else Object.assign(rules[index], value);
+        if (isNew) {
+          rules.unshift({ enabled: true, ...value });
+          fresh = rules[0];
+        } else Object.assign(rules[index], value);
         close();
         draw();
         toast('已更新，保存主题后生效');
@@ -217,23 +260,32 @@ function ruleTable(title, rules, defs, columns, readonly) {
   const draw = () => {
     head.textContent = `${title}（${rules.filter((r) => r.enabled !== false).length} / ${rules.length} 启用）`;
     const q = search.value.trim().toLowerCase();
-    const shown = rules.map((rule, index) => [rule, index])
-      .filter(([rule]) => !q || [rule.id, rule.name, rule.title, rule.category].some((v) => String(v || '').toLowerCase().includes(q)));
+    const matches = (rule) => [rule.id, rule.name, rule.title, rule.category]
+      .some((v) => String(v || '').toLowerCase().includes(q));
+    const shown = rules.map((rule, index) => [rule, index]).filter(([rule]) => !q || matches(rule));
     body.replaceChildren(...(shown.length ? shown.map(([rule, index]) => {
-      const box = h('input', { type: 'checkbox', disabled: readonly, onchange: () => { rule.enabled = box.checked; draw(); } });
+      const box = h('input', {
+        type: 'checkbox', disabled: readonly, onchange: () => { rule.enabled = box.checked; draw(); },
+      });
+      const remove = () => {
+        if (!confirm(`删除规则 ${rule.id || ''}？`)) return;
+        rules.splice(index, 1);
+        draw();
+      };
       box.checked = rule.enabled !== false;
       return h('tr', { class: [rule.enabled === false ? 'disabled' : '', rule === fresh ? 'fresh' : ''].join(' ') },
         h('td', {}, box), columns.map(([, f]) => h('td', {}, f(rule))),
         h('td', { class: 'nowrap' },
           h('button', { type: 'button', class: 'link', onclick: () => edit(index) }, readonly ? '查看' : '编辑'),
-          !readonly && h('button', { type: 'button', class: 'link danger', onclick: () => { if (confirm(`删除规则 ${rule.id || ''}？`)) { rules.splice(index, 1); draw(); } } }, '删除')));
+          !readonly && removeButton(remove)));
     }) : [h('tr', {}, h('td', { colspan: columns.length + 2, class: 'muted' }, q ? '没有匹配的规则' : '暂无规则'))]));
     if (fresh) setTimeout(() => { fresh = null; body.querySelector('tr.fresh')?.classList.remove('fresh'); }, 2500);
   };
   search.addEventListener('input', draw);
   wrap.append(
-    h('div', { class: 'rules-head' }, head, search, !readonly && h('button', { type: 'button', class: 'primary small-btn', onclick: () => edit(-1) }, '+ 添加规则')),
-    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, '启用'), columns.map(([t]) => h('th', {}, t)), h('th', {}, ''))), body));
+    h('div', { class: 'rules-head' }, head, search,
+      !readonly && h('button', { type: 'button', class: 'primary small-btn', onclick: () => edit(-1) }, '+ 添加规则')),
+    h('table', {}, headRow(['启用', ...columns.map(([t]) => t), '']), body));
   draw();
   return { el: wrap, commit: () => {} };   // 修改在弹窗“确定”时已写入 rules
 }
@@ -259,15 +311,19 @@ function topicForm(body, readonly) {
   ], readonly);
   const levels = form(LEVEL_OPTIONS.map(([key, label]) => ({ key, label: `${label}的定义`, type: 'textarea', rows: 2 })),
     body.levels || {}, readonly);
-  const levelRules = ruleTable('分级规则', (body.level_rules = (body.level_rules || []).map((r) => ({ ...r }))), LEVEL_RULE_FIELDS, [
-    ['规则 id', (r) => h('code', {}, r.id || '')], ['等级', (r) => badge(r.level)], ['条件', conditions], ['说明', (r) => r.note],
+  body.level_rules = (body.level_rules || []).map((r) => ({ ...r }));
+  const levelRules = ruleTable('分级规则', body.level_rules, LEVEL_RULE_FIELDS, [
+    ['规则 id', (r) => h('code', {}, r.id || '')], ['等级', (r) => badge(r.level)],
+    ['条件', conditions], ['说明', (r) => r.note],
   ], readonly);
   const attrsText = Object.entries(body.attrs || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
   const advanced = form([
     { key: 'attrs', label: 'L2 额外输出字段', type: 'textarea', rows: 3, hint: '每行“字段名: 说明”，L2 会在结果的 attrs 中输出这些字段。' },
-    { key: 'l2_scan', label: 'L2 提示词', type: 'textarea', code: true, rows: 14, hint: 'Jinja2 模板，必须包含 {{ output_format }}。' },
-    { key: 'l2_free', label: 'L2 极简提示词', type: 'textarea', code: true, rows: 10, hint: '任务选择“L2 模式：极简”时使用，不给规则；可用 {{ topic_title }}、{{ focus }}（主题说明）、{{ code }}、{{ hints }}，必须包含 {{ output_format }}。留空用内置的通用模板。' },
-    { key: 'l3_judge', label: 'L3 提示词', type: 'textarea', code: true, rows: 14, hint: 'Jinja2 模板，必须包含 {{ output_format }}。' },
+    { key: 'l2_scan', label: 'L2 提示词', type: 'textarea', code: true, rows: 14, hint: TEMPLATE_HINT },
+    { key: 'l2_free', label: 'L2 极简提示词', type: 'textarea', code: true, rows: 10,
+      hint: '任务选择“L2 模式：极简”时使用，不给规则；可用 {{ topic_title }}、{{ focus }}（主题说明）、{{ code }}、{{ hints }}，'
+        + '必须包含 {{ output_format }}。留空用内置的通用模板。' },
+    { key: 'l3_judge', label: 'L3 提示词', type: 'textarea', code: true, rows: 14, hint: TEMPLATE_HINT },
   ], { attrs: attrsText, ...body.prompts }, readonly);
   return {
     el: h('div', {}, basics.el, prefilter.el, l1.el, l2.el,
@@ -293,12 +349,17 @@ function topicForm(body, readonly) {
 
 function summary(kind, d) {
   const b = d.body;
-  if (kind === 'repo') return `${(b.topics || []).join('、') || '未选主题'} · ${b.include?.length ? b.include.join(', ') : '整仓'}${b.dependencies?.length ? ` · 依赖 ${b.dependencies.length} 个仓` : ''}`;
+  if (kind === 'repo') {
+    return [(b.topics || []).join('、') || '未选主题', b.include?.length ? b.include.join(', ') : '整仓',
+      b.dependencies?.length && `依赖 ${b.dependencies.length} 个仓`].filter(Boolean).join(' · ');
+  }
   if (kind === 'model') {
     const on = (b.keys || []).filter((k) => k.enabled !== false);
-    return `${b.use_for.map((x) => x.toUpperCase()).join(' + ')} · 优先级 ${b.priority} · ${b.engine}${b.model ? ` · ${b.model}` : ''} · ${on.length} 个 key，并发 ${on.reduce((n, k) => n + k.concurrency, 0)}`;
+    return [b.use_for.map((x) => x.toUpperCase()).join(' + '), `优先级 ${b.priority}`, b.engine, b.model,
+      `${on.length} 个 key，并发 ${on.reduce((n, k) => n + k.concurrency, 0)}`].filter(Boolean).join(' · ');
   }
-  return `${b.title} · L1 ${b.l1_rules.filter((r) => r.enabled).length} 条 · L2 ${b.l2_rules.filter((r) => r.enabled).length} 条`;
+  const enabled = (list) => list.filter((r) => r.enabled).length;
+  return `${b.title} · L1 ${enabled(b.l1_rules)} 条 · L2 ${enabled(b.l2_rules)} 条`;
 }
 
 export async function render(view) {
@@ -335,11 +396,14 @@ export async function render(view) {
     help.textContent = HELP[currentKind];
     const activity = {};      // 模型名 → 显示“支撑几个任务”的元素
     list.replaceChildren(
-      ...docs.map((d) => h('a', { href: 'javascript:void 0', class: d.name === selected ? 'active' : '', onclick: () => open(d.name) },
+      ...docs.map((d) => h('a', {
+        href: 'javascript:void 0', class: d.name === selected ? 'active' : '', onclick: () => open(d.name),
+      },
         h('div', {}, d.name), h('div', { class: 'small muted' }, summary(currentKind, d)),
         currentKind === 'model' ? (activity[d.name] = h('div', { class: 'activity small' })) : '')),
       ...(docs.length ? [] : [h('p', { class: 'muted small' }, '暂无')]),
-      ...(isAdmin() ? [h('button', { style: 'margin-top:10px;width:100%', onclick: openNew }, `+ 新建${TITLES[currentKind]}`)] : []),
+      ...(isAdmin()
+        ? [h('button', { style: 'margin-top:10px;width:100%', onclick: openNew }, `+ 新建${TITLES[currentKind]}`)] : []),
     );
     if (!selected) editor.replaceChildren(h('p', { class: 'muted' }, docs.length ? '选择左侧的一项查看或修改。' : ''));
     if (currentKind === 'model') watchActivity(activity);
@@ -357,7 +421,9 @@ export async function render(view) {
       result.className = 'small muted';
       result.textContent = '测试中…（每个启用的 key 各发一次请求，Agent 可能需要几十秒）';
       try {
-        const res = await api('/api/configs/model-test', { method: 'POST', body: { name: isNew ? '' : name, body: content.read() } });
+        const res = await api('/api/configs/model-test', {
+          method: 'POST', body: { name: isNew ? '' : name, body: content.read() },
+        });
         result.className = 'small';
         result.replaceChildren(...res.results.map((r) => h('div', { class: r.ok ? 'ok-text' : 'bad-text' },
           `${r.key}：${r.ok ? `可用，${r.seconds}s，回复：${r.reply}` : `不可用（${r.seconds}s）：${r.error}`}`)),
@@ -371,7 +437,9 @@ export async function render(view) {
     const save = async () => {
       const target = nameInput.value.trim();
       try {
-        const res = await api(`/api/configs/${currentKind}/${encodeURIComponent(target)}`, { method: 'PUT', body: { body: content.read(), note: note.value } });
+        const res = await api(`/api/configs/${currentKind}/${encodeURIComponent(target)}`, {
+          method: 'PUT', body: { body: content.read(), note: note.value },
+        });
         toast(`已保存（配置版本 #${res.revision}）`);
         await loadList(target);
         open(target);
@@ -379,17 +447,22 @@ export async function render(view) {
     };
     const remove = async () => {
       if (!confirm(`删除${TITLES[currentKind]} ${name}？已完成的扫描任务不受影响。`)) return;
-      try { await api(`/api/configs/${currentKind}/${encodeURIComponent(name)}`, { method: 'DELETE' }); await loadList(); } catch (err) { toast(err.message, true); }
+      try {
+        await api(`/api/configs/${currentKind}/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        await loadList();
+      } catch (err) { toast(err.message, true); }
     };
     editor.replaceChildren(
       h('div', { class: 'form' }, h('div', { class: 'field' },
-        h('div', { class: 'field-label' }, '名称', h('span', { class: 'req' }, ' *')), h('div', { class: 'field-input' }, nameInput))),
+        h('div', { class: 'field-label' }, '名称', h('span', { class: 'req' }, ' *')),
+        h('div', { class: 'field-input' }, nameInput))),
       content.el,
       h('div', { class: 'row actions' },
         !readonly && h('button', { class: 'primary', onclick: save }, '保存'),
         !readonly && currentKind === 'topic' && note,
         currentKind === 'topic' && h('button', { onclick: () => exportRules(nameInput.value.trim(), content) }, '导出规则'),
-        !readonly && currentKind === 'topic' && h('button', { onclick: () => importRules(nameInput.value.trim() || name, isNew, content, meta) }, '导入规则'),
+        !readonly && currentKind === 'topic'
+          && h('button', { onclick: () => importRules(nameInput.value.trim() || name, isNew, content) }, '导入规则'),
         !readonly && currentKind === 'model' && h('button', { onclick: test }, '测试连接'),
         !readonly && !isNew && h('button', { class: 'danger', onclick: remove }, '删除'),
         meta && (typeof meta === 'string' ? h('span', { class: 'muted small' }, meta) : meta)),
@@ -409,8 +482,11 @@ export async function render(view) {
   }
 
   // 规则导入：粘贴或选择文件 → 解析预览（格式不对可用 L2 模型修正）→ 合并进表单（同 id 覆盖，新的追加），保存后生效
-  function importRules(name, isNew, content, meta) {
-    const text = h('textarea', { rows: 12, class: 'code', placeholder: '粘贴 JSON / YAML：{"l1_rules": [...], "l2_rules": [...], "level_rules": [...]}，或规则列表' });
+  function importRules(name, isNew, content) {
+    const text = h('textarea', {
+      rows: 12, class: 'code',
+      placeholder: '粘贴 JSON / YAML：{"l1_rules": [...], "l2_rules": [...], "level_rules": [...]}，或规则列表',
+    });
     const file = h('input', { type: 'file', accept: '.json,.yaml,.yml,.txt' });
     file.addEventListener('change', async () => { if (file.files[0]) text.value = await file.files[0].text(); });
     const repair = h('input', { type: 'checkbox', checked: true });
@@ -419,22 +495,32 @@ export async function render(view) {
     const KIND_TITLES = { l1_rules: 'L1 规则', l2_rules: 'L2 规则', level_rules: '分级规则' };
     const parse = async (event) => {
       event.target.disabled = true;
-      preview.replaceChildren(h('p', { class: 'muted small' }, repair.checked ? '解析中…（格式不对时会调用模型修正，可能需要几十秒）' : '解析中…'));
+      preview.replaceChildren(h('p', { class: 'muted small' },
+        repair.checked ? '解析中…（格式不对时会调用模型修正，可能需要几十秒）' : '解析中…'));
       try {
-        const res = await api('/api/configs/topic-rules/import', { method: 'POST', body: { text: text.value, current: content.read(), repair: repair.checked } });
+        const res = await api('/api/configs/topic-rules/import', {
+          method: 'POST', body: { text: text.value, current: content.read(), repair: repair.checked },
+        });
         parsed = res.rules;
-        const total = Object.values(res.rules).reduce((n, list) => n + list.length, 0);
+        const total = Object.values(res.rules).reduce((n, rules) => n + rules.length, 0);
+        const change = (ids, cls, label) => ids.length > 0 && h('div', { class: 'small' },
+          h('span', { class: `badge ${cls}` }, `${label} ${ids.length}`), ' ', ids.join('、'));
+        const kinds = Object.entries(res.diff).filter(([kind]) => res.rules[kind].length);
         preview.replaceChildren(...[
           res.repaired && h('div', { class: 'notice' }, '原内容格式不对，已由 L2 模型改写成正确格式，请核对下面的规则后再合并。'),
-          res.errors.length > 0 && h('div', { class: 'bad-text small' }, h('b', {}, `${res.errors.length} 处无法导入（这些规则会被跳过）：`),
+          res.errors.length > 0 && h('div', { class: 'bad-text small' },
+            h('b', {}, `${res.errors.length} 处无法导入（这些规则会被跳过）：`),
             h('ul', {}, res.errors.slice(0, 20).map((e) => h('li', {}, e)))),
-          h('div', { class: 'import-diff' }, Object.entries(res.diff).filter(([kind]) => res.rules[kind].length).map(([kind, d]) => h('div', {},
+          h('div', { class: 'import-diff' }, kinds.map(([kind, d]) => h('div', {},
             h('b', {}, `${KIND_TITLES[kind]} ${res.rules[kind].length} 条`),
-            d.added.length > 0 && h('div', { class: 'small' }, h('span', { class: 'badge ok' }, `新增 ${d.added.length}`), ' ', d.added.join('、')),
-            d.updated.length > 0 && h('div', { class: 'small' }, h('span', { class: 'badge warn' }, `更新 ${d.updated.length}`), ' ', d.updated.join('、')),
+            change(d.added, 'ok', '新增'),
+            change(d.updated, 'warn', '更新'),
             d.unchanged.length > 0 && h('div', { class: 'small muted' }, `不变 ${d.unchanged.length} 条`)))),
-          total ? h('details', { class: 'evidence' }, h('summary', {}, '查看解析后的规则'),
-            h('pre', { class: 'code small' }, JSON.stringify(res.rules, null, 2))) : h('p', { class: 'muted' }, '没有可导入的规则')].filter(Boolean));
+          total
+            ? h('details', { class: 'evidence' }, h('summary', {}, '查看解析后的规则'),
+              h('pre', { class: 'code small' }, JSON.stringify(res.rules, null, 2)))
+            : h('p', { class: 'muted' }, '没有可导入的规则'),
+        ].filter(Boolean));
       } catch (err) {
         parsed = null;
         preview.replaceChildren(h('div', { class: 'bad-text small' }, err.message));
@@ -445,11 +531,15 @@ export async function render(view) {
       text, h('div', {}, h('button', { type: 'button', onclick: parse }, '解析预览')), preview), [
       ['取消', (close) => close()],
       ['合并到表单', (close) => {
-        if (!parsed || !Object.values(parsed).some((list) => list.length)) { toast('请先解析出可导入的规则', true); return; }
+        if (!parsed || !Object.values(parsed).some((rules) => rules.length)) { toast('请先解析出可导入的规则', true); return; }
         const body = content.read();
-        for (const [kind, list] of Object.entries(parsed)) {
-          const incoming = new Map(list.map((r) => [r.id, r]));
-          const kept = (body[kind] || []).map((r) => { const next = incoming.get(r.id); incoming.delete(r.id); return next || r; });
+        for (const [kind, rules] of Object.entries(parsed)) {
+          const incoming = new Map(rules.map((r) => [r.id, r]));
+          const kept = (body[kind] || []).map((r) => {
+            const next = incoming.get(r.id);
+            incoming.delete(r.id);
+            return next || r;
+          });
           body[kind] = [...kept, ...incoming.values()];
         }
         close();
@@ -464,7 +554,8 @@ export async function render(view) {
     let body = {};
     if (currentKind === 'topic' && topicNames.length) {
       const base = (await api(`/api/configs/topic/${encodeURIComponent(topicNames[0])}`)).body;
-      body = { languages: base.languages, reject_reasons: base.reject_reasons, prompts: base.prompts, attrs: base.attrs };
+      const { languages, reject_reasons, prompts, attrs } = base;
+      body = { languages, reject_reasons, prompts, attrs };
     }
     show('', body, true);
   }
@@ -476,8 +567,14 @@ export async function render(view) {
     let meta = `配置版本 #${doc.revision} · ${doc.author}${doc.note ? ` · ${doc.note}` : ''}`;
     if (currentKind === 'topic') {
       const versions = await api(`${path}/versions`);
-      const picker = h('select', { class: 'small-btn', onchange: () => open(name, Number(picker.value) === versions[0].revision ? null : Number(picker.value)) },
-        versions.map((v, i) => h('option', { value: v.revision }, `#${v.revision}${i === 0 ? '（最新）' : ''}${v.note ? ' ' + v.note : ''} · L1 ${v.l1} / L2 ${v.l2} · ${v.author}`)));
+      const label = (v, i) => `#${v.revision}${i === 0 ? '（最新）' : ''}${v.note ? ' ' + v.note : ''}`
+        + ` · L1 ${v.l1} / L2 ${v.l2} · ${v.author}`;
+      const choose = () => {
+        const chosen = Number(picker.value);
+        open(name, chosen === versions[0].revision ? null : chosen);
+      };
+      const picker = h('select', { class: 'small-btn', onchange: choose },
+        versions.map((v, i) => h('option', { value: v.revision }, label(v, i))));
       picker.value = doc.revision;
       meta = h('span', { class: 'row' }, h('span', { class: 'muted small' }, '版本'), picker,
         revision ? h('span', { class: 'small warn-text' }, '正在查看历史版本，保存后成为最新版本') : '');
@@ -496,6 +593,8 @@ export async function render(view) {
     },
   }, title)));
 
-  view.append(pageHead('配置中心', '代码仓、检查主题（规则与提示词）、模型与网关。每次保存生成新的配置版本，已有任务按创建时的版本执行。'), tabs, help, h('div', { class: 'layout' }, h('div', { class: 'card' }, list), editor));
+  view.append(
+    pageHead('配置中心', '代码仓、检查主题（规则与提示词）、模型与网关。每次保存生成新的配置版本，已有任务按创建时的版本执行。'),
+    tabs, help, h('div', { class: 'layout' }, h('div', { class: 'card' }, list), editor));
   await loadList();
 }

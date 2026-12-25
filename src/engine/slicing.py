@@ -16,7 +16,6 @@ from ..model.config import ResolvedRules
 from ..util.lang import Language, for_file
 from .context import Context, Slice, Stage, StageSkipped
 
-
 MAX_FILE_BYTES = 1_000_000     # 超过的文件不送 L2（多为生成代码）
 STRATEGY_TITLES = {"file": "整文件", "split": "大文件拆分", "methods": "按方法组", "merge": "小文件合并"}
 

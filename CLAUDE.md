@@ -15,6 +15,7 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 ./run.sh run          # 前台运行：下载缺少的依赖后启动；首次启动生成 config/config.json
 ./run.sh setup        # 只下载依赖并列出版本
 ./run.sh test -q      # 运行测试；test/test_tools.py 会真实运行 L1 工具
+./run.sh lint         # 检查 Python 代码格式（ruff，规则在 pyproject.toml）
 ```
 
 - `tools/`（不入库）：uv、Python（uv 管理）、JDK 17、Maven、PMD、SpotBugs，
@@ -73,6 +74,10 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 - L1 与 L2 规则通过 `category` 对齐，去重指纹 = 主题 + 类别 + 文件 + 方法 + 主题指定的 attrs 字段。
 - 配置每次保存都追加新版本，任务记录创建时的配置版本，全程使用该版本的快照。
 - 接口权限：`CurrentUser` 需要登录，`AdminUser` 需要管理员。依赖版本全部 `==` 固定；注释、文档、提交信息用中文。
+- 代码格式：Python 与 JS 每行不超过 120 字符，Python 提交前 `./run.sh lint` 无告警；导入放文件开头（测试也一样）。
+  前端不引入构建工具和格式化依赖；一个语句写不下时按参数折行，不在一行里写多条语句。
+- 测试按被测部分分文件：test_api（接口）、test_pipeline（流水线，假模型）、test_engine（引擎单元）、
+  test_util（公共实现）、test_tools（真实运行 L1 工具）；多个文件共用的数据放 conftest.py。
 
 ## 目标与统计
 
@@ -89,8 +94,8 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 - 模型全局共用，不按代码仓绑定。同一层有多个时（`ModelPool.call`）：按优先级（数字小的优先，同级按名称）
   选并发没满的，满了溢出到下一个；调用失败换下一个；连续失败 2 次的冷却 5 分钟（状态只在内存中）。
 - 配置中心可“测试连接”（`Runtime.probe_model`），用表单当前内容发一条最简单的请求。
-- codex / opencode 用系统安装的；`use_tools()` 会把 ~/.opencode/bin、~/.local/bin 加到 PATH 末尾，
-  这样服务不从交互式 shell 启动也能找到。
+- codex / opencode 用系统安装的；`use_tools()` 会把 ~/.opencode/bin、~/.local/bin、npm 全局目录、
+  nvm 的 node 目录加到 PATH 末尾，这样服务不从交互式 shell 启动也能找到。
 - 每次调用的 token 与耗时写入 model_calls，供任务详情和 L4 统计。
 
 ## 待实现

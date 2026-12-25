@@ -19,7 +19,6 @@ from ..util import git
 from ..util.lang import for_file
 from .context import Context, Stage
 
-
 MAX_CALLERS = 50
 MAX_CALLER_SCAN_BYTES = 1_000_000
 

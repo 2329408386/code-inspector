@@ -8,7 +8,6 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import asdict, dataclass
 
-
 # ---------------------------------------------------------------- 阶段统计
 # 目标：L1、L2 尽量多发现（看各层发现数和独有贡献），L3 尽量拦截非问题（看拦截率、交给用户的准确率、误拦截率）。
 
@@ -186,7 +185,8 @@ def l3_accuracy(issues: list[dict]) -> float | None:
     return sum(expected[i["verdict"]] == i["review_decision"] for i in judged) / len(judged)
 
 
-# ---------------------------------------------------------------- L4 建议（基于一次评测的运行记录和人工结论，按层、按规则）
+# ---------------------------------------------------------------- L4 建议
+# 基于一次评测的运行记录和人工结论，按层、按规则给出改进建议
 
 MIN_REVIEWED = 5               # 规则至少有多少条人工结论才给出有效率判断
 LOW_RATE = 0.3
@@ -310,8 +310,8 @@ def _l3_advice(issues: list[dict]) -> list[Advice]:
     missed = [i for i in issues if i.get("verdict") == "invalid" and i.get("review_decision") == "confirmed"]
     false_valid = [i for i in issues if i.get("verdict") == "valid" and i.get("review_decision") == "rejected"]
     if missed:
-        advice.append(Advice("warn", "L3", f"L3 把 {len(missed)} 个人工确认的问题判为无效（误杀）：收紧“无效”的判定条件，"
-                                           "要求必须找到具体的保护代码才能判无效。"))
+        advice.append(Advice("warn", "L3", f"L3 把 {len(missed)} 个人工确认的问题判为无效（误杀）："
+                                           "收紧“无效”的判定条件，要求必须找到具体的保护代码才能判无效。"))
     if false_valid:
         top = Counter(i.get("review_reason") or "其他" for i in false_valid).most_common(1)[0][0]
         advice.append(Advice("info", "L3", f"L3 把 {len(false_valid)} 个被驳回的问题判为有效，驳回原因多为“{top}”："

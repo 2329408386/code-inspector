@@ -24,8 +24,8 @@ async function showIssues(params, title) {
       ['C1', 'C2', 'C3', 'C4'].includes(i.group) ? badge(i.group) : h('span', { class: 'badge' }, 'L3 拦截'),
       i.review_decision && h('span', { class: `badge ${i.review_decision}` }, decision[i.review_decision]),
       h('b', {}, i.title)),
-    h('div', { class: 'small muted' }, h('a', { href: `#/task/${i.task_id}` }, `${i.file}:${i.line}`), i.method ? ` · ${i.method}` : '',
-      ` · ${i.sources.join(' + ')}`),
+    h('div', { class: 'small muted' }, h('a', { href: `#/task/${i.task_id}` }, `${i.file}:${i.line}`),
+      i.method ? ` · ${i.method}` : '', ` · ${i.sources.join(' + ')}`),
     i.verdict_reason && h('div', { class: 'small drill-reason' }, i.verdict_reason),
     i.review_comment && h('div', { class: 'small drill-reason' }, `人工理由：${i.review_comment}`))))
     : h('div', { class: 'empty' }, '没有问题'));
@@ -34,7 +34,8 @@ async function showIssues(params, title) {
 function stackedBar(rule, max, drill) {
   const bar = h('div', { class: 'stack', style: `width:${Math.max(4, (rule.hits / max) * 100)}%` });
   OUTCOMES.filter((o) => rule[o.key]).forEach((o) => bar.append(h('button', {
-    type: 'button', class: 'seg', style: `flex:${rule[o.key]};background:${o.color}`, title: `${o.name}：${rule[o.key]}（点击查看）`,
+    type: 'button', class: 'seg', style: `flex:${rule[o.key]};background:${o.color}`,
+    title: `${o.name}：${rule[o.key]}（点击查看）`,
     onclick: () => drill({ group: o.key }, `${rule.rule_id} · ${o.name}`),
   })));
   return bar;
@@ -46,14 +47,24 @@ export function ruleBoard(rules, filter) {
   const body = h('div', {});
   const chips = [['', '全部'], ['l1', 'L1 工具'], ['l2', 'L2 LLM']].map(([value, text]) => h('button', {
     type: 'button', class: 'chip', onclick: () => { view.layer = value; draw(); } }, text));
-  const sort = h('select', { onchange: () => { view.sort = sort.value; draw(); } }, SORTS.map(([v, t]) => h('option', { value: v }, `按${t}排序`)));
-  const search = h('input', { placeholder: '搜索规则', oninput: () => { view.query = search.value.trim().toLowerCase(); draw(); } });
+  const sort = h('select', { onchange: () => { view.sort = sort.value; draw(); } },
+    SORTS.map(([v, t]) => h('option', { value: v }, `按${t}排序`)));
+  const search = h('input', {
+    placeholder: '搜索规则', oninput: () => { view.query = search.value.trim().toLowerCase(); draw(); },
+  });
   const drill = (params, title) => showIssues({ ...filter, ...params }, title).catch(() => {});
-  const num = (rule, value, params, title) => (value ? h('button', { type: 'button', class: 'num-link', onclick: () => drill({ rule: rule.rule_id, ...params }, `${rule.rule_id} · ${title}`) }, value) : h('span', { class: 'muted' }, '0'));
+  const num = (rule, value, params, title) => (value
+    ? h('button', {
+      type: 'button', class: 'num-link',
+      onclick: () => drill({ rule: rule.rule_id, ...params }, `${rule.rule_id} · ${title}`),
+    }, value)
+    : h('span', { class: 'muted' }, '0'));
 
   function draw() {
     chips.forEach((c, i) => c.classList.toggle('active', ['', 'l1', 'l2'][i] === view.layer));
-    const rows = rules.filter((r) => (!view.layer || r.layer === view.layer) && (!view.query || r.rule_id.toLowerCase().includes(view.query)))
+    const visible = (r) => (!view.layer || r.layer === view.layer)
+      && (!view.query || r.rule_id.toLowerCase().includes(view.query));
+    const rows = rules.filter(visible)
       .sort((a, b) => (b[view.sort] ?? -1) - (a[view.sort] ?? -1) || b.hits - a.hits);
     const max = Math.max(1, ...rows.map((r) => r.hits));
     const shown = view.all || view.query ? rows : rows.slice(0, TOP);
@@ -64,10 +75,14 @@ export function ruleBoard(rules, filter) {
       h('div', { class: 'rb-row rb-head' }, h('span', {}, '规则'), h('span', {}, '命中与去向'), h('span', {}, '命中'),
         h('span', {}, 'C1 + C2'), h('span', {}, '拦截率'), h('span', {}, '确认 / 驳回'), h('span', {}, '准确率')),
       shown.map((r) => h('div', { class: 'rb-row' },
-        h('span', { class: 'rb-name' }, h('span', { class: `layer-tag ${r.layer}` }, r.layer.toUpperCase()), h('code', { title: r.rule_id }, r.rule_id)),
+        h('span', { class: 'rb-name' },
+          h('span', { class: `layer-tag ${r.layer}` }, r.layer.toUpperCase()),
+          h('code', { title: r.rule_id }, r.rule_id)),
         h('span', { class: 'rb-bar' }, stackedBar(r, max, (p, t) => drill({ rule: r.rule_id, ...p }, t))),
         num(r, r.hits, {}, '全部命中'),
-        h('span', {}, num(r, r.C1, { group: 'C1' }, 'C1'), h('span', { class: 'muted' }, ' + '), num(r, r.C2, { group: 'C2' }, 'C2')),
+        h('span', {},
+          num(r, r.C1, { group: 'C1' }, 'C1'), h('span', { class: 'muted' }, ' + '),
+          num(r, r.C2, { group: 'C2' }, 'C2')),
         h('span', {}, pct(r.intercept_rate)),
         h('span', {}, num(r, r.confirmed, { decision: 'confirmed' }, '人工确认'), h('span', { class: 'muted' }, ' / '),
           num(r, r.rejected, { decision: 'rejected' }, '人工驳回')),
@@ -95,13 +110,15 @@ const METRICS = [
 ];
 
 function meter(value, best) {
-  return h('div', { class: `meter${best ? ' best' : ''}` }, h('span', { class: 'meter-track' }, h('i', { style: `width:${value * 100}%` })),
+  return h('div', { class: `meter${best ? ' best' : ''}` },
+    h('span', { class: 'meter-track' }, h('i', { style: `width:${value * 100}%` })),
     h('b', {}, pct(value)));
 }
 
 export function compareBoard(filter) {
   const body = h('div', { class: 'empty' }, '加载中…');
-  const chips = DIMENSIONS.map(([value, text]) => h('button', { type: 'button', class: 'chip', onclick: () => load(value) }, text));
+  const chips = DIMENSIONS.map(([value, text]) =>
+    h('button', { type: 'button', class: 'chip', onclick: () => load(value) }, text));
   async function load(dimension) {
     chips.forEach((c, i) => c.classList.toggle('active', DIMENSIONS[i][0] === dimension));
     const groups = await api(`/api/stats/compare?${new URLSearchParams({ ...filter, dimension, limit: 100 })}`);
@@ -112,7 +129,8 @@ export function compareBoard(filter) {
     }));
     body.replaceChildren(groups.length ? h('div', { class: 'table-scroll' }, table([
       [DIMENSIONS.find(([v]) => v === dimension)[1], (g) => h('b', {}, g.label)],
-      ['扫描', (g) => h('span', {}, g.tasks, g.batches ? h('span', { class: 'muted small' }, `（评测 ${g.batches} 批）`) : '')],
+      ['扫描', (g) => h('span', {}, g.tasks,
+        g.batches ? h('span', { class: 'muted small' }, `（评测 ${g.batches} 批）`) : '')],
       ...METRICS.map((m) => [h('span', { title: m.note }, m.name), (g) => {
         const v = g[m.key];
         if (v == null) return h('span', { class: 'muted' }, '-');

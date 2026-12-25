@@ -13,7 +13,9 @@ function renderLogin(view) {
     onsubmit: async (event) => {
       event.preventDefault();
       try {
-        const res = await api('/api/auth/login', { method: 'POST', body: { username: username.value, password: password.value } });
+        const res = await api('/api/auth/login', {
+          method: 'POST', body: { username: username.value, password: password.value },
+        });
         localStorage.setItem('token', res.token);
         state.user = res.user;
         renderHeader();
@@ -36,7 +38,17 @@ function renderLogin(view) {
 async function renderUsers(view) {
   const users = await api('/api/users');
   const refresh = () => { view.replaceChildren(); renderUsers(view); };
-  const update = (name, body) => api(`/api/users/${encodeURIComponent(name)}`, { method: 'PUT', body }).then(refresh).catch((e) => toast(e.message, true));
+  const resetPassword = (u) => {
+    const password = prompt('新密码（至少 8 位）');
+    if (password) update(u.username, { password });
+  };
+  const userActions = (u) => h('div', { class: 'row' },
+    h('button', { onclick: () => update(u.username, { role: u.role === 'admin' ? 'user' : 'admin' }) },
+      u.role === 'admin' ? '设为普通用户' : '设为管理员'),
+    h('button', { onclick: () => update(u.username, { disabled: !u.disabled }) }, u.disabled ? '启用' : '停用'),
+    h('button', { onclick: () => resetPassword(u) }, '重置密码'));
+  const update = (name, body) => api(`/api/users/${encodeURIComponent(name)}`, { method: 'PUT', body })
+    .then(refresh).catch((e) => toast(e.message, true));
 
   const username = h('input', { placeholder: '账号' });
   const password = h('input', { type: 'password', placeholder: '初始密码（至少 8 位）' });
@@ -49,7 +61,9 @@ async function renderUsers(view) {
       onsubmit: async (event) => {
         event.preventDefault();
         try {
-          await api('/api/users', { method: 'POST', body: { username: username.value.trim(), password: password.value, role: role.value } });
+          await api('/api/users', {
+            method: 'POST', body: { username: username.value.trim(), password: password.value, role: role.value },
+          });
           refresh();
         } catch (err) { toast(err.message, true); }
       },
@@ -59,10 +73,7 @@ async function renderUsers(view) {
       ['角色', (u) => (u.role === 'admin' ? '管理员' : '普通用户')],
       ['状态', (u) => (u.disabled ? '已停用' : '正常')],
       ['创建时间', (u) => fmtTime(u.created_at)],
-      ['操作', (u) => (u.username === state.user.username ? h('span', { class: 'muted' }, '当前账号') : h('div', { class: 'row' },
-        h('button', { onclick: () => update(u.username, { role: u.role === 'admin' ? 'user' : 'admin' }) }, u.role === 'admin' ? '设为普通用户' : '设为管理员'),
-        h('button', { onclick: () => update(u.username, { disabled: !u.disabled }) }, u.disabled ? '启用' : '停用'),
-        h('button', { onclick: () => { const p = prompt('新密码（至少 8 位）'); if (p) update(u.username, { password: p }); } }, '重置密码')))],
+      ['操作', (u) => (u.username === state.user.username ? h('span', { class: 'muted' }, '当前账号') : userActions(u))],
     ], users), { flush: true }));
 }
 
@@ -86,7 +97,8 @@ function renderHeader() {
   if (!state.user) return;
   who.append(
     h('span', { class: 'avatar' }, state.user.username.slice(0, 1).toUpperCase()),
-    h('span', {}, state.user.username, h('span', { class: 'muted' }, ` · ${state.user.role === 'admin' ? '管理员' : '用户'}`)),
+    h('span', {}, state.user.username,
+      h('span', { class: 'muted' }, ` · ${state.user.role === 'admin' ? '管理员' : '用户'}`)),
     h('button', {
       onclick: async () => {
         await api('/api/auth/logout', { method: 'POST' }).catch(() => {});

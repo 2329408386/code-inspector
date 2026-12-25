@@ -1,4 +1,6 @@
-"""部署配置：只有 config/config.json（端口、初始管理员、中间文件保留天数），用 pydantic 校验；调优常量放在使用它的模块顶部。
+"""部署配置：只有 config/config.json（端口、初始管理员、中间文件保留天数），用 pydantic 校验。
+
+调优常量不放这里，放在使用它的模块顶部。
 
 首次启动时 config.json 不存在，会从 config.example.json 复制一份，并生成随机的管理员密码。
 扫描工具都在项目内的 tools/ 目录（./run.sh 自动下载），use_tools() 把它们加入 PATH。

@@ -55,8 +55,8 @@ class Task(BaseModel):
     created_at: str
     # 源码依赖仓：[{url, branch, path, commit}]，新建时按代码仓配置（分支可临时修改），准备代码时填入实际 commit
     dependencies: list[dict[str, str]] = Field(default_factory=list)
-    # 跑哪些层：auto 按主题有没有对应规则决定；l1 / l2 只跑一层；both 两层都跑（L3 总是执行）
     name: str = ""                                    # 任务名称；未填时创建时自动生成
+    # 跑哪些层：auto 按主题有没有对应规则决定；l1 / l2 只跑一层；both 两层都跑（L3 总是执行）
     layers: Layers = "auto"
     # 参与的模型：层（l2 / l3）→ 模型名列表；某层不填表示该层所有模型都参与
     models: dict[str, list[str]] = Field(default_factory=dict)

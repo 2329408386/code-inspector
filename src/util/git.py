@@ -7,7 +7,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-TIMEOUT_SECONDS = 1800
+TIMEOUT_SECONDS = 1800        # 单条 git 命令的上限（大仓首次 clone 较慢）
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -25,6 +25,7 @@ def _git(*args: str, cwd: Path | None = None) -> str:
 
 
 def _lock(path: Path) -> threading.Lock:
+    """同一镜像的更新和 worktree 增删要串行，否则 git 会因锁文件冲突失败。"""
     with _locks_guard:
         return _locks.setdefault(str(path), threading.Lock())
 
@@ -34,6 +35,7 @@ def mirror_path(url: str, cache_dir: Path) -> Path:
 
 
 def ensure_mirror(url: str, cache_dir: Path) -> Path:
+    """确保 url 的裸镜像存在并更新到最新，返回镜像路径。"""
     mirror = mirror_path(url, cache_dir)
     with _lock(mirror):
         if mirror.exists():
@@ -45,6 +47,7 @@ def ensure_mirror(url: str, cache_dir: Path) -> Path:
 
 
 def resolve(mirror: Path, ref: str) -> str:
+    """分支名、标签或 commit 前缀 → 完整的 commit sha；不存在时抛 GitError。"""
     return _git("-C", str(mirror), "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
 
 
@@ -60,6 +63,7 @@ def tree_sizes(mirror: Path, sha: str) -> dict[str, int]:
 
 
 def ls_remote(url: str, branch: str) -> str:
+    """不 clone，直接查远端某分支的最新 commit。"""
     output = _git("ls-remote", url, f"refs/heads/{branch}").split()
     if not output:
         raise GitError(f"分支不存在：{branch}")
@@ -67,6 +71,7 @@ def ls_remote(url: str, branch: str) -> str:
 
 
 def add_worktree(mirror: Path, path: Path, sha: str) -> None:
+    """把 sha 检出到 path（游离 HEAD）；path 已存在时先删掉旧的。"""
     with _lock(mirror):
         if path.exists():
             remove_worktree(mirror, path, locked=True)
@@ -75,6 +80,7 @@ def add_worktree(mirror: Path, path: Path, sha: str) -> None:
 
 
 def remove_worktree(mirror: Path, path: Path, locked: bool = False) -> None:
+    """删除 worktree 并从镜像中注销；调用方已持有该镜像的锁时传 locked=True（锁不可重入）。"""
     def remove() -> None:
         try:
             _git("-C", str(mirror), "worktree", "remove", "--force", str(path))

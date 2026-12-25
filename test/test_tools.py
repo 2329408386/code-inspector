@@ -3,6 +3,7 @@
 工具由 ./run.sh setup 下载到 tools/，conftest 把它们加入 PATH。
 """
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -98,8 +99,6 @@ def run_tool(tool: str, project: Path, tmp_path: Path, build: str = "mvn -q -Dsk
 
 
 def maven_ready(project: Path) -> None:
-    import subprocess
-
     if not shutil.which("mvn"):
         pytest.skip("未安装 mvn")
     # 先编译一次，确认 Maven 可用并把插件下载到本地仓库
@@ -123,7 +122,6 @@ def test_pmd(project, tmp_path):
 
 def test_spotbugs(project, tmp_path):
     maven_ready(project)
-    import subprocess
 
     subprocess.run(["mvn", "-q", "-DskipTests", "compile"], cwd=project, check=True, timeout=600)
     found = run_tool("spotbugs", project, tmp_path)

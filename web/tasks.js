@@ -10,15 +10,18 @@ export const taskName = (t) => t.name || `${t.repo} ${fmtShort(t.created_at)}`;
 // 状态：排队中且定时未到的显示“定时 + 开始时间”
 export function statusBadge(task) {
   if (task.status === 'pending' && task.scheduled_at && new Date(task.scheduled_at) > new Date()) {
-    return h('span', { class: 'badge scheduled', title: `定时开始：${fmtTime(task.scheduled_at)}` }, `定时 ${fmtShort(task.scheduled_at)}`);
+    return h('span', { class: 'badge scheduled', title: `定时开始：${fmtTime(task.scheduled_at)}` },
+      `定时 ${fmtShort(task.scheduled_at)}`);
   }
   return badge(task.status);
 }
 
 // 列表的筛选与分页（模块级，返回列表页时保留）
 const query = { repo: '', status: '', kind: '', created_by: '', topic: '', page: 1, page_size: 20 };
+const FILTERS = ['repo', 'status', 'kind', 'created_by', 'topic'];
 const KINDS = [['', '全部类型'], ['full', '全量'], ['incremental', '增量'], ['eval', '评测']];
-const STATUSES = [['', '全部状态'], ['pending', '排队中 / 定时'], ['running', '执行中'], ['success', '成功'], ['failed', '失败'], ['cancelled', '已取消']];
+const STATUSES = [['', '全部状态'], ['pending', '排队中 / 定时'], ['running', '执行中'], ['success', '成功'],
+  ['failed', '失败'], ['cancelled', '已取消']];
 
 function select(options, key, onChange) {
   const el = h('select', {}, options.map(([v, text]) => h('option', { value: v }, text)));
@@ -47,7 +50,8 @@ const taskColumns = (refresh) => [
   ['状态', statusBadge],
   ['代码仓', (t) => h('b', {}, t.repo)],
   ['类型', (t) => (t.kind === 'incremental' ? `增量 → ${t.base_branch}` : t.eval_batch ? `评测 · 第 ${t.round} 轮` : '全量')],
-  ['分支 / commit', (t) => h('span', {}, t.branch, t.commit_sha ? h('code', { class: 'muted' }, ` @ ${t.commit_sha.slice(0, 8)}`) : '')],
+  ['分支 / commit', (t) => h('span', {}, t.branch,
+    t.commit_sha ? h('code', { class: 'muted' }, ` @ ${t.commit_sha.slice(0, 8)}`) : '')],
   ['检查主题', (t) => t.topics.join('、')],
   ['创建', (t) => h('span', { class: 'small muted' }, `${t.created_by} · ${fmtShort(t.created_at)}`)],
   ['', (t) => taskActions(t, refresh)],
@@ -67,7 +71,8 @@ export async function render(view) {
   view.append(
     pageHead('扫描任务', '全量或增量扫描代码仓：L1 工具、L2 LLM 尽量多发现，L3 Agent 拦截非问题，最后交给人确认。', form && form.toggle),
     form ? form.panel : '', kpis,
-    h('div', { class: 'section' }, h('div', { class: 'section-head' }, h('h3', {}, '任务列表'), h('span', { class: 'grow' }), filters),
+    h('div', { class: 'section' },
+      h('div', { class: 'section-head' }, h('h3', {}, '任务列表'), h('span', { class: 'grow' }), filters),
       h('div', { class: 'section-body flush' }, body), foot));
 
   async function load() {
@@ -81,14 +86,19 @@ export async function render(view) {
       kpi('执行中', s.running, `排队 ${s.queued}`, 'var(--info)'),
       kpi('定时等待', s.scheduled, s.next_scheduled ? `下一个 ${fmtShort(s.next_scheduled)}` : '没有定时任务', '#6a4ce2'),
       kpi('评测任务', s.evals, '同一 commit 重复执行，看稳定性'));
-    const active = ['repo', 'status', 'kind', 'created_by', 'topic'].some((k) => query[k]);
+    const active = FILTERS.some((k) => query[k]);
+    const clear = () => {
+      FILTERS.forEach((k) => { query[k] = ''; });
+      query.page = 1;
+      load();
+    };
     filters.replaceChildren(
       select([['', '全部代码仓'], ...repos.map((r) => [r.name, r.name])], 'repo', load),
       select(STATUSES, 'status', load),
       select(KINDS, 'kind', load),
       select([['', '全部创建人'], ...s.creators.map((c) => [c, c])], 'created_by', load),
       select([['', '全部主题'], ...topics.map((t) => [t.name, t.body.title || t.name])], 'topic', load),
-      active ? h('button', { class: 'link', onclick: () => { Object.assign(query, { repo: '', status: '', kind: '', created_by: '', topic: '', page: 1 }); load(); } }, '清除筛选') : '');
+      active ? h('button', { class: 'link', onclick: clear }, '清除筛选') : '');
     body.replaceChildren(table(taskColumns(load), data.items, active ? '没有符合条件的任务' : '还没有扫描任务'));
     foot.replaceChildren(data.total ? pager(data.total, load) : '');
   }
@@ -102,12 +112,20 @@ export function taskActions(task, done) {
     return h('button', { class: 'danger small-btn', onclick: async (e) => {
       e.preventDefault();
       if (!confirm('停止这个任务？执行中的任务会在当前步骤结束后停止。')) return;
-      try { await api(`/api/tasks/${task.id}/cancel`, { method: 'POST' }); toast('已请求停止'); done(); } catch (err) { toast(err.message, true); }
+      try {
+        await api(`/api/tasks/${task.id}/cancel`, { method: 'POST' });
+        toast('已请求停止');
+        done();
+      } catch (err) { toast(err.message, true); }
     } }, '停止');
   }
   return h('button', { class: 'danger small-btn', onclick: async (e) => {
     e.preventDefault();
     if (!confirm(`删除任务“${taskName(task)}”？问题列表和执行记录会一并删除（人工结论按问题保留）。`)) return;
-    try { await api(`/api/tasks/${task.id}`, { method: 'DELETE' }); toast('已删除'); done(true); } catch (err) { toast(err.message, true); }
+    try {
+      await api(`/api/tasks/${task.id}`, { method: 'DELETE' });
+      toast('已删除');
+      done(true);
+    } catch (err) { toast(err.message, true); }
   } }, '删除');
 }

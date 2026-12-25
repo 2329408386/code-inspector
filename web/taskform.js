@@ -2,7 +2,8 @@
 // 选代码仓后带出它的默认检查主题和目录，可临时修改；可勾选“夜间扫描”定时开始。
 import { api, fmtShort, h, lines, toast } from './lib.js';
 const pad = (n) => String(n).padStart(2, '0');
-const localValue = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const localValue = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  + `T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 // 下一个 weekday（0=周日；null 表示今天或明天）的 hour 点；已过去则顺延
 function nextAt(hour, weekday = null) {
@@ -18,7 +19,9 @@ function scheduleBox() {
   const enabled = h('input', { type: 'checkbox' });
   const at = h('input', { type: 'datetime-local', value: localValue(nextAt(21)) });
   const presets = [['今晚 21:00', () => nextAt(21)], ['周六 08:00', () => nextAt(8, 6)], ['周日 02:00', () => nextAt(2, 0)]];
-  const chips = presets.map(([text, when]) => h('button', { type: 'button', class: 'chip', onclick: () => { at.value = localValue(when()); mark(); } }, text));
+  const chips = presets.map(([text, when]) => h('button', {
+    type: 'button', class: 'chip', onclick: () => { at.value = localValue(when()); mark(); },
+  }, text));
   const mark = () => chips.forEach((c, i) => c.classList.toggle('active', at.value === localValue(presets[i][1]())));
   const detail = h('div', { class: 'schedule-detail', hidden: true }, at, h('div', { class: 'row' }, ...chips));
   enabled.addEventListener('change', () => { detail.hidden = !enabled.checked; mark(); });
@@ -36,16 +39,19 @@ function depsBranchBox() {
   let inputs = [];
   const fill = (dependencies = []) => {
     inputs = dependencies.map((d) => [d.path, h('input', { value: d.branch, placeholder: d.branch })]);
-    el.replaceChildren(inputs.length ? h('label', { class: 'tf-field' }, h('span', { class: 'tf-label' }, '依赖代码仓的分支（源码依赖，编译前检出；可临时修改）'),
+    el.replaceChildren(inputs.length ? h('label', { class: 'tf-field' },
+      h('span', { class: 'tf-label' }, '依赖代码仓的分支（源码依赖，编译前检出；可临时修改）'),
       h('div', { class: 'deps' }, dependencies.map((d, i) => h('div', { class: 'dep' },
         h('span', {}, h('b', {}, d.path), h('span', { class: 'muted small' }, ` ← ${d.url}`)), inputs[i][1])))) : '');
   };
   // 只提交填写了分支的依赖：path → 分支
-  const value = () => Object.fromEntries(inputs.map(([path, input]) => [path, input.value.trim()]).filter(([, b]) => b));
+  const value = () => Object.fromEntries(inputs.map(([path, input]) => [path, input.value.trim()])
+    .filter(([, branch]) => branch));
   return { el, fill, value, count: () => inputs.length };
 }
 
-export const LAYERS = [['auto', '自动', '按主题有没有对应规则决定'], ['both', 'L1 + L2'], ['l1', '只 L1', '只跑 L1 工具'], ['l2', '只 L2', '只跑 L2 LLM']];
+export const LAYERS = [['auto', '自动', '按主题有没有对应规则决定'], ['both', 'L1 + L2'],
+  ['l1', '只 L1', '只跑 L1 工具'], ['l2', '只 L2', '只跑 L2 LLM']];
 // 实测（6 个文件、各 3～4 轮）极简模式一致性和检出都最好，默认选它；问题数约为按规则的 1.8 倍，L3 复核量相应增加
 export const L2_STYLES = [
   ['free', '极简（推荐）', '不给规则，让模型自己找出主题范围内所有可能的问题；实测一致性和检出都最好，L3 复核量相应增加'],
@@ -80,23 +86,34 @@ function modelPicker(models) {
   };
 }
 
-const fmtDuration = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} 小时 ${Math.round((s % 3600) / 60)} 分` : s >= 60 ? `${Math.round(s / 60)} 分钟` : `${s} 秒`);
+const fmtDuration = (s) => {
+  if (s >= 3600) return `${Math.floor(s / 3600)} 小时 ${Math.round((s % 3600) / 60)} 分`;
+  return s >= 60 ? `${Math.round(s / 60)} 分钟` : `${s} 秒`;
+};
 
 // 检查主题：勾选 + 选版本（默认最新）
 function topicPicker(topics) {
   const items = topics.map((t) => {
     const box = h('input', { type: 'checkbox' });
     const version = h('select', { class: 'version', title: '主题版本' }, h('option', { value: '' }, '最新版本'));
-    api(`/api/configs/topic/${encodeURIComponent(t.name)}/versions`).then((list) => list.slice(1).forEach((v) => version.append(
-      h('option', { value: v.revision }, `#${v.revision}${v.note ? ' ' + v.note : ''} · L1 ${v.l1} / L2 ${v.l2} · ${fmtShort(v.created_at)}`)))).catch(() => {});
-    return { name: t.name, box, version, el: h('span', { class: 'topic-pick' }, h('label', { class: 'check' }, box, t.name), version) };
+    const label = (v) => `#${v.revision}${v.note ? ' ' + v.note : ''}`
+      + ` · L1 ${v.l1} / L2 ${v.l2} · ${fmtShort(v.created_at)}`;
+    api(`/api/configs/topic/${encodeURIComponent(t.name)}/versions`)
+      .then((list) => list.slice(1).forEach((v) => version.append(h('option', { value: v.revision }, label(v)))))
+      .catch(() => {});
+    const el = h('span', { class: 'topic-pick' }, h('label', { class: 'check' }, box, t.name), version);
+    return { name: t.name, box, version, el };
   });
   return {
     el: h('div', { class: 'checks' }, items.map((i) => i.el)),
     set: (names) => items.forEach((i) => { i.box.checked = names.includes(i.name); }),
     names: () => items.filter((i) => i.box.checked).map((i) => i.name),
-    revisions: () => Object.fromEntries(items.filter((i) => i.box.checked && i.version.value).map((i) => [i.name, Number(i.version.value)])),
-    onChange: (fn) => items.forEach((i) => { i.box.addEventListener('change', fn); i.version.addEventListener('change', fn); }),
+    revisions: () => Object.fromEntries(items.filter((i) => i.box.checked && i.version.value)
+      .map((i) => [i.name, Number(i.version.value)])),
+    onChange: (fn) => items.forEach((i) => {
+      i.box.addEventListener('change', fn);
+      i.version.addEventListener('change', fn);
+    }),
   };
 }
 
@@ -118,9 +135,11 @@ function estimateBox() {
         el.replaceChildren(
           h('div', { class: 'estimate-label' }, '预估耗时'),
           h('div', { class: 'estimate-total' }, `约 ${fmtDuration(r.total)}`),
-          h('div', { class: 'estimate-scope' }, `${r.files} 个源文件 · 约 ${r.lines.toLocaleString()} 行${r.slices ? ` · L2 ${r.slices} 片` : ''}`),
+          h('div', { class: 'estimate-scope' },
+            `${r.files} 个源文件 · 约 ${r.lines.toLocaleString()} 行${r.slices ? ` · L2 ${r.slices} 片` : ''}`),
           h('div', { class: 'estimate-bars' }, r.stages.map((x) => h('div', { class: 'estimate-row', title: x.note },
-            h('span', { class: 'estimate-name' }, x.title), h('span', { class: 'estimate-val' }, fmtDuration(x.seconds)),
+            h('span', { class: 'estimate-name' }, x.title),
+            h('span', { class: 'estimate-val' }, fmtDuration(x.seconds)),
             h('span', { class: 'estimate-bar' }, h('i', { style: `width:${Math.max(2, (x.seconds / max) * 100)}%` })),
             x.note && h('span', { class: 'estimate-note' }, x.note)))),
           h('div', { class: 'estimate-basis' }, r.basis));
@@ -145,7 +164,9 @@ function segmented(options, initial) {
     if (fire) listeners.forEach((fn) => fn(v));
   };
   set(current);
-  return { el: h('div', { class: 'seg-ctl' }, buttons), value: () => current, set, onChange: (fn) => listeners.push(fn) };
+  return {
+    el: h('div', { class: 'seg-ctl' }, buttons), value: () => current, set, onChange: (fn) => listeners.push(fn),
+  };
 }
 
 // 选项卡片：大一点的单选，每项有标题和一句说明
@@ -154,7 +175,8 @@ function choiceCards(options, initial) {
   const listeners = [];
   const cards = options.map(([v, title, desc]) => {
     const c = h('button', { type: 'button', class: 'choice', onclick: () => set(v, true) },
-      h('span', { class: 'choice-title' }, h('i', { class: 'radio' }), title), h('span', { class: 'choice-desc' }, desc));
+      h('span', { class: 'choice-title' }, h('i', { class: 'radio' }), title),
+      h('span', { class: 'choice-desc' }, desc));
     c.dataset.value = v;
     return c;
   });
@@ -169,17 +191,21 @@ function choiceCards(options, initial) {
 
 // 表单分组：编号 + 标题 + 一句说明
 const group = (no, title, sub, ...children) => h('div', { class: 'tf-group' },
-  h('div', { class: 'tf-group-head' }, h('span', { class: 'tf-no' }, no), h('b', {}, title), sub && h('span', { class: 'muted small' }, sub)),
+  h('div', { class: 'tf-group-head' },
+    h('span', { class: 'tf-no' }, no), h('b', {}, title), sub && h('span', { class: 'muted small' }, sub)),
   h('div', { class: 'tf-grid' }, children));
 const field = (label, control, { wide = false, hint = null, hidden = false } = {}) =>
-  h('label', { class: wide ? 'tf-field tf-wide' : 'tf-field', hidden }, h('span', { class: 'tf-label' }, label), control, hint);
+  h('label', { class: wide ? 'tf-field tf-wide' : 'tf-field', hidden },
+    h('span', { class: 'tf-label' }, label), control, hint);
 
 const PASSES = [[1, '1 次'], [2, '2 次'], [3, '3 次'], [4, '4 次'], [5, '5 次']];
 
 export async function taskForm(onSubmit, { withRounds = false } = {}) {
-  const [repos, topics, models] = await Promise.all([api('/api/configs/repo'), api('/api/configs/topic'), api('/api/configs/model')]);
+  const [repos, topics, models] = await Promise.all(
+    ['repo', 'topic', 'model'].map((type) => api(`/api/configs/${type}`)));
   if (!repos.length) {
-    return h('div', { class: 'card' }, h('p', { class: 'muted' }, '还没有代码仓，请先到', h('a', { href: '#/configs' }, '配置中心'), '添加。'));
+    return h('div', { class: 'card' },
+      h('p', { class: 'muted' }, '还没有代码仓，请先到', h('a', { href: '#/configs' }, '配置中心'), '添加。'));
   }
   const name = h('input', { placeholder: '留空自动生成：代码仓 类型 时间', maxlength: 100 });
   const repo = h('select', {}, repos.map((r) => h('option', { value: r.name }, r.name)));
@@ -207,19 +233,21 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const advancedNote = h('span', { class: 'muted small' });
 
   const collect = () => ({
-    kind: withRounds ? 'full' : kind.value(), repo: repo.value, branch: branch.value.trim(), commit_sha: commit.value.trim(),
-    base_branch: base.value.trim(), include: lines(include.value), exclude: lines(exclude.value),
-    topics: picker.names(), topic_revisions: picker.revisions(), layers: layers.value(), l2_style: l2Style.value(),
-    l2_passes: Number(passes.value()), l3_batch: Number(l3Batch.value()), slicing: { strategy: slicing.value, max_lines: Number(maxLines.value) || 0 },
-    scheduled_at: schedule.value(), dependency_branches: deps.value(), name: name.value.trim(), models: modelsBox.value(),
+    kind: withRounds ? 'full' : kind.value(), repo: repo.value, name: name.value.trim(),
+    branch: branch.value.trim(), commit_sha: commit.value.trim(), base_branch: base.value.trim(),
+    include: lines(include.value), exclude: lines(exclude.value),
+    topics: picker.names(), topic_revisions: picker.revisions(), layers: layers.value(),
+    l2_style: l2Style.value(), l2_passes: Number(passes.value()), l3_batch: Number(l3Batch.value()),
+    slicing: { strategy: slicing.value, max_lines: Number(maxLines.value) || 0 },
+    scheduled_at: schedule.value(), dependency_branches: deps.value(), models: modelsBox.value(),
     ...(withRounds ? { rounds: Number(rounds.value) } : {}),
   });
   // 高级选项折叠时，在标题旁给出当前取值的摘要
   const summarize = () => {
     const chosen = modelsBox.value();
-    const parts = [`切片：${SLICINGS.find(([v]) => v === slicing.value)[1].replace('（默认）', '')}`,
-      `模型：${Object.keys(chosen).length ? Object.entries(chosen).map(([l, n]) => `${l.toUpperCase()} ${n.length} 个`).join('、') : '全部'}`];
-    parts.push(`L3 每批 ${l3Batch.value()} 个`);
+    const strategy = SLICINGS.find(([v]) => v === slicing.value)[1].replace('（默认）', '');
+    const picked = Object.entries(chosen).map(([layer, names]) => `${layer.toUpperCase()} ${names.length} 个`).join('、');
+    const parts = [`切片：${strategy}`, `模型：${picked || '全部'}`, `L3 每批 ${l3Batch.value()} 个`];
     if (deps.count()) parts.push(`依赖仓 ${deps.count()} 个`);
     advancedNote.textContent = parts.join(' · ');
   };
@@ -252,7 +280,9 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     group('1', '代码', '未填写的项使用代码仓的默认配置',
       field('任务名称', name, { wide: true }),
       field('代码仓', repo),
-      withRounds ? field('轮数', rounds, { hint: h('div', { class: 'hint' }, '同一 commit 重复执行，看一致性') }) : field('类型', kind.el),
+      withRounds
+        ? field('轮数', rounds, { hint: h('div', { class: 'hint' }, '同一 commit 重复执行，看一致性') })
+        : field('类型', kind.el),
       field('分支', branch),
       field('commit', commit),
       !withRounds && baseField),
@@ -268,7 +298,8 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
       h('summary', {}, h('span', { class: 'tf-no' }, '+'), h('b', {}, '高级选项'), advancedNote),
       h('div', { class: 'tf-grid' },
         field('L2 切片策略', h('div', { class: 'row' }, slicing, maxLines), { wide: true, hint: slicingHelp }),
-        field('L3 每批问题数', l3Batch.el, { wide: true, hint: h('div', { class: 'hint' }, '一次 Agent 会话判别同一文件的几个问题；越少单次越快、越不容易超时，会话数越多') }),
+        field('L3 每批问题数', l3Batch.el, { wide: true,
+          hint: h('div', { class: 'hint' }, '一次 Agent 会话判别同一文件的几个问题；越少单次越快、越不容易超时，会话数越多') }),
         field('参与的模型（选中的全部参与并发）', modelsBox.el, { wide: true }),
         deps.el)));
 
@@ -295,7 +326,12 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
 }
 
 export function createPanel(title, form) {
-  const panel = h('div', { class: 'section', hidden: true }, h('div', { class: 'section-head' }, h('h3', {}, title)), h('div', { class: 'section-body' }, form));
-  const toggle = h('button', { class: 'primary', onclick: () => { panel.hidden = !panel.hidden; toggle.textContent = panel.hidden ? `＋ ${title}` : '收起'; } }, `＋ ${title}`);
+  const panel = h('div', { class: 'section', hidden: true },
+    h('div', { class: 'section-head' }, h('h3', {}, title)), h('div', { class: 'section-body' }, form));
+  const flip = () => {
+    panel.hidden = !panel.hidden;
+    toggle.textContent = panel.hidden ? `＋ ${title}` : '收起';
+  };
+  const toggle = h('button', { class: 'primary', onclick: flip }, `＋ ${title}`);
   return { panel, toggle };
 }

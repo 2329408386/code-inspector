@@ -79,3 +79,30 @@ def git_repo(tmp_path: Path) -> Path:
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     subprocess.run(["git", *env, "-C", str(repo), "commit", "-qm", "init"], check=True)
     return repo
+
+
+# 多个测试共用的 Java 源码
+SOURCE = """package a;
+import java.util.*;
+
+/** 注释里的 { 不影响 */
+@Service
+public class A {
+    private final Map<String, String> m = new HashMap<>();
+    private final Runnable r = new Runnable() {
+        public void run() { System.out.println("}"); }
+    };
+    static { init(); }
+    @Override
+    public synchronized void put(String k, String v) throws Exception {
+        if (!m.containsKey(k)) {
+            m.put(k, v);
+        }
+        new Thread(() -> { m.clear(); }).start();
+    }
+    public A() { }
+    static class Inner {
+        void go() { }
+    }
+}
+"""

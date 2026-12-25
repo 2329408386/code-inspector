@@ -34,7 +34,9 @@ class ModelUnavailable(RuntimeError):
 
 
 class ModelTimeout(ModelUnavailable):
-    """Agent 一直在工作（执行过命令）但到时间没有给出结论：是任务太大，不是 key 的问题，所以不换 key 重跑、不计入冷却。"""
+    """Agent 一直在工作（执行过命令）但到时间没有给出结论。
+
+    是任务太大，不是 key 的问题，所以不换 key 重跑、不计入冷却。"""
 
 
 class ModelCancelled(RuntimeError):

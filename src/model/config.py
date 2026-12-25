@@ -5,9 +5,9 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from itertools import dropwhile
 from pathlib import PurePosixPath
-from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator

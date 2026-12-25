@@ -33,7 +33,8 @@ export function lineChart(points, series, { tooltipHead = (p) => p.label } = {})
   const step = Math.max(1, Math.ceil(n / 7));                         // 最多约 8 个横轴刻度
   points.forEach((p, i) => {
     if ((i % step === 0 && (i === n - 1 || n - 1 - i >= step)) || i === n - 1) {   // 末尾刻度前留出间隔
-      axis.append(s('text', { x: x(i), y: H - 10, 'text-anchor': n === 1 ? 'middle' : i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle' }, p.label));
+      const anchor = n === 1 ? 'middle' : i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle';
+      axis.append(s('text', { x: x(i), y: H - 10, 'text-anchor': anchor }, p.label));
     }
   });
 
@@ -73,8 +74,10 @@ export function lineChart(points, series, { tooltipHead = (p) => p.label } = {})
       cross.setAttribute('x2', x(i));
       cross.setAttribute('visibility', 'visible');
       tip.replaceChildren(h('div', { class: 't-head' }, tooltipHead(p)),
-        ...series.map((sr) => h('div', { class: 't-row' }, h('span', { class: 'swatch', style: `--c:${sr.color}` }), sr.name,
-          h('b', {}, pct(p[sr.key]), sr.detail ? h('span', { class: 'muted', style: 'font-weight:400' }, `（${sr.detail(p)}）`) : ''))));
+        ...series.map((sr) => h('div', { class: 't-row' },
+          h('span', { class: 'swatch', style: `--c:${sr.color}` }), sr.name,
+          h('b', {}, pct(p[sr.key]),
+            sr.detail ? h('span', { class: 'muted', style: 'font-weight:400' }, `（${sr.detail(p)}）`) : ''))));
       tip.hidden = false;
       const box = wrap.getBoundingClientRect();
       const px = (x(i) / W) * box.width;
@@ -89,6 +92,7 @@ export function lineChart(points, series, { tooltipHead = (p) => p.label } = {})
   svg.addEventListener('mouseleave', () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); });
   wrap.append(svg, tip);
   return h('div', {},
-    h('div', { class: 'legend', style: 'margin-bottom:8px' }, series.map((sr) => h('span', {}, h('i', { style: `--c:${sr.color}` }), sr.name))),
+    h('div', { class: 'legend', style: 'margin-bottom:8px' },
+      series.map((sr) => h('span', {}, h('i', { style: `--c:${sr.color}` }), sr.name))),
     wrap);
 }

@@ -7,7 +7,8 @@ import { RUNNING, statusBadge, taskActions, taskName } from './tasks.js';
 // ---------------------------------------------------------------- 阶段漏斗（任务详情和统计页共用）
 
 function stage(title, main, ...notes) {
-  return h('div', { class: 'stage' }, h('div', { class: 'stage-title' }, title), h('div', { class: 'stage-main' }, main),
+  return h('div', { class: 'stage' },
+    h('div', { class: 'stage-title' }, title), h('div', { class: 'stage-main' }, main),
     notes.filter(Boolean).map((n) => h('div', { class: 'small muted' }, n)));
 }
 
@@ -24,31 +25,37 @@ export function rateKpis(r) {
 
 export function funnelCard(s, bare = false) {
   const tools = Object.entries(s.l1.by_tool).map(([k, v]) => `${k} ${v}`).join('，');
-  const review = s.review;
+  const { review, confirmed_by: by } = s;
+  const audited = review.audited;
   const content = [
     h('div', { class: 'funnel' },
       stage('L1 工具扫描', `${s.l1.candidates} 条`, tools, `去重后 ${s.l1.issues} 个，只有 L1 发现 ${s.l1.only} 个`),
       stage('L2 LLM 直扫', `${s.l2.candidates} 条`, `去重后 ${s.l2.issues} 个，只有 L2 发现 ${s.l2.only} 个`),
-      stage('归一去重', `${s.merged.new} 个问题`, `L1、L2 都发现 ${s.merged.both} 个`, s.merged.existing ? `另有存量 ${s.merged.existing} 个（不再提示）` : ''),
-      stage('L3 判别', `拦截 ${s.l3.intercepted} 个`, `拦截率 ${pct(s.l3.intercept_rate)}`, `C3 一般 ${s.l3.C3} · C4 提示 ${s.l3.C4}`),
-      stage('人工确认', `${s.l3.manual} 个`, `C1 致命 ${s.l3.C1} · C2 严重 ${s.l3.C2}`, decided(review.manual), review.manual.precision != null ? `准确率 ${pct(review.manual.precision)}` : '')),
+      stage('归一去重', `${s.merged.new} 个问题`, `L1、L2 都发现 ${s.merged.both} 个`,
+        s.merged.existing ? `另有存量 ${s.merged.existing} 个（不再提示）` : ''),
+      stage('L3 判别', `拦截 ${s.l3.intercepted} 个`, `拦截率 ${pct(s.l3.intercept_rate)}`,
+        `C3 一般 ${s.l3.C3} · C4 提示 ${s.l3.C4}`),
+      stage('人工确认', `${s.l3.manual} 个`, `C1 致命 ${s.l3.C1} · C2 严重 ${s.l3.C2}`, decided(review.manual),
+        review.manual.precision != null ? `准确率 ${pct(review.manual.precision)}` : '')),
     h('div', { class: 'funnel-foot' },
-      `拦截抽查：抽出 ${review.audited.total} 个，已复核 ${review.audited.confirmed + review.audited.rejected} 个，误拦截 ${review.audited.confirmed} 个`,
-      s.confirmed_by.l1_only + s.confirmed_by.l2_only + s.confirmed_by.both
-        ? `；人工确认的问题中，只有 L1 发现 ${s.confirmed_by.l1_only} 个，只有 L2 发现 ${s.confirmed_by.l2_only} 个，两者都发现 ${s.confirmed_by.both} 个` : ''),
+      `拦截抽查：抽出 ${audited.total} 个，已复核 ${audited.confirmed + audited.rejected} 个，误拦截 ${audited.confirmed} 个`,
+      by.l1_only + by.l2_only + by.both
+        ? `；人工确认的问题中，只有 L1 发现 ${by.l1_only} 个，只有 L2 发现 ${by.l2_only} 个，两者都发现 ${by.both} 个` : ''),
   ];
   return bare ? h('div', {}, content) : h('div', { class: 'card' }, content);
 }
 
 // ---------------------------------------------------------------- 任务详情
 
-const STAGES = [['prepare', '准备代码'], ['l1', 'L1 工具扫描'], ['slicing', '代码切片'], ['l2', 'L2 LLM 直扫'], ['dedup', '归一去重'], ['l3', 'L3 判别']];
+const STAGES = [['prepare', '准备代码'], ['l1', 'L1 工具扫描'], ['slicing', '代码切片'], ['l2', 'L2 LLM 直扫'],
+  ['dedup', '归一去重'], ['l3', 'L3 判别']];
 const STAGE_TITLE = Object.fromEntries(STAGES);
 const topicCache = {};
 
 async function rejectReasons(topic) {
   if (!topicCache[topic]) {
-    topicCache[topic] = api(`/api/configs/topic/${encodeURIComponent(topic)}`).then((d) => d.body.reject_reasons).catch(() => ['其他']);
+    topicCache[topic] = api(`/api/configs/topic/${encodeURIComponent(topic)}`)
+      .then((d) => d.body.reject_reasons).catch(() => ['其他']);
   }
   return topicCache[topic];
 }
@@ -66,7 +73,8 @@ function codeLink(template, commit, file, line) {
 function reviewBox(issue, onDone) {
   if (issue.review_decision) {
     return h('div', { class: 'review-done' }, badge(issue.review_decision),
-      h('span', { class: 'small muted' }, [issue.review_reason, issue.review_comment, issue.reviewer].filter(Boolean).join(' · ')));
+      h('span', { class: 'small muted' },
+        [issue.review_reason, issue.review_comment, issue.reviewer].filter(Boolean).join(' · ')));
   }
   const reason = h('select', { class: 'small-btn' }, h('option', { value: '' }, '驳回原因…'));
   rejectReasons(issue.topic).then((list) => list.forEach((r) => reason.append(h('option', { value: r }, r))));
@@ -94,7 +102,8 @@ function issueCard(issue, link, onReviewed) {
   return h('div', { class: `issue${level ? ' lv-' + level : ''}` },
     h('div', { class: 'issue-head' },
       h('div', { class: 'issue-title' },
-        level ? badge(level) : issue.verdict ? badge(issue.verdict) : h('span', { class: 'badge' }, issue.existing ? '存量' : '未判别'),
+        level ? badge(level)
+          : issue.verdict ? badge(issue.verdict) : h('span', { class: 'badge' }, issue.existing ? '存量' : '未判别'),
         issue.level_rule && h('span', { class: 'badge info', title: '等级由分级规则指定' }, `规则 ${issue.level_rule}`),
         level && !issue.verdict && h('span', { class: 'badge' }, '未判别'),
         issue.audit && h('span', { class: 'badge info' }, '抽查'),
@@ -102,7 +111,8 @@ function issueCard(issue, link, onReviewed) {
       reviewBox(issue, onReviewed)),
     h('div', { class: 'issue-meta small' },
       link(issue.file, issue.line), issue.method && h('span', {}, issue.method),
-      h('span', { class: 'muted' }, issue.sources.join(' + ')), h('span', { class: 'muted' }, issue.rule_ids.join(', '))),
+      h('span', { class: 'muted' }, issue.sources.join(' + ')),
+      h('span', { class: 'muted' }, issue.rule_ids.join(', '))),
     issue.reason && h('div', { class: 'issue-reason' }, issue.reason),
     duplicates.length > 0 && h('div', { class: 'duplicates' }, '同一根因，也出现在：',
       duplicates.map((d) => h('span', {}, link(d.file, d.line), d.method ? `${d.method} ` : ''))),
@@ -118,7 +128,8 @@ function l3Block(issue, link) {
     h('div', {}, h('span', { class: 'label' }, 'L3 结论'), issue.verdict_reason),
     labeled('scenario', '触发场景', issue.scenario),
     labeled('fix', '修改建议', issue.fix),
-    evidence.length > 0 && h('details', { class: 'evidence' }, h('summary', {}, `证据 ${evidence.length} 条 · ${issue.verdict_model}`),
+    evidence.length > 0 && h('details', { class: 'evidence' },
+      h('summary', {}, `证据 ${evidence.length} 条 · ${issue.verdict_model}`),
       h('ul', {}, evidence.map((e) => h('li', {}, e.file ? link(e.file, e.line || 1) : '', ' ', e.note)))));
 }
 
@@ -145,7 +156,10 @@ let currentFilter = 'C1';
 
 function infoCard(task) {
   const item = (k, v) => v && h('div', {}, h('div', { class: 'k' }, k), h('div', {}, v));
-  const seconds = task.started_at && task.finished_at ? Math.round((new Date(task.finished_at) - new Date(task.started_at)) / 1000) : null;
+  const seconds = task.started_at && task.finished_at
+    ? Math.round((new Date(task.finished_at) - new Date(task.started_at)) / 1000) : null;
+  const scope = [task.include.join(', ') || '整仓', task.exclude.length ? `排除 ${task.exclude.join(', ')}` : '',
+    task.scope?.lines ? `${task.scope.files} 个源文件，${task.scope.lines.toLocaleString()} 行` : ''];
   return h('div', { class: 'card info-grid' },
     item('代码仓', task.repo),
     task.layers !== 'l1' && item('L2 扫描次数', `${task.l2_passes || 1} 次${(task.l2_passes || 1) > 1 ? '（取合集）' : ''}`),
@@ -154,8 +168,7 @@ function infoCard(task) {
     item('分支', `${task.branch}${task.commit_sha ? ' @ ' + task.commit_sha.slice(0, 10) : ''}`),
     item('类型', task.kind === 'incremental' ? `增量（对比 ${task.base_branch}）` : '全量'),
     item('检查主题', task.topics.join('、')),
-    item('扫描范围', h('span', { class: 'small' }, [task.include.join(', ') || '整仓', task.exclude.length ? `排除 ${task.exclude.join(', ')}` : '',
-      task.scope?.lines ? `${task.scope.files} 个源文件，${task.scope.lines.toLocaleString()} 行` : ''].filter(Boolean).join('；'))),
+    item('扫描范围', h('span', { class: 'small' }, scope.filter(Boolean).join('；'))),
     item('检视层', Object.fromEntries(LAYERS)[task.layers] || task.layers),
     item('L2 模式', (L2_STYLES.find(([v]) => v === task.l2_style) || L2_STYLES[1])[1]),
     item('L2 切片', (() => {
@@ -165,7 +178,8 @@ function infoCard(task) {
     item('创建', `${task.created_by} · ${fmtTime(task.created_at)}`),
     task.scheduled_at && item('定时开始', fmtTime(task.scheduled_at)),
     task.dependencies?.length > 0 && item('依赖代码仓', h('div', { class: 'small' }, task.dependencies.map((d) =>
-      h('div', {}, h('b', {}, d.path), ` @ ${d.branch}`, d.commit ? h('code', { class: 'muted' }, ` ${d.commit.slice(0, 8)}`) : '')))),
+      h('div', {}, h('b', {}, d.path), ` @ ${d.branch}`,
+        d.commit ? h('code', { class: 'muted' }, ` ${d.commit.slice(0, 8)}`) : '')))),
     item('耗时', seconds != null ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
       : task.started_at ? '执行中' : RUNNING.includes(task.status) ? '排队中' : '未开始'),
     item('配置版本', `#${task.config_revision}${Object.keys(task.topic_revisions || {}).length
@@ -187,7 +201,8 @@ function progressTable(task, events, live) {
   return table([
     ['阶段', ([name]) => STAGE_TITLE[name]],
     ['状态', ([name]) => (done[name] ? badge(done[name].status) : name === current
-      ? h('span', { class: 'badge running' }, task.status === 'pending' ? '排队中' : '进行中') : h('span', { class: 'muted small' }, '等待'))],
+      ? h('span', { class: 'badge running' }, task.status === 'pending' ? '排队中' : '进行中')
+      : h('span', { class: 'muted small' }, '等待'))],
     ['结果', ([name]) => (name === current && live?.stage === name ? progressBar(live)
       : h('span', { class: 'small' }, done[name]?.message || ''))],
     ['耗时', ([name]) => (done[name]?.duration != null ? `${done[name].duration}s` : '')],
@@ -195,7 +210,8 @@ function progressTable(task, events, live) {
 }
 
 const costLine = (calls) => (calls.length ? h('p', { class: 'small muted', style: 'margin:10px 0 0' }, calls.map((c) =>
-  `${c.layer.toUpperCase()}：${c.calls} 次调用（失败 ${c.failed}），输入 ${c.input_tokens} / 输出 ${c.output_tokens} tokens，累计 ${c.duration}s`).join('；')) : '');
+  `${c.layer.toUpperCase()}：${c.calls} 次调用（失败 ${c.failed}），`
+  + `输入 ${c.input_tokens} / 输出 ${c.output_tokens} tokens，累计 ${c.duration}s`).join('；')) : '');
 
 const overview = (stats) => [h('div', { class: 'kpis' }, rateKpis(stats.rates)),
   section('阶段漏斗', '各层发现与拦截', funnelCard(stats, true))];
@@ -232,7 +248,8 @@ function issuesSection(issues, link, onReviewed) {
     }, `${title}（${issues.filter(f).length}）`)));
     help.textContent = FILTER_HELP[currentFilter];
     const rows = issues.filter(match);
-    list.replaceChildren(...(rows.length ? rows.map((i) => issueCard(i, link, reviewed)) : [h('div', { class: 'card empty' }, '没有问题')]));
+    list.replaceChildren(...(rows.length
+      ? rows.map((i) => issueCard(i, link, reviewed)) : [h('div', { class: 'card empty' }, '没有问题')]));
   };
   show();
   return [h('h3', { style: 'font-size:17px;color:var(--ink)' }, '问题'), tabs, help, list];
@@ -248,7 +265,8 @@ export async function renderDetail(view, id) {
   };
   const status = h('span', {}, statusBadge(task));
   const head = pageHead(h('span', { class: 'row' }, taskName(task), status),
-    `${task.repo} · ${task.branch}${task.commit_sha ? ' @ ' + task.commit_sha.slice(0, 8) : ''}`, taskActions(task, reload));
+    `${task.repo} · ${task.branch}${task.commit_sha ? ' @ ' + task.commit_sha.slice(0, 8) : ''}`,
+    taskActions(task, reload));
   view.append(head, infoCard(task), task.error ? h('div', { class: 'card error-box' }, task.error) : '');
   const progress = h('div', {}, progressTable(task, detail.events, detail.progress));
   const cost = h('div', {}, costLine(detail.calls));
@@ -264,7 +282,8 @@ export async function renderDetail(view, id) {
 
   const funnel = h('div', {}, overview(detail.stats));
   view.append(funnel,
-    h('details', { class: 'card' }, h('summary', {}, '执行过程与模型调用'), h('div', { style: 'margin-top:12px' }, progress, cost)));
+    h('details', { class: 'card' }, h('summary', {}, '执行过程与模型调用'),
+      h('div', { style: 'margin-top:12px' }, progress, cost)));
   const link = (file, line) => codeLink(detail.browse_url, task.commit_sha, file, line);
   const issues = await api(`/api/tasks/${id}/issues`);
   const refreshStats = async () => funnel.replaceChildren(...overview((await api(`/api/tasks/${id}`)).stats));
@@ -273,8 +292,9 @@ export async function renderDetail(view, id) {
   const open = (fn) => () => fn().catch((err) => toast(err.message, true));
   const s = detail.stats;
   view.append(h('div', { class: 'finding-tools' },
-    h('button', { type: 'button', onclick: open(() => candidatesModal(id, 'l1', link)), disabled: !s.l1.candidates }, `L1 原始候选（${s.l1.candidates}）`),
-    h('button', { type: 'button', onclick: open(() => candidatesModal(id, 'l2', link)), disabled: !s.l2.candidates }, `L2 原始候选（${s.l2.candidates}）`),
+    ...['l1', 'l2'].map((layer) => h('button', {
+      type: 'button', onclick: open(() => candidatesModal(id, layer, link)), disabled: !s[layer].candidates,
+    }, `${layer.toUpperCase()} 原始候选（${s[layer].candidates}）`)),
     h('button', { type: 'button', onclick: open(() => dedupModal(id, link)) }, '去重分组'),
     h('button', { type: 'button', class: 'primary', onclick: () => exportModal(id, counts) }, '导出')),
   ...issuesSection(issues, link, refreshStats));

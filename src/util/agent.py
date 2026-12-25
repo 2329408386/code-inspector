@@ -1,4 +1,6 @@
-"""Agent 执行引擎（L3，以及配置为 codex / opencode 的 L2）：在只读 worktree 中运行 `codex exec` 或 `opencode run`，流式解析事件。
+"""Agent 执行引擎（L3，以及配置为 codex / opencode 的 L2）。
+
+在只读 worktree 中运行 `codex exec` 或 `opencode run`，流式解析事件。
 
 迁移自 code-review-service 的 llm/codex.py 与 llm/opencode.py，去掉了与 MR 检视相关的部分：
 - Prompt 走 stdin；子进程环境变量去掉服务自身的凭据，网关密钥单独注入。
@@ -35,6 +37,7 @@ _SECRET_MARKERS = (
 
 
 def safe_environment(gateway_key: str = "") -> dict[str, str]:
+    """Agent 子进程的环境变量：去掉名字像密钥的变量（Agent 能执行命令，可能读到），只放入本次用的网关 key。"""
     env = {k: v for k, v in os.environ.items() if not any(m in k.upper() for m in _SECRET_MARKERS)}
     if gateway_key:
         env[KEY_ENV] = gateway_key
@@ -57,6 +60,7 @@ def describe(engine: str) -> str:
 # ------------------------------------------------------------------ 命令组装
 
 def codex_command(route: ModelRoute, gateway: Gateway, worktree: Path, output: Path) -> tuple[list[str], dict]:
+    """codex exec 的命令行与额外环境变量。只读沙箱，提示词从标准输入传入，最后一条消息写到 output。"""
     command = ["codex", "exec"]
     if gateway.configured:
         provider = f"model_providers.{PROVIDER_ID}"
@@ -69,8 +73,9 @@ def codex_command(route: ModelRoute, gateway: Gateway, worktree: Path, output: P
         ]
     if route.model:
         command += ["--model", route.model]
-    if route.reasoning_effort:               # codex 没有 max 档，按 xhigh 传
-        command += ["-c", f"model_reasoning_effort={'xhigh' if route.reasoning_effort == 'max' else route.reasoning_effort}"]
+    if route.reasoning_effort:
+        effort = "xhigh" if route.reasoning_effort == "max" else route.reasoning_effort   # codex 没有 max 档
+        command += ["-c", f"model_reasoning_effort={effort}"]
     command += [
         "-c", "model_reasoning_summary=none",
         "--sandbox", "read-only", "--ephemeral", "--json", "--skip-git-repo-check",
@@ -80,6 +85,8 @@ def codex_command(route: ModelRoute, gateway: Gateway, worktree: Path, output: P
 
 
 def opencode_command(route: ModelRoute, gateway: Gateway, title: str) -> tuple[list[str], dict]:
+    """opencode run 的命令行与额外环境变量。配了网关时通过 OPENCODE_CONFIG_CONTENT 注册一个 OpenAI 兼容的提供方；
+    禁止改文件和联网，只允许执行命令查代码。"""
     config: dict[str, object] = {
         "autoupdate": False,
         "share": "disabled",
@@ -87,12 +94,12 @@ def opencode_command(route: ModelRoute, gateway: Gateway, title: str) -> tuple[l
     }
     model = route.model
     if gateway.configured:
+        options = {"reasoningEffort": route.reasoning_effort} if route.reasoning_effort else {}
         config["provider"] = {PROVIDER_ID: {
             "npm": "@ai-sdk/openai-compatible",
             "name": PROVIDER_ID,
             "options": {"baseURL": gateway.base_url, "apiKey": f"{{env:{KEY_ENV}}}"},
-            "models": {route.model: {"name": route.model,
-                                     "options": {"reasoningEffort": route.reasoning_effort} if route.reasoning_effort else {}}},
+            "models": {route.model: {"name": route.model, "options": options}},
         }}
         model = f"{PROVIDER_ID}/{route.model}"
     command = ["opencode", "run", "--standalone", "--archived", "--format", "json", "--title", title[:100]]
@@ -102,8 +109,10 @@ def opencode_command(route: ModelRoute, gateway: Gateway, title: str) -> tuple[l
 
 
 # ------------------------------------------------------------------ 事件解析
+# 每个函数只看一条 JSON 事件，不是自己关心的类型就返回 None（或 0, 0）。
 
 def codex_usage(event: dict) -> tuple[int, int]:
+    """(输入, 输出) token。usage 出现的位置随版本变化，所以递归查找。"""
     totals = [0, 0]
 
     def walk(value: object) -> None:
@@ -130,6 +139,7 @@ def codex_message(event: dict) -> str | None:
 
 
 def codex_error(event: dict) -> str | None:
+    """导致本次会话失败的错误；断线重连不算。"""
     if event.get("type") == "turn.failed" and isinstance(event.get("error"), dict):
         return str(event["error"].get("message") or "") or None
     if event.get("type") == "error":
@@ -162,13 +172,18 @@ def _opencode_part(event: dict, kind: str) -> dict | None:
 
 
 def opencode_usage(event: dict) -> tuple[int, int]:
+    """(输入, 输出) token；命中缓存的输入和推理 token 也计入。"""
     part = _opencode_part(event, "step_finish")
     tokens = part.get("tokens") if part else None
     if not isinstance(tokens, dict):
         return 0, 0
     cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
-    num = lambda v: v if isinstance(v, int) and v > 0 else 0  # noqa: E731
-    return num(tokens.get("input")) + num(cache.get("read")), num(tokens.get("output")) + num(tokens.get("reasoning"))
+    return (_count(tokens.get("input")) + _count(cache.get("read")),
+            _count(tokens.get("output")) + _count(tokens.get("reasoning")))
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and value > 0 else 0
 
 
 def opencode_message(event: dict) -> str | None:
@@ -295,8 +310,8 @@ def _send_prompt(process: subprocess.Popen, prompt: str) -> None:
 
 
 def run(route: ModelRoute, gateway: Gateway, worktree: Path, prompt: str, log_prefix: Path,
-        cancelled: Callable[[], bool] = lambda: False, timeout: float = 1800) -> Reply:
-    """执行一次 Agent 会话，返回最后一条消息。诊断日志写到 log_prefix.*。"""
+        cancelled: Callable[[], bool], timeout: float) -> Reply:
+    """执行一次 Agent 会话，返回最后一条消息。诊断日志写到 log_prefix.*；timeout 为整个会话的秒数。"""
     engine = route.engine
     if shutil.which(engine) is None:
         raise ModelUnavailable(f"未安装 {engine}")
