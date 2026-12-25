@@ -61,9 +61,12 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
   L2 模式 `l2_style`（free 极简：不给规则，模型从主题类别中选 category，规则 id 记为 L2-FREE:类别；rules 按规则。
   实测极简的一致性和检出都最好，建任务表单默认极简，接口默认 rules 以兼容旧调用）、L2 切片 `slicing`（file 整文件 / split 大文件拆分 / methods 按方法组 / merge 小文件合并，拆分的片带类的骨架和原行号，
   合并的片由模型在输出中标出 file）、L2 扫描次数 `l2_passes`（1–5，接口默认 2；同样的调用独立做 N 遍，结果在去重阶段按指纹合并，即取合集）、
+  L3 每批问题数 `l3_batch`（1–8，接口默认 4；老任务 8）、
   任务名称 `name`（留空自动生成）、参与的模型 `models`（层 → 模型名，空表示该层全部；`Context.routes` 按它过滤）。
   准备代码后记录扫描规模 `scope`，供预估耗时（`engine/estimate.py`）。L2 / L3 阶段执行期间 `ModelPool.attach` 记录任务在用哪些模型，
   配置中心经 `/api/configs/model-activity` 显示每个模型在支撑几个任务。
+- 超时按模型的 `timeout_minutes`（默认 30）。Agent 执行过命令后超时抛 `ModelTimeout`：不换 key、不计冷却，L3 把这批拆成两半各重试一次
+  （只拆一次），L2 按普通失败换模型；一条命令都没执行就超时按 `ModelUnavailable` 处理。L3 的命令数上限由平台固定拼在输出格式前。
 - L1 与 L2 规则通过 `category` 对齐，去重指纹 = 主题 + 类别 + 文件 + 方法 + 主题指定的 attrs 字段。
 - 配置每次保存都追加新版本，任务记录创建时的配置版本，全程使用该版本的快照。
 - 接口权限：`CurrentUser` 需要登录，`AdminUser` 需要管理员。依赖版本全部 `==` 固定；注释、文档、提交信息用中文。

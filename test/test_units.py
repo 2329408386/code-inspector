@@ -456,7 +456,8 @@ def test_estimate_slices_and_history():
     sizes = {path: n * 40 for path, n in lines.items()}
     history = [History(10000, 400000, {"prepare": 20, "l1": 30}, {"l2": {"calls": 10, "duration": 2150},
                                                                    "l3": {"calls": 5, "duration": 1000}}, 40)]
-    r = estimate(sizes, Slicing(), run_l1=True, run_l2=True, l2_topics=1, capacity={"l2": 2, "l3": 1}, history=history)
+    r = estimate(sizes, Slicing(), run_l1=True, run_l2=True, l2_topics=1, l3_batch=8,
+                 capacity={"l2": 2, "l3": 1}, history=history)
     by = {s["stage"]: s["seconds"] for s in r["stages"]}
     assert r["lines"] == 3350 and r["slices"] == 4 and "1 次" in r["basis"]
     assert by["prepare"] == 20 and by["l1"] == round(3350 * 0.003)
@@ -598,3 +599,60 @@ def test_estimate_l2_passes():
     two = estimate(sizes, Slicing(), run_l1=False, run_l2=True, l2_topics=1, l2_passes=2, capacity={"l2": 1}, history=[])
     l2 = lambda r: next(s for s in r["stages"] if s["stage"] == "l2")
     assert abs(l2(two)["seconds"] - 2 * l2(one)["seconds"]) <= 1 and "× 2 次 = 4 次调用" in l2(two)["note"]
+
+
+def _fake_codex(tmp_path, monkeypatch, body):
+    script = tmp_path / "bin" / "codex"
+    script.parent.mkdir()
+    script.write_text("#!/bin/sh\ncat >/dev/null\n" + body)
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{script.parent}:/usr/bin:/bin")
+
+
+@pytest.mark.parametrize("worked", [True, False])
+def test_agent_timeout_reports_progress(tmp_path, monkeypatch, worked):
+    """执行过命令后超时是 ModelTimeout 并带上命令；没执行过命令是普通失败，带上重连提示。"""
+    from src.util import agent
+
+    command = ('echo \'{"type":"item.completed","item":{"type":"command_execution","command":"rg -n FOO"}}\'\n'
+               if worked else 'echo \'{"type":"error","message":"Reconnecting... 1/5"}\'\n')
+    _fake_codex(tmp_path, monkeypatch, command + "sleep 30\n")
+    with pytest.raises(ModelUnavailable) as err:
+        agent.run(ModelRoute(name="c"), llm.Gateway(), tmp_path, "p", tmp_path / "log" / "x", timeout=1)
+    assert isinstance(err.value, llm.ModelTimeout) is worked
+    assert ("已执行 1 条命令" in str(err.value) and "rg -n FOO" in str(err.value)) if worked else \
+        "Reconnecting" in str(err.value)
+
+
+def test_opencode_command_event():
+    from src.util.agent import opencode_command_run
+
+    event = {"type": "tool_use", "part": {"tool": "bash", "state": {"status": "completed", "input": {"command": "ls"}}}}
+    assert opencode_command_run(event) == 'bash {"command": "ls"}'
+    assert opencode_command_run({"type": "text", "part": {"text": "x"}}) is None
+
+
+def test_pool_timeout_keeps_key_healthy():
+    pool, calls = ModelPool(), []
+    route = ModelRoute(name="m", keys=[{"name": "a"}, {"name": "b"}])
+
+    def fn(r, gateway):
+        calls.append(gateway.slot)
+        raise llm.ModelTimeout("太大")
+
+    for _ in range(3):
+        with pytest.raises(llm.ModelTimeout):
+            pool.call([route], fn)
+    assert len(calls) == 3 and pool.health() == {}      # 不换 key、不冷却
+
+
+def test_estimate_l3_batch():
+    from src.engine.estimate import estimate
+    from src.model.task import Slicing
+
+    def note(batch):
+        r = estimate({"A.java": 380000}, Slicing(), run_l1=True, run_l2=False, l2_topics=0, l3_batch=batch,
+                     capacity={}, history=[])
+        return next(s["note"] for s in r["stages"] if s["stage"] == "l3")
+
+    assert "40 个问题、10 次会话" in note(4) and "40 个问题、40 次会话" in note(1)

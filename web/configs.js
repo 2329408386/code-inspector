@@ -80,6 +80,8 @@ const MODEL_FIELDS = [
   { key: 'priority', label: '优先级', type: 'select', default: 1, options: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n === 1 ? '1（最高）' : String(n)]), hint: '数字小的先用，满了才用下一级。想让几个模型一起分担，设成同一优先级。' },
   { key: 'reasoning_effort', label: '推理强度', type: 'select', default: 'high', options: [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高'], ['max', '最高'], ['', '不传']],
     hint: '模型支持的档位不同：如 DeepSeek 只接受 低 / 高 / 很高 / 最高，不接受“中”。模型或网关不支持该参数时选“不传”。' },
+  { key: 'timeout_minutes', label: '单次超时', type: 'select', default: 30, options: [5, 10, 15, 20, 30, 45, 60, 90, 120].map((n) => [n, `${n} 分钟`]),
+    hint: 'Agent 为一次会话的总时长，OpenAI 兼容接口为等待回复的时长。L3 会话超时后会把这批问题拆成两半各重试一次。' },
 ];
 
 // 代码仓的依赖仓列表：地址、分支、放置目录

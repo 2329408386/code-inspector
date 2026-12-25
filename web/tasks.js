@@ -197,6 +197,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const picker = topicPicker(topics);
   const l2Style = choiceCards(L2_STYLES);
   const passes = segmented(PASSES, 2);
+  const l3Batch = segmented([1, 2, 4, 6, 8].map((n) => [n, `${n} 个`]), 4);
   const layers = segmented(LAYERS);
   const slicing = h('select', {}, SLICINGS.map(([v, t]) => h('option', { value: v }, t)));
   const maxLines = h('input', { type: 'number', min: 100, max: 20000, step: 100 });
@@ -213,7 +214,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     kind: withRounds ? 'full' : kind.value(), repo: repo.value, branch: branch.value.trim(), commit_sha: commit.value.trim(),
     base_branch: base.value.trim(), include: lines(include.value), exclude: lines(exclude.value),
     topics: picker.names(), topic_revisions: picker.revisions(), layers: layers.value(), l2_style: l2Style.value(),
-    l2_passes: Number(passes.value()), slicing: { strategy: slicing.value, max_lines: Number(maxLines.value) || 0 },
+    l2_passes: Number(passes.value()), l3_batch: Number(l3Batch.value()), slicing: { strategy: slicing.value, max_lines: Number(maxLines.value) || 0 },
     scheduled_at: schedule.value(), dependency_branches: deps.value(), name: name.value.trim(), models: modelsBox.value(),
     ...(withRounds ? { rounds: Number(rounds.value) } : {}),
   });
@@ -222,6 +223,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     const chosen = modelsBox.value();
     const parts = [`切片：${SLICINGS.find(([v]) => v === slicing.value)[1].replace('（默认）', '')}`,
       `模型：${Object.keys(chosen).length ? Object.entries(chosen).map(([l, n]) => `${l.toUpperCase()} ${n.length} 个`).join('、') : '全部'}`];
+    parts.push(`L3 每批 ${l3Batch.value()} 个`);
     if (deps.count()) parts.push(`依赖仓 ${deps.count()} 个`);
     advancedNote.textContent = parts.join(' · ');
   };
@@ -245,7 +247,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   repo.addEventListener('change', fill);
   kind.onChange((v) => { baseField.hidden = v !== 'incremental'; changed(); });
   slicing.addEventListener('change', () => { onSlicing(); changed(); });
-  [picker, modelsBox, l2Style, passes, layers].forEach((x) => x.onChange(changed));
+  [picker, modelsBox, l2Style, passes, layers, l3Batch].forEach((x) => x.onChange(changed));
   [maxLines, branch, commit, include, exclude].forEach((el) => el.addEventListener('change', changed));
   onSlicing();
   fill();
@@ -270,6 +272,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
       h('summary', {}, h('span', { class: 'tf-no' }, '+'), h('b', {}, '高级选项'), advancedNote),
       h('div', { class: 'tf-grid' },
         field('L2 切片策略', h('div', { class: 'row' }, slicing, maxLines), { wide: true, hint: slicingHelp }),
+        field('L3 每批问题数', l3Batch.el, { wide: true, hint: h('div', { class: 'hint' }, '一次 Agent 会话判别同一文件的几个问题；越少单次越快、越不容易超时，会话数越多') }),
         field('参与的模型（选中的全部参与并发）', modelsBox.el, { wide: true }),
         deps.el)));
 
@@ -552,6 +555,7 @@ function infoCard(task) {
   return h('div', { class: 'card info-grid' },
     item('代码仓', task.repo),
     task.layers !== 'l1' && item('L2 扫描次数', `${task.l2_passes || 1} 次${(task.l2_passes || 1) > 1 ? '（取合集）' : ''}`),
+    item('L3 每批问题数', `最多 ${task.l3_batch || 8} 个`),
     item('参与的模型', ['l2', 'l3'].map((l) => `${l.toUpperCase()}：${(task.models || {})[l]?.join('、') || '全部'}`).join('；')),
     item('分支', `${task.branch}${task.commit_sha ? ' @ ' + task.commit_sha.slice(0, 10) : ''}`),
     item('类型', task.kind === 'incremental' ? `增量（对比 ${task.base_branch}）` : '全量'),

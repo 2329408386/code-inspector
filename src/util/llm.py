@@ -32,6 +32,10 @@ class ModelUnavailable(RuntimeError):
     """调用本身失败（网关报错、进程异常、超时），可切换到其它路由。"""
 
 
+class ModelTimeout(ModelUnavailable):
+    """Agent 一直在工作（执行过命令）但到时间没有给出结论：是任务太大，不是 key 的问题，所以不换 key 重跑、不计入冷却。"""
+
+
 class ModelCancelled(RuntimeError):
     """任务已取消。"""
 
@@ -162,7 +166,8 @@ class ModelPool:
         2. 按优先级（数字小的优先）分组，组内选空闲并发最多的 key，均匀分摊；这一组都满了溢出到下一组；
            全部占满时排队，任何一个 key 空出来就分给它；
         3. 调用失败（ModelUnavailable）换一个还没试过的 key / 模型，最多换 MAX_FAILOVER 次，仍失败抛出最后的错误；
-        4. 连续失败 2 次的 key 冷却 5 分钟，期间只在没有健康的 key 时使用。
+        4. 连续失败 2 次的 key 冷却 5 分钟，期间只在没有健康的 key 时使用；
+        5. ModelTimeout（任务太大没做完）直接抛出，由调用方缩小任务后重试。
         """
         remaining: list[Slot] = [(route, key) for route in routes for key in route.active_keys]
         if not remaining:
@@ -176,6 +181,8 @@ class ModelPool:
             route, key = slot
             try:
                 result = fn(route, self.gateway(route, key))
+            except ModelTimeout:
+                raise
             except ModelUnavailable as exc:
                 self.report(slot_name(route, key), str(exc))
                 error = exc

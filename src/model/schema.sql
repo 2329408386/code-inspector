@@ -191,3 +191,7 @@ ALTER TABLE tasks ADD COLUMN models TEXT NOT NULL DEFAULT '{}';
 -- @migration 012_l2_passes
 -- L2 扫描次数（同一批切片独立扫 N 次取合集）；老任务按 1 次
 ALTER TABLE tasks ADD COLUMN l2_passes INTEGER NOT NULL DEFAULT 1;
+
+-- @migration 013_l3_batch
+-- L3 每次会话最多判别几个问题；老任务按当时固定的 8 个
+ALTER TABLE tasks ADD COLUMN l3_batch INTEGER NOT NULL DEFAULT 8;

@@ -62,6 +62,7 @@ class Task(BaseModel):
     models: dict[str, list[str]] = Field(default_factory=dict)
     l2_style: L2Style = "rules"
     l2_passes: int = 1              # L2 扫描次数：同一批切片独立扫 N 次取合集（去重阶段合并），提高检出率
+    l3_batch: int = 8               # L3 每次会话最多判别几个问题（同一文件的放在一起）
     # 检查主题的版本：主题名 → 配置版本号；不在其中的主题用任务创建时的最新版本
     topic_revisions: dict[str, int] = Field(default_factory=dict)
     slicing: Slicing = Field(default_factory=lambda: Slicing())

@@ -17,7 +17,7 @@ from ..model.config import ModelRoute, Repo, ResolvedRules, Snapshot
 from ..model.task import Candidate, Issue, Task
 from ..model.topic import L2Rule
 from ..util import agent, llm
-from ..util.llm import Gateway, ModelPool, ModelUnavailable, Reply
+from ..util.llm import Gateway, ModelPool, ModelTimeout, ModelUnavailable, Reply
 from ..util.settings import Settings
 
 T = TypeVar("T")
@@ -138,11 +138,12 @@ def invoke(route: ModelRoute, gateway: Gateway, prompt: str, *, system: str, wor
 
 
 def ask(ctx: Context, call: Invoke, *, layer: str, label: str, log_name: str, prompt: str,
-        parse: Callable[[str], T], retry_hint: str, system: str = "", timeout: float = 1800) -> tuple[ModelRoute, T | None]:
+        parse: Callable[[str], T], retry_hint: str, system: str = "", raise_timeout: bool = False) -> tuple[ModelRoute, T | None]:
     """经模型池调用某层的模型，返回 (实际使用的模型, parse 的结果)。
 
     parse 抛 ValueError 表示输出不合法：在同一模型上追加 retry_hint 重试一次，仍不合法返回 None。
-    调用本身失败（ModelUnavailable）由模型池换下一个模型；全部失败时抛出。
+    调用本身失败（ModelUnavailable）由模型池换下一个模型；全部失败时抛出。单次超时按模型的 timeout_minutes。
+    raise_timeout：Agent 没做完就超时（ModelTimeout）时不换模型、直接抛出，供能缩小任务的调用方处理。
     """
     def attempt(route: ModelRoute, gateway: Gateway) -> T | None:
         slot = (gateway.slot or route.name).replace("/", "_")
@@ -153,9 +154,11 @@ def ask(ctx: Context, call: Invoke, *, layer: str, label: str, log_name: str, pr
             try:
                 reply = call(route, gateway, prompt + (retry_hint if n > 1 else ""), system=system,
                              workdir=ctx.workdir, log_prefix=ctx.work_root / layer / f"{log_name}-{slot}-{n}",
-                             cancelled=ctx.cancelled, timeout=timeout)
+                             cancelled=ctx.cancelled, timeout=route.timeout_minutes * 60)
             except ModelUnavailable as exc:
                 ctx.record_call(**record, ok=False, error=str(exc), duration=time.monotonic() - started)
+                if isinstance(exc, ModelTimeout) and not raise_timeout:
+                    raise ModelUnavailable(str(exc)) from exc
                 raise
             try:
                 value, error = parse(reply.text), ""

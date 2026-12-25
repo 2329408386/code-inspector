@@ -4,6 +4,7 @@
 - Prompt 走 stdin；子进程环境变量去掉服务自身的凭据，网关密钥单独注入。
 - 只读：codex 使用 read-only 沙箱；opencode 禁止编辑与联网，允许执行命令（git、grep 等）。
 - 进程级失败（启动失败、非 0 退出、超时）抛 ModelUnavailable，由路由池切换；任务取消时结束整个进程组。
+- 执行过命令后超时抛 ModelTimeout（任务太大，不是 key 的问题），错误里带命令数、最后一条命令和最后的错误。
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..model.config import ModelRoute
-from .llm import Gateway, ModelCancelled, ModelUnavailable, Reply
+from .llm import Gateway, ModelCancelled, ModelTimeout, ModelUnavailable, Reply
 
 LOGGER = logging.getLogger(__name__)
 KEY_ENV = "INSPECTOR_AGENT_GATEWAY_KEY"
@@ -124,6 +125,24 @@ def codex_error(event: dict) -> str | None:
     return None
 
 
+def codex_command_run(event: dict) -> str | None:
+    """这个事件是一条执行完的命令时返回命令内容。"""
+    item = event.get("item") if event.get("type") == "item.completed" else None
+    if isinstance(item, dict) and item.get("type") == "command_execution":
+        return str(item.get("command") or "命令")
+    return None
+
+
+def codex_notice(event: dict) -> str | None:
+    """不一定导致失败的提示：断线重连、item 级错误。只在超时时用来说明原因。"""
+    if event.get("type") == "error":
+        return str(event.get("message") or "") or None
+    item = event.get("item")
+    if isinstance(item, dict) and item.get("type") == "error":
+        return str(item.get("message") or "") or None
+    return None
+
+
 def _opencode_part(event: dict, kind: str) -> dict | None:
     part = event.get("part") if event.get("type") == kind else None
     return part if isinstance(part, dict) else None
@@ -153,9 +172,18 @@ def opencode_error(event: dict) -> str | None:
     return str(error or "") or None
 
 
+def opencode_command_run(event: dict) -> str | None:
+    part = _opencode_part(event, "tool_use")
+    if not part:
+        return None
+    state = part.get("state") if isinstance(part.get("state"), dict) else {}
+    return f"{part.get('tool') or '工具'} {json.dumps(state.get('input') or {}, ensure_ascii=False)}"
+
+
+# 引擎 → (用量, 消息, 错误, 执行完的命令, 提示)
 PARSERS = {
-    "codex": (codex_usage, codex_message, codex_error),
-    "opencode": (opencode_usage, opencode_message, opencode_error),
+    "codex": (codex_usage, codex_message, codex_error, codex_command_run, codex_notice),
+    "opencode": (opencode_usage, opencode_message, opencode_error, opencode_command_run, opencode_error),
 }
 
 
@@ -177,7 +205,10 @@ class _Capture:
     """收集 Agent 进程的输出：stdout 事件流解析出的用量、消息、错误，以及写诊断日志用的原始内容。"""
 
     def __init__(self, engine: str):
-        self.parse_usage, self.parse_message, self.parse_error = PARSERS[engine]
+        self.parse_usage, self.parse_message, self.parse_error, self.parse_command, self.parse_notice = PARSERS[engine]
+        self.commands = 0
+        self.last_command = ""
+        self.last_notice = ""
         self.usage = [0, 0]
         self.messages: deque[str] = deque(maxlen=20)
         self.errors: deque[str] = deque(maxlen=5)
@@ -204,6 +235,11 @@ class _Capture:
             self.messages.append(message[:MAX_OUTPUT_CHARS])
         if error := self.parse_error(event):
             self.errors.append(error[:1000])
+        if command := self.parse_command(event):
+            self.commands += 1
+            self.last_command = command
+        if notice := self.parse_notice(event):
+            self.last_notice = notice
 
     def save(self, log_prefix: Path) -> None:
         try:
@@ -211,6 +247,14 @@ class _Capture:
             Path(f"{log_prefix}.stderr.log").write_text("".join(self.stderr), encoding="utf-8")
         except OSError:
             LOGGER.warning("无法写入 Agent 诊断日志 %s", log_prefix)
+
+    def timeout_detail(self) -> str:
+        """超时时停在哪：区分“没连上模型”和“一直在查代码没收尾”。"""
+        parts = [f"已执行 {self.commands} 条命令，最后一条：{self.last_command[:200]}" if self.commands
+                 else "没有执行任何命令，可能没有连上模型或在排队"]
+        if notice := self.last_notice or "".join(self.stderr).strip()[-300:]:
+            parts.append(f"最后的提示：{notice[:300]}")
+        return "；".join(parts)
 
     def error_detail(self) -> str:
         return (self.errors[-1] if self.errors else "") or "".join(self.stderr).strip()[-2000:] or "无错误输出"
@@ -277,7 +321,8 @@ def run(route: ModelRoute, gateway: Gateway, worktree: Path, prompt: str, log_pr
     if outcome == "cancelled":
         raise ModelCancelled
     if outcome == "timeout":
-        raise ModelUnavailable(f"{engine} 超时（{timeout:.0f}s）")
+        kind = ModelTimeout if capture.commands else ModelUnavailable
+        raise kind(f"{engine} 超时（{timeout:.0f}s）：{capture.timeout_detail()}")
     if code != 0:
         raise ModelUnavailable(f"{engine} 退出码 {code}：{capture.error_detail()}")
     text = output.read_text(encoding="utf-8", errors="replace") if output.exists() else ""

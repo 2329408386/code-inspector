@@ -30,7 +30,6 @@ LOGGER = logging.getLogger(__name__)
 
 
 L2_RULES_PER_CALL = 20         # 一个文件的规则尽量一次调用看完（规则多时才分批）
-CALL_TIMEOUT = 1800            # 单次调用最长秒数
 RETRY_HINT = "\n\n上一次输出不是合法的 JSON。请严格只输出上面要求的 JSON 对象。"
 
 SYSTEM_PROMPT = (
@@ -188,7 +187,7 @@ class L2Stage(Stage):
         label = piece.label
         try:
             _, data = ask(ctx, self.call, layer="l2", label=label, log_name=f"{index:05d}", prompt=prompt,
-                          parse=extract_json, retry_hint=RETRY_HINT, system=SYSTEM_PROMPT, timeout=CALL_TIMEOUT)
+                          parse=extract_json, retry_hint=RETRY_HINT, system=SYSTEM_PROMPT)
         except (ModelUnavailable, ModelCancelled) as exc:
             LOGGER.warning("L2 调用失败 %s: %s", label, exc)
             return None

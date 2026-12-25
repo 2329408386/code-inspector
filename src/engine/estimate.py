@@ -77,7 +77,7 @@ def slice_count(lines: dict[str, int], slicing: Slicing) -> int:
 
 
 def estimate(sizes: dict[str, int], slicing: Slicing, *, run_l1: bool, run_l2: bool, l2_topics: int,
-             l2_passes: int = 1, capacity: dict[str, int], history: list[History]) -> dict:
+             l2_passes: int = 1, l3_batch: int = 4, capacity: dict[str, int], history: list[History]) -> dict:
     """sizes 为扫描范围内源文件 → 字节数。返回各阶段预估秒数与依据。"""
     r, used = rates(history)
     lines = {path: max(1, round(size / r["bytes_per_line"])) for path, size in sizes.items()}
@@ -85,7 +85,7 @@ def estimate(sizes: dict[str, int], slicing: Slicing, *, run_l1: bool, run_l2: b
     slices = slice_count(lines, slicing) * l2_topics if run_l2 else 0
     calls = slices * l2_passes
     issues = total_lines / 1000 * r["issues_per_kline"]
-    batches = math.ceil(issues / r["issues_per_batch"]) if issues else 0
+    batches = math.ceil(issues / min(r["issues_per_batch"], l3_batch)) if issues else 0
     cap_l2, cap_l3 = max(1, capacity.get("l2", 1)), max(1, capacity.get("l3", 1))
     l2_rounds = math.ceil(calls / cap_l2) if calls else 0
     l2_note = f"{slices} 片 × {l2_passes} 次 = {calls} 次调用" if l2_passes > 1 else f"{calls} 次调用"

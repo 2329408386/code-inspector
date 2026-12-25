@@ -304,13 +304,14 @@ class TaskStore:
             conn.execute(
                 """INSERT INTO tasks (id, kind, repo, branch, commit_sha, base_branch, base_sha, include_paths,
                    exclude_paths, topics, config_revision, eval_batch, round, status, created_by, created_at,
-                   scheduled_at, dependencies, layers, topic_revisions, slicing, l2_style, name, models, l2_passes)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   scheduled_at, dependencies, layers, topic_revisions, slicing, l2_style, name, models, l2_passes, l3_batch)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (task.id, task.kind, task.repo, task.branch, task.commit_sha, task.base_branch, task.base_sha,
                  json.dumps(task.include), json.dumps(task.exclude), json.dumps(task.topics),
                  task.config_revision, task.eval_batch, task.round, task.created_by, task.created_at,
                  task.scheduled_at, json.dumps(task.dependencies), task.layers, json.dumps(task.topic_revisions),
-                 task.slicing.model_dump_json(), task.l2_style, task.name, json.dumps(task.models, ensure_ascii=False), task.l2_passes),
+                 task.slicing.model_dump_json(), task.l2_style, task.name, json.dumps(task.models, ensure_ascii=False), task.l2_passes,
+                 task.l3_batch),
             )
         return task
 

@@ -6,7 +6,8 @@
 L3 读过代码后，为每个问题重写中文标题和问题说明（L1 工具的原文难读），原文保留在 original。
 同一批中 L3 认定为同一根因的问题（如调用方与被调用方、读写同一标志的两个方法）合并为一个，
 保留指纹最小的那个，其余记在 duplicates，结论取其中最严重的。
-同一文件的问题在一次会话中判别（每次最多 L3_BATCH_SIZE 个）。输出格式由平台固定；
+同一文件的问题在一次会话中判别（每次最多 task.l3_batch 个）。查阅代码的限度和输出格式由平台固定；
+会话超时（查了很多代码没收尾）时把这批拆成两半各重试一次；
 格式不合法时在同一模型上追加提示重试一次，仍不合法则这批问题不带结论（归入 C4）。
 装了 codegraph 时先在 worktree 中建索引，供 Agent 检索调用关系。
 主题提示词模板 l3_judge 可用的变量：topic_title、file、candidates（问题列表）、levels（等级 → 定义）、
@@ -21,14 +22,14 @@ from concurrent.futures import ThreadPoolExecutor
 from ..model.task import Issue
 from ..model.topic import LEVELS, Topic
 from ..util import git
-from ..util.llm import ModelCancelled, ModelUnavailable, extract_json, render
+from ..util.llm import ModelCancelled, ModelTimeout, ModelUnavailable, extract_json, render
 from .context import Cancelled, Context, Invoke, Stage, StageSkipped, ask, invoke
 
 LOGGER = logging.getLogger(__name__)
 
 
-L3_BATCH_SIZE = 8
-CALL_TIMEOUT = 1800            # 单次会话最长秒数
+COMMANDS_PER_ISSUE = 10        # 提示词里给 Agent 的命令数上限：每个问题 10 条，一次会话至少 15 条
+MIN_COMMANDS = 15
 DEFAULT_LEVEL = "C3"           # 有效但没给等级时
 WEAK_LEVEL = "C4"              # 证据不足（说不清触发场景、拿不出代码位置，或旧格式的“存疑”）
 RANK = {"valid": 0, "uncertain": 1, "invalid": 2, None: 3}   # 合并同一根因时取最严重的结论，同为有效取更高的等级
@@ -45,6 +46,21 @@ OUTPUT_FORMAT = (
     '"same_as": "与本批另一个问题同一根因（改一处就都修好）时填它的指纹，否则留空", '
     '"fix": "建议改法，可留空"}]}'
 )
+# 没有停止条件时，有的模型会一直查下去直到超时。放在平台固定的部分，自定义过提示词的主题也生效
+LIMIT_FORMAT = """## 查阅代码的限度
+- 每个问题查到足以判断就停：确认了 valid 的条件，或找到一条 invalid 的依据，就转到下一个，不必穷尽所有调用链。
+- 不要重复查看已经看过的代码，尽量把几个查询合并到一条命令里。
+- 本次共 {count} 个问题，执行的命令总数不超过 {commands} 条。到上限后立即停止查阅，按已有证据给出全部结论；
+  查过但证据仍不足的判 valid、level 选 C4，reason 写明缺什么。
+- 必须给出最后的 JSON，没有输出结论等于这次白查。
+
+"""
+
+
+def output_format(count: int) -> str:
+    return LIMIT_FORMAT.format(count=count, commands=max(MIN_COMMANDS, COMMANDS_PER_ISSUE * count)) + OUTPUT_FORMAT
+
+
 RETRY_HINT = "\n\n上一次输出不是合法的 JSON 或缺少字段。请从头重试，严格只输出上面要求的 JSON 对象。"
 
 
@@ -122,18 +138,21 @@ class L3Stage(Stage):
         by_file: dict[str, list[Issue]] = {}
         for issue in todo:
             by_file.setdefault(issue.file, []).append(issue)
-        batches = [items[i:i + L3_BATCH_SIZE] for items in by_file.values()
-                   for i in range(0, len(items), L3_BATCH_SIZE)]
+        size = max(1, ctx.task.l3_batch)
+        batches = [items[i:i + size] for items in by_file.values() for i in range(0, len(items), size)]
         same_as: dict[str, str] = {}           # 各批次认定的同一根因：指纹 → 同根因的另一个指纹
         tick = ctx.counter("l3", len(batches))
         with ThreadPoolExecutor(max(1, min(len(batches), ctx.capacity("l3")))) as pool:
-            outcomes = list(pool.map(lambda pair: tick(self._judge(ctx, pair[0], pair[1], indexed, same_as)),
+            outcomes = list(pool.map(lambda pair: tick(
+                self._judge_batch(ctx, f"{pair[0]:04d}", pair[1], indexed, same_as)),
                                      enumerate(batches)))
         if ctx.cancelled() or "cancelled" in outcomes:
             raise Cancelled
         judged = sum(i.verdict is not None for i in todo)
         if judged == 0 and batches:
             raise RuntimeError(f"L3 全部 {len(batches)} 次会话失败：{next(o for o in outcomes if o)}")
+        if judged < len(todo):
+            notes.append(f"{len(todo) - judged} 个问题没有得到结论（会话失败或输出不合法），归入 {WEAK_LEVEL}")
         merged = merge_same_cause(ctx.issues, same_as)
         todo = [i for i in ctx.issues if not i.existing]
         overridden = apply_level_rules(todo, ctx.config.topics)
@@ -145,24 +164,50 @@ class L3Stage(Stage):
                         + (f"；分级规则调整了 {overridden} 个问题的等级" if overridden else ""))
         return "；".join(notes)
 
-    def _judge(self, ctx: Context, index: int, issues: list[Issue], indexed: bool,
+    def _judge_batch(self, ctx: Context, name: str, issues: list[Issue], indexed: bool,
+                     same_as: dict[str, str]) -> str | None:
+        """判别一批问题；会话超时则拆成两半各重试一次（只拆一次）。返回同 _judge。"""
+        try:
+            return self._judge(ctx, name, issues, indexed, same_as)
+        except ModelTimeout as exc:
+            if len(issues) == 1:
+                return str(exc)
+        middle = (len(issues) + 1) // 2
+        errors = []
+        for suffix, half in (("a", issues[:middle]), ("b", issues[middle:])):
+            try:
+                error = self._judge(ctx, name + suffix, half, indexed, same_as)
+            except ModelTimeout as exc:
+                error = str(exc)
+            if error == "cancelled":
+                return error
+            if error:
+                errors.append(error)
+        return errors[0] if errors else None
+
+    def _judge(self, ctx: Context, name: str, issues: list[Issue], indexed: bool,
                same_as: dict[str, str]) -> str | None:
-        """判别一批问题，结论写回 Issue，同一根因记入 same_as。返回失败原因；取消时返回 "cancelled"。"""
+        """判别一批问题，结论写回 Issue，同一根因记入 same_as。返回失败原因；取消时返回 "cancelled"；
+        会话超时抛 ModelTimeout。"""
         if ctx.cancelled():
             return "cancelled"
         topic = ctx.config.topics[issues[0].topic]
         if not topic.prompts.l3_judge.strip():
             return f"主题 {topic.name} 没有配置 L3 提示词"
         prompt = render(topic.prompts.l3_judge, topic_title=topic.title, file=issues[0].file,
-                        candidates=issues, levels=topic.levels, codegraph=indexed, output_format=OUTPUT_FORMAT)
-        label = f"{issues[0].file}#{index}"
+                        candidates=issues, levels=topic.levels, codegraph=indexed,
+                        output_format=output_format(len(issues)))
+        label = f"{issues[0].file}#{name}"
         fingerprints = {i.fingerprint for i in issues}
         try:
-            route, verdicts = ask(ctx, self.call, layer="l3", label=label, log_name=f"{index:04d}", prompt=prompt,
+            route, verdicts = ask(ctx, self.call, layer="l3", label=label, log_name=name, prompt=prompt,
                                   parse=lambda text: parse_verdicts(text, fingerprints), retry_hint=RETRY_HINT,
-                                  timeout=CALL_TIMEOUT)
+                                  raise_timeout=True)
         except ModelCancelled:
             return "cancelled"
+        except ModelTimeout as exc:
+            LOGGER.warning("L3 会话超时 %s（%d 个问题）: %s", label, len(issues), exc)
+            raise
         except ModelUnavailable as exc:
             LOGGER.warning("L3 会话失败 %s: %s", label, exc)
             return str(exc)

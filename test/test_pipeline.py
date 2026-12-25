@@ -555,3 +555,31 @@ def test_task_name_and_models(client, git_repo):
     assert any(e["stage"] == "l2" and "扫描 2 次" in e["message"] for e in events)   # 默认扫 2 次取合集
     assert runtime.pool.activity() == {} or all(not a["tasks"] for a in runtime.pool.activity().values())
     assert client.get("/api/configs/model-activity", headers=admin).status_code == 200
+
+
+def test_l3_timeout_splits_batch(client, git_repo):
+    """L3 会话超时后把这批拆成两半各重试一次；只拆一次，仍超时的那半没有结论。"""
+    from src.model.task import Issue
+    from src.util.llm import ModelTimeout
+
+    issues = [Issue(fingerprint=f"{n:016x}", topic="concurrency", category="c", file="A.java", line=n, title="t")
+              for n in range(1, 5)]
+    sizes = []
+
+    def call(route, gateway, prompt, *, timeout, **_):
+        fps = re.findall(r"\[([0-9a-f]{16})\]", prompt)
+        sizes.append(len(fps))
+        assert timeout == 30 * 60 and f"本次共 {len(fps)} 个问题" in prompt
+        if len(fps) == 4 or issues[3].fingerprint in fps:
+            raise ModelTimeout("超时")
+        return Reply(json.dumps({"verdicts": [{"fingerprint": f, "verdict": "invalid", "reason": "不共享"} for f in fps]}))
+
+    runtime = client.app.state.runtime
+    snapshot = runtime.configs.snapshot()
+    from src.engine.context import Context
+    from src.model.task import Task
+    ctx = Context(task=Task(id="t", kind="full", repo="demo", branch="master", config_revision=1, l3_batch=4, created_by="a", created_at=""),
+                  config=snapshot, settings=runtime.settings, work_root=git_repo, pool=runtime.pool, issues=issues)
+    assert L3Stage(call)._judge_batch(ctx, "0000", issues, False, {}) == "超时"
+    assert sizes == [4, 2, 2]
+    assert [i.verdict for i in issues] == ["invalid", "invalid", None, None]
