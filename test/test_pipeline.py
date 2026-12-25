@@ -569,7 +569,7 @@ def test_l3_timeout_splits_batch(client, git_repo):
     def call(route, gateway, prompt, *, timeout, **_):
         fps = re.findall(r"\[([0-9a-f]{16})\]", prompt)
         sizes.append(len(fps))
-        assert timeout == 30 * 60 and f"本次共 {len(fps)} 个问题" in prompt
+        assert timeout == 30 * 60 and "不要重复" in prompt
         if len(fps) == 4 or issues[3].fingerprint in fps:
             raise ModelTimeout("超时")
         return Reply(json.dumps({"verdicts": [{"fingerprint": f, "verdict": "invalid", "reason": "不共享"} for f in fps]}))

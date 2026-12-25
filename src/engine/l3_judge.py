@@ -6,7 +6,7 @@
 L3 读过代码后，为每个问题重写中文标题和问题说明（L1 工具的原文难读），原文保留在 original。
 同一批中 L3 认定为同一根因的问题（如调用方与被调用方、读写同一标志的两个方法）合并为一个，
 保留指纹最小的那个，其余记在 duplicates，结论取其中最严重的。
-同一文件的问题在一次会话中判别（每次最多 task.l3_batch 个）。查阅代码的限度和输出格式由平台固定；
+同一文件的问题在一次会话中判别（每次最多 task.l3_batch 个）。查阅代码的方式和输出格式由平台固定；
 会话超时（查了很多代码没收尾）时把这批拆成两半各重试一次；
 格式不合法时在同一模型上追加提示重试一次，仍不合法则这批问题不带结论（归入 C4）。
 装了 codegraph 时先在 worktree 中建索引，供 Agent 检索调用关系。
@@ -28,13 +28,11 @@ from .context import Cancelled, Context, Invoke, Stage, StageSkipped, ask, invok
 LOGGER = logging.getLogger(__name__)
 
 
-COMMANDS_PER_ISSUE = 10        # 提示词里给 Agent 的命令数上限：每个问题 10 条，一次会话至少 15 条
-MIN_COMMANDS = 15
 DEFAULT_LEVEL = "C3"           # 有效但没给等级时
 WEAK_LEVEL = "C4"              # 证据不足（说不清触发场景、拿不出代码位置，或旧格式的“存疑”）
 RANK = {"valid": 0, "uncertain": 1, "invalid": 2, None: 3}   # 合并同一根因时取最严重的结论，同为有效取更高的等级
 
-OUTPUT_FORMAT = (
+VERDICT_FORMAT = (
     "最后只输出一个 JSON 对象（不要 Markdown 围栏），对每个问题给出结论：\n"
     '{"verdicts": [{"fingerprint": "问题方括号中的指纹", "verdict": "valid | invalid", '
     '"level": "valid 时必填：C1 | C2 | C3 | C4", '
@@ -46,19 +44,16 @@ OUTPUT_FORMAT = (
     '"same_as": "与本批另一个问题同一根因（改一处就都修好）时填它的指纹，否则留空", '
     '"fix": "建议改法，可留空"}]}'
 )
-# 没有停止条件时，有的模型会一直查下去直到超时。放在平台固定的部分，自定义过提示词的主题也生效
-LIMIT_FORMAT = """## 查阅代码的限度
-- 每个问题查到足以判断就停：确认了 valid 的条件，或找到一条 invalid 的依据，就转到下一个，不必穷尽所有调用链。
-- 不要重复查看已经看过的代码，尽量把几个查询合并到一条命令里。
-- 本次共 {count} 个问题，执行的命令总数不超过 {commands} 条。到上限后立即停止查阅，按已有证据给出全部结论；
-  查过但证据仍不足的判 valid、level 选 C4，reason 写明缺什么。
-- 必须给出最后的 JSON，没有输出结论等于这次白查。
+# 有的模型会来回查同样的代码直到超时。只要求不重复，不限制查多少：调用链可能很长，限制数量会漏掉真问题。
+# 放在平台固定的部分，自定义过提示词的主题也生效
+OUTPUT_FORMAT = """## 查阅代码的方式
+- 调用链该追多深就追多深，一直追到真实入口；不要因为链路长就提前下结论。
+  以“非并发场景”“不共享”判 invalid 前，要查过所有相关的调用方。
+- 不要重复：已经看过的代码、已经搜过的关键字不再查，直接用前面的结果；同一批问题共用已查到的入口和调用关系。
+- 每个问题查清后就定下结论，转到下一个，不再回头反复确认；接下来的查询如果不会带来新信息，就该下结论了。
+- 尽量把几个相关的查询合并到一条命令里，一次读完整个方法，不要一小段一小段地读。
 
-"""
-
-
-def output_format(count: int) -> str:
-    return LIMIT_FORMAT.format(count=count, commands=max(MIN_COMMANDS, COMMANDS_PER_ISSUE * count)) + OUTPUT_FORMAT
+""" + VERDICT_FORMAT
 
 
 RETRY_HINT = "\n\n上一次输出不是合法的 JSON 或缺少字段。请从头重试，严格只输出上面要求的 JSON 对象。"
@@ -196,7 +191,7 @@ class L3Stage(Stage):
             return f"主题 {topic.name} 没有配置 L3 提示词"
         prompt = render(topic.prompts.l3_judge, topic_title=topic.title, file=issues[0].file,
                         candidates=issues, levels=topic.levels, codegraph=indexed,
-                        output_format=output_format(len(issues)))
+                        output_format=OUTPUT_FORMAT)
         label = f"{issues[0].file}#{name}"
         fingerprints = {i.fingerprint for i in issues}
         try:
