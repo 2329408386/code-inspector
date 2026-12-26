@@ -211,6 +211,27 @@ def test_scheduled_task_waits(tmp_path):
     assert store.get("night").scheduled_at == later
 
 
+def test_queue_order_and_jump(tmp_path):
+    """排队任务可插队、前移、后移；列表按执行顺序时执行中、排队中、定时的在前，取任务按调整后的顺序。"""
+    db = Database(tmp_path / "q.db")
+    db.migrate()
+    store = TaskStore(db)
+    base = dict(repo="demo", branch="main", config_revision=1, created_by="t")
+    later = schedule_time(datetime.now(UTC) + timedelta(hours=2))
+    for n, tid in enumerate(["run", "q1", "q2", "q3", "done"]):
+        store.create(Task(id=tid, created_at=f"2026-01-0{n + 1}T00:00:00+00:00", **base))
+    store.create(Task(id="night", created_at="2026-01-09T00:00:00+00:00", scheduled_at=later, **base))
+    assert store.claim_next().id == "run"
+    store.finish("done", "success")
+    assert store.queue() == ["q1", "q2", "q3"]
+    assert store.move("q3", "top") and store.queue() == ["q3", "q1", "q2"]
+    assert store.move("q1", "down") and store.queue() == ["q3", "q2", "q1"]
+    assert store.move("q1", "up") and store.move("q3", "up") and store.queue() == ["q3", "q1", "q2"]   # 已在最前
+    assert not store.move("run", "top") and not store.move("night", "top")      # 执行中、定时未到的不能调
+    assert [t.id for t in store.search()[0]] == ["run", "q3", "q1", "q2", "night", "done"]
+    assert store.claim_next().id == "q3"
+
+
 def test_task_search_and_paging(tmp_path, client, admin):
     db = Database(tmp_path / "s.db")
     db.migrate()
@@ -225,14 +246,14 @@ def test_task_search_and_paging(tmp_path, client, admin):
                           created_at=f"2026-01-0{i + 1}T00:00:00+00:00", **base))
     store.finish("a1", "success")
     def ids(**kw):
-        return [t.id for t in store.search(**kw)[0]]
+        return [t.id for t in store.search(**{"order": "time", **kw})[0]]
 
     assert ids() == ["b1", "a3", "a2", "a1"]                                  # 最新的在前
     assert ids(repo="a") == ["a3", "a2", "a1"] and ids(status="success") == ["a1"]
     assert ids(kind="full") == ["b1", "a1"] and ids(kind="eval") == ["a3"] and ids(kind="incremental") == ["a2"]
     assert ids(created_by="alice") == ["a3", "a1"] and ids(topic="sql") == ["a3", "a2"]
     assert ids(repo="a", topic="concurrency", created_by="bob") == ["a2"]
-    page, total = store.search(offset=2, limit=2)
+    page, total = store.search(order="time", offset=2, limit=2)
     assert [t.id for t in page] == ["a2", "a1"] and total == 4
     summary = store.summary()
     assert (summary["total"], summary["success"], summary["queued"], summary["evals"]) == (4, 1, 3, 1)

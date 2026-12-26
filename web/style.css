@@ -462,3 +462,4 @@ button.primary.big { width: 100%; padding: 11px 16px; font-size: 15px; }
   .guide { grid-template-columns: 1fr; }
   .guide-toc { position: static; flex-direction: row; flex-wrap: wrap; }
 }
+.row-actions { display: inline-flex; gap: 6px; align-items: center; }

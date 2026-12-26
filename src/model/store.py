@@ -295,8 +295,24 @@ _TASK_RENAMED = {"include": "include_paths", "exclude": "exclude_paths"}
 _TASK_JSON = ("include", "exclude", "topics", "dependencies", "topic_revisions", "slicing", "scope", "models")
 
 
+_QUEUED = "status = 'pending' AND (scheduled_at IS NULL OR scheduled_at <= ?)"     # 排队中（已到开始时间）
+# 列表按执行顺序排时的分段：0 执行中、1 排队中、2 定时未到、3 已结束
+_STAGE = ("CASE WHEN status = 'running' THEN 0 WHEN status = 'pending' AND (scheduled_at IS NULL "
+          "OR julianday(scheduled_at) <= julianday('now')) THEN 1 WHEN status = 'pending' THEN 2 ELSE 3 END")
+
+
+def _queue_key(iso: str) -> float:
+    """排队顺序的默认值：开始时间的秒数（时间无法解析时为 0）。"""
+    try:
+        moment = datetime.fromisoformat(iso)
+    except ValueError:
+        return 0.0
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
+
+
 def _task(row) -> Task:
     data = dict(row)
+    data.pop("queue_key", None)
     data["stopping"] = bool(data.pop("cancel_requested")) and data["status"] == "running"
     for field, column in _TASK_RENAMED.items():
         data[field] = data.pop(column)
@@ -316,6 +332,7 @@ class TaskStore:
 
     def create(self, task: Task) -> Task:
         row = _task_row(task.model_copy(update={"status": "pending"}))
+        row["queue_key"] = _queue_key(task.scheduled_at or task.created_at) + task.round * 0.001
         with self.db.connect() as conn:
             conn.execute(f"INSERT INTO tasks ({', '.join(row)}) VALUES ({_marks(row)})", tuple(row.values()))
         return task
@@ -336,8 +353,9 @@ class TaskStore:
         return [_task(row) for row in rows]
 
     def search(self, *, repo: str = "", status: str = "", kind: str = "", created_by: str = "", topic: str = "",
-               offset: int = 0, limit: int = 20) -> tuple[list[Task], int]:
-        """按条件分页查询任务（最新的在前），返回 (本页任务, 总数)。
+               order: str = "queue", offset: int = 0, limit: int = 20) -> tuple[list[Task], int]:
+        """按条件分页查询任务，返回 (本页任务, 总数)。
+        order：queue 执行中、排队中、定时的在前，按执行顺序，其余最新的在前；time 全部按创建时间，最新的在前。
         kind：full（全量，不含评测）、incremental（增量）、eval（评测的各轮）。"""
         where, args = [], []
         for column, value in (("repo", repo), ("status", status), ("created_by", created_by)):
@@ -355,9 +373,38 @@ class TaskStore:
         clause = f" WHERE {' AND '.join(where)}" if where else ""
         with self.db.connect() as conn:
             total = conn.execute(f"SELECT COUNT(*) FROM tasks{clause}", args).fetchone()[0]
-            rows = conn.execute(f"SELECT * FROM tasks{clause} ORDER BY created_at DESC, round LIMIT ? OFFSET ?",
+            sort = "created_at DESC, round"
+            if order == "queue":
+                sort = f"{_STAGE}, CASE WHEN {_STAGE} < 3 THEN queue_key END, {sort}"
+            rows = conn.execute(f"SELECT * FROM tasks{clause} ORDER BY {sort} LIMIT ? OFFSET ?",
                                 (*args, limit, offset)).fetchall()
         return [_task(row) for row in rows], total
+
+    def queue(self) -> list[str]:
+        """排队中（已到开始时间）的任务，按执行顺序。"""
+        with self.db.connect() as conn:
+            rows = conn.execute(f"SELECT id FROM tasks WHERE {_QUEUED} ORDER BY queue_key, round",
+                                (now_iso(),)).fetchall()
+        return [row[0] for row in rows]
+
+    def move(self, task_id: str, to: str) -> bool:
+        """调整排队任务的执行顺序（插队）：to 为 top 排到最前、up 前移一位、down 后移一位。
+        只调整排队中的任务之间的先后，不影响执行中和定时未到的。任务不在排队中时返回 False。"""
+        with self.db.transaction() as conn:
+            rows = conn.execute(f"SELECT id, queue_key FROM tasks WHERE {_QUEUED} ORDER BY queue_key, round",
+                                (now_iso(),)).fetchall()
+            ids = [row["id"] for row in rows]
+            if task_id not in ids:
+                return False
+            index = ids.index(task_id)
+            target = {"top": 0, "up": max(0, index - 1), "down": min(len(ids) - 1, index + 1)}[to]
+            ids.insert(target, ids.pop(index))
+            previous = None
+            for tid, key in zip(ids, sorted(row["queue_key"] for row in rows), strict=True):
+                # 沿用原来的这组键，只换分配顺序（相同的键错开一点，保证先后确定）
+                previous = key if previous is None else max(key, previous + 1e-3)
+                conn.execute("UPDATE tasks SET queue_key = ? WHERE id = ?", (previous, tid))
+        return True
 
     def summary(self) -> dict:
         """全部任务的概况（任务列表页顶部的指标）与筛选项中的创建人。"""
@@ -388,11 +435,10 @@ class TaskStore:
         return [dict(row) for row in rows]
 
     def claim_next(self) -> Task | None:
-        """取最早的、已到开始时间的排队任务并置为执行中；多个工作线程并发调用也只会有一个拿到。"""
+        """按排队顺序取第一个已到开始时间的任务并置为执行中；多个工作线程并发调用也只会有一个拿到。"""
         with self.db.transaction() as conn:
             row = conn.execute(
-                "SELECT * FROM tasks WHERE status = 'pending' AND (scheduled_at IS NULL OR scheduled_at <= ?) "
-                "ORDER BY COALESCE(scheduled_at, created_at), round LIMIT 1", (now_iso(),)
+                f"SELECT * FROM tasks WHERE {_QUEUED} ORDER BY queue_key, round LIMIT 1", (now_iso(),)
             ).fetchone()
             if row is None:
                 return None

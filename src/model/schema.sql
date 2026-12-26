@@ -216,3 +216,9 @@ INSERT INTO reviews (fingerprint, decision, reason, comment, reviewer, created_a
 DELETE FROM reviews WHERE repo = '';
 DROP INDEX idx_reviews_fingerprint;
 CREATE INDEX idx_reviews_repo ON reviews (repo, fingerprint, id);
+
+-- @migration 015_queue_key
+-- 排队顺序：数字小的先执行。默认为开始时间（定时任务为定时时间，否则为创建时间）的秒数，插队时调整
+ALTER TABLE tasks ADD COLUMN queue_key REAL NOT NULL DEFAULT 0;
+UPDATE tasks SET queue_key = COALESCE((julianday(COALESCE(scheduled_at, created_at)) - 2440587.5) * 86400, 0)
+    + round * 0.001;

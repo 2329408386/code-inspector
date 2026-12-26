@@ -120,12 +120,26 @@ def task_name(body: TaskCreate, kind_title: str) -> str:
 
 @router.get("/tasks")
 def list_tasks(_: CurrentUser, runtime: RuntimeDep, repo: str = "", status: str = "", kind: str = "",
-               created_by: str = "", topic: str = "", page: int = Query(1, ge=1),
-               page_size: int = Query(20, ge=1, le=200)) -> dict:
-    """任务列表：按代码仓、状态、类型（full / incremental / eval）、创建人、检查主题筛选，分页；附全部任务的概况。"""
+               created_by: str = "", topic: str = "", order: Literal["queue", "time"] = "queue",
+               page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=200)) -> dict:
+    """任务列表：按代码仓、状态、类型（full / incremental / eval）、创建人、检查主题筛选，分页；附全部任务的概况。
+    order：queue 执行中、排队中、定时的在前（按执行顺序），time 按创建时间。queue 为排队任务的执行顺序。"""
     items, total = runtime.tasks.search(repo=repo, status=status, kind=kind, created_by=created_by, topic=topic,
-                                        offset=(page - 1) * page_size, limit=page_size)
-    return {"items": items, "total": total, "page": page, "page_size": page_size, "summary": runtime.tasks.summary()}
+                                        order=order, offset=(page - 1) * page_size, limit=page_size)
+    return {"items": items, "total": total, "page": page, "page_size": page_size, "summary": runtime.tasks.summary(),
+            "queue": runtime.tasks.queue()}
+
+
+class MoveRequest(BaseModel):
+    to: Literal["top", "up", "down"]
+
+
+@router.post("/tasks/{task_id}/move")
+def move_task(task_id: str, body: MoveRequest, _: AdminUser, runtime: RuntimeDep) -> dict:
+    """插队：调整排队中任务的执行顺序（排到最前、前移、后移一位）。"""
+    if not runtime.tasks.move(task_id, body.to):
+        raise HTTPException(409, "只有排队中的任务可以调整顺序")
+    return {"queue": runtime.tasks.queue()}
 
 
 @router.post("/tasks")
