@@ -60,19 +60,20 @@ function queueButtons(task, queue, refresh) {
       refresh();
     } catch (err) { toast(err.message, true); }
   };
-  const last = index === queue.length - 1;
-  return [
-    h('button', { class: 'small-btn', disabled: index === 0, title: '排到最前，下一个执行', onclick: move('top') }, '插队'),
-    h('button', { class: 'small-btn', disabled: index === 0, title: '前移一位', onclick: move('up') }, '↑'),
-    h('button', { class: 'small-btn', disabled: last, title: '后移一位', onclick: move('down') }, '↓'),
-  ];
+  const button = (to, text, tip, disabled) => h('button', { disabled, title: tip, onclick: move(to) }, text);
+  return h('span', { class: 'queue-ctl' },
+    button('top', '插队', '排到最前，下一个执行', index === 0),
+    button('up', '↑', '前移一位', index === 0),
+    button('down', '↓', '后移一位', index === queue.length - 1));
 }
 
 // queue：排队中任务的执行顺序（id 列表）
 const taskColumns = (refresh, queue) => [
   ['任务', (t) => h('a', { href: `#/task/${t.id}`, class: 'task-name', title: t.name || t.id }, taskName(t))],
   ['状态', (t) => (queue.includes(t.id)
-    ? h('span', {}, statusBadge(t), h('span', { class: 'small muted' }, ` 第 ${queue.indexOf(t.id) + 1} 位`))
+    ? h('div', { class: 'queue-cell' },
+      h('span', {}, statusBadge(t), h('span', { class: 'small muted' }, ` 第 ${queue.indexOf(t.id) + 1} 位`)),
+      queueButtons(t, queue, refresh))
     : statusBadge(t)), 'nowrap'],
   ['代码仓', (t) => clip(t.repo, 'b')],
   ['类型', (t) => (t.kind === 'incremental' ? `增量 → ${t.base_branch}` : t.eval_batch ? `评测 · 第 ${t.round} 轮` : '全量'),
@@ -81,7 +82,7 @@ const taskColumns = (refresh, queue) => [
     t.commit_sha ? h('code', { class: 'muted' }, ` @ ${t.commit_sha.slice(0, 8)}`) : '')],
   ['检查主题', (t) => clip(t.topics.join('、'))],
   ['创建', (t) => h('span', { class: 'small muted' }, `${t.created_by} · ${fmtShort(t.created_at)}`), 'nowrap'],
-  ['', (t) => h('span', { class: 'row-actions' }, queueButtons(t, queue, refresh), taskActions(t, refresh)), 'nowrap'],
+  ['', (t) => taskActions(t, refresh), 'nowrap'],
 ];
 
 export async function render(view) {
