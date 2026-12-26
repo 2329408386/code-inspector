@@ -186,12 +186,14 @@ function infoCard(task) {
       ? `；主题版本 ${Object.entries(task.topic_revisions).map(([t, r]) => `${t} #${r}`).join('、')}` : ''}`));
 }
 
-// 进度条：L2、L3 按已完成的调用 / 会话数显示百分比
+// 进度条：L2、L3 按已完成的调用 / 会话数显示百分比；note 说明总数怎么来的（如 L2 的片数 × 规则批数 × 扫描次数）
 function progressBar(p) {
   const percent = p.total ? Math.floor((p.done / p.total) * 100) : 0;
-  return h('div', { class: 'progress' },
-    h('div', { class: 'progress-track' }, h('div', { class: 'progress-fill', style: `width:${percent}%` })),
-    h('span', { class: 'small' }, `${percent}%（${p.done} / ${p.total}${p.stage === 'l3' ? ' 次会话' : ' 次调用'}）`));
+  return h('div', {},
+    h('div', { class: 'progress' },
+      h('div', { class: 'progress-track' }, h('div', { class: 'progress-fill', style: `width:${percent}%` })),
+      h('span', { class: 'small' }, `${percent}%（${p.done} / ${p.total}${p.stage === 'l3' ? ' 次会话' : ' 次调用'}）`)),
+    p.note && h('div', { class: 'small muted' }, p.note));
 }
 
 // 各阶段进度：已完成的显示结果，执行中的标出当前阶段（L2、L3 带进度条）

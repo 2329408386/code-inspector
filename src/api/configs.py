@@ -135,7 +135,7 @@ def _validated(kind: str, name: str, body: dict, runtime) -> BaseModel:
     if kind == "model":
         if "keys" not in data and ("api_key" in data or "concurrency" in data):     # 旧格式：单个 key
             data["keys"] = [{"name": "key-1", "api_key": data.pop("api_key", ""),
-                             "concurrency": data.pop("concurrency", 2)}]
+                             "busy": data.pop("concurrency", 2)}]
         if isinstance(data.get("keys"), list):
             # api_key 留空：沿用已保存的同名 key（改了名称时前端带 saved_as 指向原名）
             saved = _saved_keys(runtime.configs.get(kind, name) if name else None)

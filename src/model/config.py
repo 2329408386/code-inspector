@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from itertools import dropwhile
 from pathlib import PurePosixPath
 from typing import Literal
@@ -16,6 +17,14 @@ from ..util import git
 from .topic import L1Rule, L2Rule, Topic
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+# 忙时（服务器本地时间）：星期几（0 为周一）→ [开始, 结束) 点；其余时间为闲时，模型按 key 的闲时并发调用
+BUSY_HOURS = {0: (9, 21), 1: (9, 21), 2: (9, 21), 3: (9, 21), 4: (9, 21), 5: (9, 18)}
+
+
+def is_busy(at: datetime | None = None) -> bool:
+    at = (at or datetime.now()).astimezone()
+    start, end = BUSY_HOURS.get(at.weekday(), (0, 0))
+    return start <= at.hour < end
 
 
 def _check_upload(url: str) -> None:
@@ -76,12 +85,27 @@ class Repo(BaseModel):
 
 
 class ModelKey(BaseModel):
-    """模型的一个 API Key。公司网关通常按 key 限并发，每个 key 单独设置并发数，模型池按 key 分配调用。"""
+    """模型的一个 API Key。公司网关通常按 key 限并发，每个 key 单独设置忙时、闲时的并发数（忙时见 BUSY_HOURS），
+    模型池按 key 分配调用，到点自动切换。"""
 
     name: str = Field(min_length=1, max_length=40)   # 便于识别，如 key-1、team-a
     api_key: str = ""              # 为空：codex / opencode 用 CLI 本机的登录；存在服务端，接口不返回
-    concurrency: int = Field(default=2, ge=1, le=64)
+    busy: int = Field(default=2, ge=1, le=64)        # 忙时并发
+    idle: int = Field(default=4, ge=1, le=64)        # 闲时并发
     enabled: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy(cls, data: object) -> object:
+        """旧版本只有一个并发数 concurrency，读取时作为忙时并发。"""
+        if isinstance(data, dict) and "concurrency" in data:
+            data = {**data, "busy": data.get("busy", data["concurrency"])}
+            data.pop("concurrency")
+        return data
+
+    def limit(self, at: datetime | None = None) -> int:
+        """某个时刻（默认现在）的并发数。"""
+        return self.busy if is_busy(at) else self.idle
 
 
 class ModelRoute(BaseModel):
@@ -94,7 +118,7 @@ class ModelRoute(BaseModel):
     """
 
     name: str
-    use_for: list[Literal["l2", "l3"]] = Field(default_factory=lambda: ["l2", "l3"], min_length=1)
+    use_for: Literal["l2", "l3"] = "l2"
     engine: Literal["chat", "codex", "opencode"] = "codex"
     model: str = ""                # 为空表示用 CLI 本机配置的默认模型（chat 必填）
     base_url: str = Field(default="", pattern=r"^(https?://\S+)?$")
@@ -106,12 +130,17 @@ class ModelRoute(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _single_key(cls, data: object) -> object:
-        """旧版本每个模型只有一个 api_key 和 concurrency，读取时转成只有一个 key 的列表。"""
-        if isinstance(data, dict) and "keys" not in data and ("api_key" in data or "concurrency" in data):
-            data = dict(data)
+    def _legacy(cls, data: object) -> object:
+        """兼容旧版本：每个模型只有一个 api_key 和 concurrency 时转成只有一个 key 的列表；
+        use_for 曾是列表（可同时用于 L2、L3，启动时已拆分，见 seed.migrate_models），旧配置版本读取时取第一个。"""
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        if "keys" not in data and ("api_key" in data or "concurrency" in data):
             data["keys"] = [{"name": "key-1", "api_key": data.pop("api_key", ""),
                              "concurrency": data.pop("concurrency", 2)}]
+        if isinstance(data.get("use_for"), list):
+            data["use_for"] = (data["use_for"] or ["l2"])[0]
         return data
 
     @model_validator(mode="after")
@@ -124,7 +153,7 @@ class ModelRoute(BaseModel):
         if self.engine == "chat":
             if not self.base_url or not self.model:
                 raise ValueError("OpenAI 兼容接口需要填写网关地址和模型名")
-            if "l3" in self.use_for:
+            if self.use_for == "l3":
                 raise ValueError("L3 需要自行查阅代码，只能用 codex / opencode")
         return self
 
@@ -132,10 +161,14 @@ class ModelRoute(BaseModel):
     def active_keys(self) -> list[ModelKey]:
         return [k for k in self.keys if k.enabled]
 
+    def capacity(self, at: datetime | None = None) -> int:
+        """某个时刻（默认现在）所有启用的 key 的并发数之和。"""
+        return sum(k.limit(at) for k in self.active_keys)
+
     @property
-    def capacity(self) -> int:
-        """所有启用的 key 的并发数之和。"""
-        return sum(k.concurrency for k in self.active_keys)
+    def peak(self) -> int:
+        """忙时、闲时中较大的并发数之和：线程数按它开，实际并发由模型池按当前时段限制。"""
+        return sum(max(k.busy, k.idle) for k in self.active_keys)
 
 
 KINDS: dict[str, tuple[str, type[BaseModel]]] = {
@@ -176,7 +209,7 @@ class Snapshot:
 
     def routes(self, layer: str) -> list[ModelRoute]:
         """某层可用的模型，按优先级排序（数字小的优先，同级按名称）。"""
-        return sorted((r for r in self.models.values() if layer in r.use_for), key=lambda r: (r.priority, r.name))
+        return sorted((r for r in self.models.values() if r.use_for == layer), key=lambda r: (r.priority, r.name))
 
     def repo(self, name: str) -> Repo:
         if name not in self.repos:

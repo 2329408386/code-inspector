@@ -92,8 +92,8 @@ class ModelPool:
 
     def _free(self, slot: Slot) -> int:
         route, key = slot
-        usage = self._usage.setdefault(slot_name(route, key), _Usage(key.concurrency))
-        usage.size = key.concurrency                       # 配置改了并发数立即生效
+        usage = self._usage.setdefault(slot_name(route, key), _Usage(key.limit()))
+        usage.size = key.limit()                           # 配置改了并发数、忙闲时段切换都立即生效
         return usage.size - usage.used
 
     def _acquire(self, slots: list[Slot]) -> Slot:

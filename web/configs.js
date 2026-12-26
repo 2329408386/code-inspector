@@ -2,13 +2,15 @@
 import { api, badge, fmtShort, h, isAdmin, lines, modal, pageHead, toast, upload } from './lib.js';
 
 let currentKind = 'repo';
+let modelLayer = '';      // 模型列表只看用于哪一层：'' 全部、l2、l3
 
 const TITLES = { repo: '代码仓', topic: '检查主题', model: '模型' };
 const HELP = {
   repo: '要扫描的代码仓。新建扫描任务时会带出这里的检查主题和目录，可临时修改。',
   topic: '一类要检查的问题：L1 工具规则 + L2 规则 + 提示词。内置的“多线程”没被改过时会随版本自动更新。',
-  model: '模型是全局的，所有代码仓共用。一个模型可以配多个 API Key，每个 key 单独设置并发数（如公司网关每个 key 只允许 2 个并发）；'
-    + '所有启用的 key 一起分担调用，总并发越大 L2 / L3 越快。'
+  model: '模型是全局的，所有代码仓共用，每个模型用于 L2 或 L3 其中一层。一个模型可以配多个 API Key，'
+    + '每个 key 单独设置忙时、闲时的并发数（如公司网关每个 key 忙时只允许 2 个并发）；'
+    + '所有启用的 key 一起分担调用，总并发越大 L2 / L3 越快。同一时间只执行一个扫描任务，其余排队。'
     + '分配：按优先级先用排前面的，同级的 key 之间均匀分摊，都满了排队；调用失败换别的 key 或模型，连续失败 2 次的 key 冷却 5 分钟。'
     + '一个都不配时，L2、L3 都用服务器本机的 codex。',
 };
@@ -203,9 +205,14 @@ const REPO_FIELDS = [
     hint: '可选。填写后可以从问题直接跳到代码。' },
 ];
 
+const BUSY_TEXT = '忙时为周一至周五 9~21 点、周六 9~18 点，其余为闲时';
+const NEW_KEY = { busy: 2, idle: 4, enabled: true };
+const sumKeys = (keys, field) => keys.reduce((n, k) => n + (Number(k[field]) || 0), 0);
+
 const MODEL_FIELDS = [
-  { key: 'use_for', label: '用于', type: 'checks', default: ['l2', 'l3'],
-    options: [['l2', 'L2 直扫（找问题）'], ['l3', 'L3 判别（拦截非问题）']] },
+  { key: 'use_for', label: '用于', type: 'select', default: 'l2',
+    options: [['l2', 'L2 直扫（找问题）'], ['l3', 'L3 判别（拦截非问题）']],
+    hint: '一个模型只用于一层；同一个模型两层都要用，就复制一份改成另一层。' },
   { key: 'engine', label: '类型', type: 'select',
     options: [['codex', 'codex（Agent，可自行查代码）'], ['opencode', 'opencode（Agent）'], ['chat', 'OpenAI 兼容接口（只看给定代码）']],
     hint: 'L3 需要自行查阅代码，只能用 codex / opencode；OpenAI 兼容接口只能用于 L2。' },
@@ -213,7 +220,8 @@ const MODEL_FIELDS = [
   { key: 'base_url', label: '网关地址', placeholder: 'https://gateway.example.com/v1',
     hint: 'Agent 留空则用本机登录（如 ~/.codex）；OpenAI 兼容接口必填。' },
   { key: 'keys', label: 'API Key', type: 'keys',
-    hint: '每个 key 的并发数按网关的限制填写；密钥只保存在服务端，页面上不显示，留空表示不修改。Agent 留空则用本机登录。' },
+    hint: `并发按网关对每个 key 的限制填写，${BUSY_TEXT}，到点自动切换。`
+      + '密钥只保存在服务端，页面上不显示，留空表示不修改。Agent 留空则用本机登录。' },
   { key: 'priority', label: '优先级', type: 'select', default: 1,
     options: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n === 1 ? '1（最高）' : String(n)]),
     hint: '数字小的先用，满了才用下一级。想让几个模型一起分担，设成同一优先级。' },
@@ -266,15 +274,20 @@ function depsEditor(value, readonly) {
   };
 }
 
-// 模型的 key 列表：名称、密钥、并发数、启用；改名时带上 saved_as，服务端据此沿用已保存的密钥
+// 模型的 key 列表：名称、密钥、忙时 / 闲时并发、启用；改名时带上 saved_as，服务端据此沿用已保存的密钥
 function keysEditor(value, readonly) {
-  const rows = (value.length ? value : [{ name: 'key-1', concurrency: 2, enabled: true }])
+  const rows = (value.length ? value : [{ name: 'key-1', ...NEW_KEY }])
     .map((k) => ({ ...k, api_key: '', saved_as: k.has_api_key ? k.name : undefined }));
   const body = h('tbody');
   const total = h('span', { class: 'small muted' });
   const sum = () => {
     const on = rows.filter((r) => r.enabled !== false);
-    total.textContent = `启用 ${on.length} 个 key，总并发 ${on.reduce((n, r) => n + (Number(r.concurrency) || 0), 0)}`;
+    total.textContent = `启用 ${on.length} 个 key，总并发：忙时 ${sumKeys(on, 'busy')}、闲时 ${sumKeys(on, 'idle')}`;
+  };
+  const number = (row, key) => {
+    const el = h('input', { type: 'number', min: 1, max: 64, value: row[key], readonly, style: 'width:72px' });
+    el.addEventListener('input', () => { row[key] = Number(el.value); sum(); });
+    return el;
   };
   const draw = () => {
     body.replaceChildren(...rows.map((row, i) => {
@@ -283,14 +296,11 @@ function keysEditor(value, readonly) {
       const secret = h('input', { type: 'password', readonly, autocomplete: 'new-password', style: 'width:100%',
         placeholder: row.has_api_key ? '已设置，留空表示不修改' : '填写密钥（Agent 可留空用本机登录）' });
       secret.addEventListener('input', () => { row.api_key = secret.value.trim(); });
-      const conc = h('input', {
-        type: 'number', min: 1, max: 64, value: row.concurrency ?? 2, readonly, style: 'width:80px',
-      });
-      conc.addEventListener('input', () => { row.concurrency = Number(conc.value); sum(); });
       const on = h('input', { type: 'checkbox', disabled: readonly });
       on.checked = row.enabled !== false;
       on.addEventListener('change', () => { row.enabled = on.checked; sum(); });
-      return h('tr', {}, h('td', {}, name), h('td', {}, secret), h('td', {}, conc), h('td', {}, on),
+      return h('tr', {}, h('td', {}, name), h('td', {}, secret), h('td', {}, number(row, 'busy')),
+        h('td', {}, number(row, 'idle')), h('td', {}, on),
         h('td', {}, !readonly && rows.length > 1 && removeButton(() => { rows.splice(i, 1); draw(); })));
     }));
     sum();
@@ -300,11 +310,11 @@ function keysEditor(value, readonly) {
     while (rows.some((r) => r.name === `key-${n}`)) n += 1;
     return `key-${n}`;
   };
-  const add = () => { rows.push({ name: nextName(), concurrency: 2, enabled: true }); draw(); };
+  const add = () => { rows.push({ name: nextName(), ...NEW_KEY }); draw(); };
   draw();
   return {
     el: h('div', {},
-      h('table', { class: 'keys' }, headRow(['名称', '密钥', '并发', '启用', '']), body),
+      h('table', { class: 'keys' }, headRow(['名称', '密钥', '忙时并发', '闲时并发', '启用', '']), body),
       h('div', { class: 'row', style: 'margin-top:8px' },
         !readonly && h('button', { type: 'button', class: 'small-btn', onclick: add }, '+ 添加 key'),
         total)),
@@ -487,8 +497,8 @@ function summary(kind, d) {
   }
   if (kind === 'model') {
     const on = (b.keys || []).filter((k) => k.enabled !== false);
-    return [b.use_for.map((x) => x.toUpperCase()).join(' + '), `优先级 ${b.priority}`, b.engine, b.model,
-      `${on.length} 个 key，并发 ${on.reduce((n, k) => n + k.concurrency, 0)}`].filter(Boolean).join(' · ');
+    return [b.use_for.toUpperCase(), `优先级 ${b.priority}`, b.engine, b.model,
+      `${on.length} 个 key，并发 ${sumKeys(on, 'busy')} / ${sumKeys(on, 'idle')}（忙 / 闲）`].filter(Boolean).join(' · ');
   }
   const enabled = (list) => list.filter((r) => r.enabled).length;
   return `${b.title} · L1 ${enabled(b.l1_rules)} 条 · L2 ${enabled(b.l2_rules)} 条`;
@@ -522,13 +532,24 @@ export async function render(view) {
     tick();
   }
 
+  // 模型按用于哪层筛选，先 L2 后 L3，同层按优先级、名称
+  const modelFilter = (docs, selected) => h('div', { class: 'seg-ctl', style: 'margin-bottom:8px' },
+    [['', '全部'], ['l2', 'L2'], ['l3', 'L3']].map(([layer, text]) => h('button', {
+      class: modelLayer === layer ? 'active' : '', onclick: () => { modelLayer = layer; loadList(selected); },
+    }, `${text} ${layer ? docs.filter((d) => d.body.use_for === layer).length : docs.length}`)));
+  const shownModels = (docs) => docs.filter((d) => !modelLayer || d.body.use_for === modelLayer)
+    .sort((a, b) => a.body.use_for.localeCompare(b.body.use_for) || a.body.priority - b.body.priority
+      || a.name.localeCompare(b.name));
+
   async function loadList(selected) {
     const docs = await api(`/api/configs/${currentKind}`);
     if (currentKind === 'topic') topicNames = docs.map((d) => d.name);
     help.textContent = HELP[currentKind];
     const activity = {};      // 模型名 → 显示“支撑几个任务”的元素
+    const model = currentKind === 'model';
     list.replaceChildren(
-      ...docs.map((d) => h('a', {
+      model ? modelFilter(docs, selected) : '',
+      ...(model ? shownModels(docs) : docs).map((d) => h('a', {
         href: 'javascript:void 0', class: d.name === selected ? 'active' : '', onclick: () => open(d.name),
       },
         h('div', {}, d.name), h('div', { class: 'small muted' }, summary(currentKind, d)),
@@ -698,7 +719,7 @@ export async function render(view) {
 
   // 新建检查主题时沿用已有主题的提示词和驳回原因，只需填写规则
   async function openNew() {
-    let body = {};
+    let body = currentKind === 'model' && modelLayer ? { use_for: modelLayer } : {};   // 正在看哪层就新建哪层的
     if (currentKind === 'topic' && topicNames.length) {
       const base = (await api(`/api/configs/topic/${encodeURIComponent(topicNames[0])}`)).body;
       const { languages, reject_reasons, prompts, attrs } = base;

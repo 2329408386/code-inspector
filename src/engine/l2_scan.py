@@ -135,6 +135,17 @@ def to_candidates(data: dict, piece: Slice, rules: list[L2Rule]) -> list[Candida
     return found
 
 
+def describe_calls(slices: int, per_pass: int, passes: int) -> str:
+    """L2 调用次数的构成，如“369 片 × 2 批规则（每批最多 20 条）× 扫 2 次 = 1476 次调用”。per_pass 为扫一次的调用数。"""
+    parts = [f"{slices} 片"]
+    if per_pass != slices:
+        batches = f"× {per_pass // slices} 批规则" if slices and per_pass % slices == 0 else f"共 {per_pass} 批规则"
+        parts.append(f"{batches}（每批最多 {L2_RULES_PER_CALL} 条）")
+    if passes > 1:
+        parts.append(f"× 扫 {passes} 次")
+    return f"{' '.join(parts)} = {per_pass * passes} 次调用" if len(parts) > 1 else f"{slices} 次调用"
+
+
 class L2Stage(Stage):
     name = "l2"
     title = "L2 LLM 直扫"
@@ -153,10 +164,11 @@ class L2Stage(Stage):
             jobs = [(s, s.l2_rules[i:i + L2_RULES_PER_CALL]) for s in ctx.slices
                     for i in range(0, len(s.l2_rules), L2_RULES_PER_CALL)]
         passes = max(1, ctx.task.l2_passes)
+        breakdown = describe_calls(len(ctx.slices), len(jobs), passes)
         jobs = jobs * passes           # 扫 N 次：同样的调用独立做 N 遍，结果取合集（去重阶段合并同一问题）
         found: list[Candidate] = []
         failed = 0
-        tick = ctx.counter("l2", len(jobs))
+        tick = ctx.counter("l2", len(jobs), breakdown)
         with ThreadPoolExecutor(max(1, min(len(jobs), ctx.capacity("l2")))) as pool:
             for result in pool.map(lambda pair: tick(self._scan(ctx, pair[0], *pair[1])), enumerate(jobs)):
                 if result is None:
@@ -168,8 +180,7 @@ class L2Stage(Stage):
         ctx.candidates += found
         if failed == len(jobs):
             raise RuntimeError(f"L2 的 {failed} 次调用全部失败，详见模型调用记录")
-        times = f"扫描 {passes} 次共 " if passes > 1 else ""
-        return f"{times}{len(jobs)} 次调用，失败 {failed} 次，发现 {len(found)} 条"
+        return f"{breakdown}，失败 {failed} 次，发现 {len(found)} 条"
 
     def _scan(self, ctx: Context, index: int, piece: Slice, rules: list[L2Rule]) -> list[Candidate] | None:
         """扫描一个切片的一组规则；失败返回 None（单次失败不影响整体）。"""

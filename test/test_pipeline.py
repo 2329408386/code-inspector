@@ -71,7 +71,7 @@ def configure(client, admin, git_repo):
                json={"body": {"url": str(git_repo), "browse_url": "https://git.example/{commit}/{file}#L{line}"}})
     # L2 用 chat 模型；L3 没配模型，兜底用本机 codex（测试中替换为假 Agent）
     res = client.put("/api/configs/model/chat-a", headers=admin, json={"body": {
-        "use_for": ["l2"], "engine": "chat", "model": "fake", "base_url": "http://fake.local/v1"}})
+        "use_for": "l2", "engine": "chat", "model": "fake", "base_url": "http://fake.local/v1"}})
     assert res.status_code == 200, res.text
 
 
@@ -144,7 +144,7 @@ def test_l2_failover_and_all_failed(client, git_repo):
     runtime = client.app.state.runtime
     configure(client, admin, git_repo)
     client.put("/api/configs/model/chat-b", headers=admin, json={"body": {
-        "use_for": ["l2"], "engine": "chat", "model": "other", "base_url": "http://b.local/v1"}})
+        "use_for": "l2", "engine": "chat", "model": "other", "base_url": "http://b.local/v1"}})
     used = []
 
     def flaky(route, gateway, prompt, **_):
@@ -310,7 +310,7 @@ def test_l2_with_agent(client, git_repo):
     admin = login(client)
     runtime = client.app.state.runtime
     client.put("/api/configs/repo/demo", headers=admin, json={"body": {"url": str(git_repo), "include": ["order/"]}})
-    assert client.put("/api/configs/model/codex", headers=admin, json={"body": {"use_for": ["l2"]}}).status_code == 200
+    assert client.put("/api/configs/model/codex", headers=admin, json={"body": {"use_for": "l2"}}).status_code == 200
     prompts = []
 
     def l2_agent(route, gateway, prompt, *, system, workdir, **_):
@@ -537,7 +537,7 @@ def test_task_name_and_models(client, git_repo):
     setup_stages(runtime, chat, FakeAgent())
     configure(client, admin, git_repo)
     client.put("/api/configs/model/chat-b", headers=admin, json={"body": {
-        "use_for": ["l2"], "engine": "chat", "model": "fake-b", "base_url": "http://fake-b.local/v1"}})
+        "use_for": "l2", "engine": "chat", "model": "fake-b", "base_url": "http://fake-b.local/v1"}})
     res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "models": {"l2": ["nope"]}})
     assert res.status_code == 422 and "nope" in res.json()["detail"]
     res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "models": {"l3": ["chat-a"]}})
@@ -560,7 +560,7 @@ def test_task_name_and_models(client, git_repo):
     assert client.get(f"/api/tasks/{task['id']}", headers=admin).json()["task"]["status"] == "success"
     assert seen and all(names == ["chat-b"] for names in seen[:1])  # L2 只用选中的模型
     events = client.get(f"/api/tasks/{task['id']}", headers=admin).json()["events"]
-    assert any(e["stage"] == "l2" and "扫描 2 次" in e["message"] for e in events)   # 默认扫 2 次取合集
+    assert any(e["stage"] == "l2" and "× 扫 2 次" in e["message"] for e in events)   # 默认扫 2 次取合集
     assert runtime.pool.activity() == {} or all(not a["tasks"] for a in runtime.pool.activity().values())
     assert client.get("/api/configs/model-activity", headers=admin).status_code == 200
 

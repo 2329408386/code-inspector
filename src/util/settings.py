@@ -43,7 +43,7 @@ class Settings(BaseModel):
     max_upload_mb: int = Field(500, ge=1)
     max_upload_files: int = Field(50000, ge=1)
     # 以下不写在 config.json 中，测试时覆盖
-    workers: int = 2               # 同时执行的扫描任务数；0 表示不启动工作线程
+    worker: bool = True            # 是否启动执行任务的工作线程（只有一个，同一时间只跑一个任务）
     data_dir: Path = ROOT / "data"
     topics_dir: Path = ROOT / "topics"
 

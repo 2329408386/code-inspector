@@ -17,7 +17,7 @@ use_tools()
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return Settings(data_dir=tmp_path / "data", topics_dir=ROOT / "topics",
-                    admin=AdminConfig(username="admin", password="admin-pass-1"), workers=0)
+                    admin=AdminConfig(username="admin", password="admin-pass-1"), worker=False)
 
 
 @pytest.fixture

@@ -93,10 +93,12 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 
 ## 模型
 
-- 配置中心的“模型”：可用于 L2、L3；chat（OpenAI 兼容接口）只能用于 L2，L3 必须是 codex / opencode。
-  一个都没配时，L2、L3 都用本机 codex（~/.codex 的登录与配置）。
+- 配置中心的“模型”：每个只用于 L2 或 L3 其中一层（旧配置启动时由 `seed.migrate_models` 拆分）；
+  chat（OpenAI 兼容接口）只能用于 L2，L3 必须是 codex / opencode。一个都没配时，L2、L3 都用本机 codex（~/.codex 的登录与配置）。
 - 模型全局共用，不按代码仓绑定。同一层有多个时（`ModelPool.call`）：按优先级（数字小的优先，同级按名称）
   选并发没满的，满了溢出到下一个；调用失败换下一个；连续失败 2 次的冷却 5 分钟（状态只在内存中）。
+- 每个 key 有忙时、闲时两个并发（默认 2 / 4）；忙时为周一至周五 9~21 点、周六 9~18 点（`config.BUSY_HOURS`，
+  服务器本地时间），到点自动切换。同一时间只执行一个任务（一个工作线程），其余排队。
 - 配置中心可“测试连接”（`Runtime.probe_model`），用表单当前内容发一条最简单的请求。
 - codex / opencode 用系统安装的；`use_tools()` 会把 ~/.opencode/bin、~/.local/bin、npm 全局目录、
   nvm 的 node 目录加到 PATH 末尾，这样服务不从交互式 shell 启动也能找到。

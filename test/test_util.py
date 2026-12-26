@@ -1,12 +1,13 @@
 """公共实现单元测试：Java 结构解析、JSON 提取、模型路由池、chat 流式接口、Agent 命令与超时、PATH。"""
 import json
 import threading
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-from src.model.config import ModelRoute
+from src.model.config import ModelKey, ModelRoute, is_busy
 from src.util import agent, llm
 from src.util.agent import codex_command, opencode_command, opencode_command_run
 from src.util.lang import JavaLanguage, for_file, parse
@@ -58,8 +59,8 @@ def test_pool_failover_and_cooldown(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(llm, "_clock", lambda: now[0])
     pool = ModelPool()
-    a = ModelRoute(name="a", engine="chat", model="m1", base_url="http://env/v1/", use_for=["l2"])
-    b = ModelRoute(name="b", engine="chat", model="m2", base_url="http://b/v1", use_for=["l2"])
+    a = ModelRoute(name="a", engine="chat", model="m1", base_url="http://env/v1/", use_for="l2")
+    b = ModelRoute(name="b", engine="chat", model="m2", base_url="http://b/v1", use_for="l2")
     calls = []
 
     def fn(route, gateway):
@@ -88,8 +89,8 @@ def test_pool_failover_and_cooldown(monkeypatch):
 def test_pool_overflow_by_priority():
     """优先用排前面的模型，并发满了分给下一个。"""
     pool = ModelPool()
-    a = ModelRoute(name="a", keys=[{"name": "k", "concurrency": 1}])
-    b = ModelRoute(name="b", priority=2, keys=[{"name": "k", "concurrency": 1}])
+    a = ModelRoute(name="a", keys=[{"name": "k", "busy": 1, "idle": 1}])
+    b = ModelRoute(name="b", priority=2, keys=[{"name": "k", "busy": 1, "idle": 1}])
     assert pool.call([a, b], lambda r, g: r.name) == (a, "a")
     held = pool._acquire([(a, a.keys[0])])             # a 的并发占满
     assert pool.call([a, b], lambda r, g: r.name) == (b, "b")
@@ -100,11 +101,11 @@ def test_pool_overflow_by_priority():
 def test_pool_spreads_over_keys_and_waits():
     """同一优先级内按空闲并发最多的 key 分配；全部占满时等待任意一个空出来。"""
     pool = ModelPool()
-    a = ModelRoute(name="a", keys=[{"name": "k1", "api_key": "s1", "concurrency": 2},
-                                   {"name": "k2", "api_key": "s2", "concurrency": 2},
-                                   {"name": "off", "concurrency": 5, "enabled": False}])
-    b = ModelRoute(name="b", keys=[{"name": "k1", "concurrency": 1}])            # 同级的另一个模型
-    assert (a.capacity, len(a.active_keys)) == (4, 2)
+    a = ModelRoute(name="a", keys=[{"name": "k1", "api_key": "s1", "busy": 2, "idle": 2},
+                                   {"name": "k2", "api_key": "s2", "busy": 2, "idle": 2},
+                                   {"name": "off", "busy": 5, "idle": 5, "enabled": False}])
+    b = ModelRoute(name="b", keys=[{"name": "k1", "busy": 1, "idle": 1}])            # 同级的另一个模型
+    assert (a.capacity(), len(a.active_keys)) == (4, 2)
     slots = [(r, k) for r in (a, b) for k in r.active_keys]
     taken = [pool._acquire(slots) for _ in range(5)]
     assert [f"{r.name}/{k.name}" for r, k in taken] == ["a/k1", "a/k2", "b/k1", "a/k1", "a/k2"]
@@ -121,8 +122,13 @@ def test_pool_spreads_over_keys_and_waits():
 
 def test_model_route_keys():
     old = ModelRoute.model_validate({"name": "m", "api_key": "sk", "concurrency": 3})     # 旧格式
-    assert [(k.name, k.api_key, k.concurrency) for k in old.keys] == [("key-1", "sk", 3)]
-    assert ModelRoute(name="d").capacity == 2                                            # 默认一个 key，并发 2
+    assert [(k.name, k.api_key, k.busy, k.idle) for k in old.keys] == [("key-1", "sk", 3, 4)]   # 旧并发作为忙时
+    friday, saturday = datetime(2026, 12, 25, 20, 59), datetime(2026, 12, 26, 18, 0)
+    assert is_busy(friday) and not is_busy(saturday) and is_busy(saturday.replace(hour=9))
+    assert not is_busy(datetime(2026, 12, 27, 12)) and not is_busy(friday.replace(hour=8))    # 周日、早上 8 点闲时
+    route = ModelRoute(name="d")                                                          # 默认一个 key，忙 2 闲 4
+    assert (route.capacity(friday), route.capacity(saturday), route.peak) == (2, 4, 4)
+    assert ModelKey.model_validate({"name": "k", "busy": 3}).limit(saturday) == 4
     with pytest.raises(ValueError):
         ModelRoute(name="x", keys=[{"name": "k"}, {"name": "k"}])                        # 名称重复
     with pytest.raises(ValueError):
@@ -159,8 +165,8 @@ def test_agent_reasoning_effort_options():
 
 def test_pool_activity():
     pool = ModelPool()
-    route = ModelRoute(name="m", use_for=["l2"], engine="chat", model="x", base_url="http://g/v1",
-                       keys=[{"name": "k", "concurrency": 2}])
+    route = ModelRoute(name="m", use_for="l2", engine="chat", model="x", base_url="http://g/v1",
+                       keys=[{"name": "k", "busy": 2, "idle": 2}])
     pool.attach("t1", [route])
     pool.attach("t2", [route])
     inside = {}

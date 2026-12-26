@@ -6,7 +6,7 @@ import pytest
 from src.engine import rule_io
 from src.engine.context import Context, Slice
 from src.engine.dedup import merge
-from src.engine.estimate import History, estimate, slice_count
+from src.engine.estimate import History, estimate, l2_groups, slice_count
 from src.engine.evaluation import (
     Round,
     TaskResult,
@@ -18,13 +18,14 @@ from src.engine.evaluation import (
     rates,
     rule_stats,
 )
-from src.engine.l2_scan import finding_file, output_format
+from src.engine.l2_scan import describe_calls, finding_file, output_format
 from src.engine.l3_judge import apply_level_rules, merge_same_cause, parse_verdicts
 from src.engine.prepare import in_scope
 from src.engine.slicing import SliceStage, method_groups, numbered, numbered_lines
 from src.engine.tools import PathResolver, SarifResult, describe_spotbugs, parse_sarif
+from src.model.config import ResolvedRules
 from src.model.task import Candidate, Issue, Slicing
-from src.model.topic import LevelRule
+from src.model.topic import LevelRule, Topic
 from src.util.lang import for_file
 
 from .conftest import SOURCE
@@ -235,7 +236,7 @@ def test_merge_same_cause():
 def test_progress_counter():
     seen = []
     ctx = Context(task=None, config=None, settings=None, work_root=None, pool=None,
-                  progress=lambda stage, done, total: seen.append((stage, done, total)))
+                  progress=lambda stage, done, total, note="": seen.append((stage, done, total)))
     tick = ctx.counter("l2", 5)
     with ThreadPoolExecutor(3) as pool:
         assert list(pool.map(lambda n: tick(n * 2), range(5))) == [0, 2, 4, 6, 8]
@@ -311,17 +312,16 @@ def test_estimate_slices_and_history():
     assert slice_count(lines, Slicing(strategy="split")) == 2 + 3                      # A 拆成 2 片
     assert slice_count(lines, Slicing(strategy="methods", max_lines=1000)) == 3 + 3
     assert slice_count(lines, Slicing(strategy="merge", max_lines=500)) == 1 + 1 + 1   # A 单独；B+C；D
-    sizes = {path: n * 40 for path, n in lines.items()}
-    history = [History(10000, 400000, {"prepare": 20, "l1": 30}, {"l2": {"calls": 10, "duration": 2150},
-                                                                   "l3": {"calls": 5, "duration": 1000}}, 40)]
-    r = estimate(sizes, Slicing(), run_l1=True, run_l2=True, l2_topics=1, l3_batch=8,
-                 capacity={"l2": 2, "l3": 1}, history=history)
+    history = [History(10000, {"prepare": 20, "l1": 30}, {"l2": {"calls": 10, "duration": 2150},
+                                                          "l3": {"calls": 5, "duration": 1000}}, 40)]
+    r = estimate(lines, Slicing(), run_l1=True, l2=[(lines, 1)], l3_batch=8, capacity={"l2": 2, "l3": 1},
+                 history=history)
     by = {s["stage"]: s["seconds"] for s in r["stages"]}
     assert r["lines"] == 3350 and r["slices"] == 4 and "1 次" in r["basis"]
     assert by["prepare"] == 20 and by["l1"] == round(3350 * 0.003)
     assert by["l2"] == round((4 * 15 + 3350 * 0.2) / 2)                               # (2150 - 150) / 10000 = 0.2
     assert by["l3"] == round(2 * 200)                                                 # 13.4 个问题，每次 8 个 → 2 次
-    r = estimate(sizes, Slicing(), run_l1=False, run_l2=False, l2_topics=1, capacity={}, history=[])
+    r = estimate(lines, Slicing(), run_l1=False, l2=[], capacity={}, history=[])
     assert {s["stage"] for s in r["stages"]} == {"prepare", "dedup", "l3"} and "默认" in r["basis"]
 
 
@@ -380,21 +380,36 @@ def test_compare_dimensions():
     assert result["按方法组"]["l2_stability"] is None and result["按方法组"]["false_positive"] is None
 
 
-def test_estimate_l2_passes():
-    sizes = {"a/A.java": 3800, "a/B.java": 3800}
-    common = dict(run_l1=False, run_l2=True, l2_topics=1, capacity={"l2": 1}, history=[])
-    one = estimate(sizes, Slicing(), l2_passes=1, **common)
-    two = estimate(sizes, Slicing(), l2_passes=2, **common)
-    def l2(result):
-        return next(s for s in result["stages"] if s["stage"] == "l2")
+def test_estimate_l2_passes_and_rule_batches():
+    lines = {"a/A.java": 100, "a/B.java": 100}
+    common = dict(run_l1=False, capacity={"l2": 1}, history=[])
 
-    assert abs(l2(two)["seconds"] - 2 * l2(one)["seconds"]) <= 1 and "× 2 次 = 4 次调用" in l2(two)["note"]
+    def l2(passes, batches):
+        result = estimate(lines, Slicing(), l2=[(lines, batches)], l2_passes=passes, **common)
+        return result["l2_calls"], next(s for s in result["stages"] if s["stage"] == "l2")
+
+    (calls, one), (_, two) = l2(1, 1), l2(2, 1)
+    assert calls == 2 and abs(two["seconds"] - 2 * one["seconds"]) <= 1 and "× 扫 2 次 = 4 次调用" in two["note"]
+    calls, batched = l2(2, 2)
+    assert calls == 8 and "2 片 × 2 批规则" in batched["note"] and abs(batched["seconds"] - 2 * two["seconds"]) <= 1
+
+
+def test_l2_groups_follow_slicing_rules():
+    """和执行时一样：按语言、预筛关键字挑文件；按规则模式每次最多带 20 条规则，25 条要分 2 批。"""
+    topic = Topic(name="t", title="T", prefilter={"java": ["synchronized"]}, prompts={"l2_scan": "x"},
+                  l2_rules=[{"id": f"R{i}", "name": "r", "description": "d"} for i in range(25)])
+    rules = [ResolvedRules(topic, [], topic.l2_rules)]
+    texts = {"A.java": "synchronized\nx\n", "B.java": "plain", "C.py": "synchronized", "D.java": " "}
+    assert l2_groups(texts, rules, free=False) == [({"A.java": 2}, 2)]
+    assert l2_groups(texts, rules, free=True) == [({"A.java": 2}, 1)]
+    assert l2_groups(texts, [ResolvedRules(topic, [], [])], free=False) == []
+    assert describe_calls(369, 738, 2) == "369 片 × 2 批规则（每批最多 20 条） × 扫 2 次 = 1476 次调用"
+    assert describe_calls(10, 10, 1) == "10 次调用" and describe_calls(10, 10, 2) == "10 片 × 扫 2 次 = 20 次调用"
 
 
 def test_estimate_l3_batch():
     def note(batch):
-        r = estimate({"A.java": 380000}, Slicing(), run_l1=True, run_l2=False, l2_topics=0, l3_batch=batch,
-                     capacity={}, history=[])
+        r = estimate({"A.java": 10000}, Slicing(), run_l1=True, l2=[], l3_batch=batch, capacity={}, history=[])
         return next(s["note"] for s in r["stages"] if s["stage"] == "l3")
 
     assert "40 个问题、10 次会话" in note(4) and "40 个问题、40 次会话" in note(1)

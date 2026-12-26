@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import time
 from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import quote
@@ -12,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from ..engine import evaluation
-from ..engine.estimate import History, estimate
+from ..engine.estimate import History, estimate, l2_groups, line_count
 from ..engine.prepare import in_scope
 from ..engine.runtime import Runtime
 from ..model.task import L2Style, Layers, Slicing, Task
@@ -145,8 +146,8 @@ def history(runtime: Runtime, limit: int = 10) -> list[History]:
     ids = [t.id for t in tasks]
     stages, calls = runtime.tasks.stage_durations(ids), runtime.findings.call_stats_by_task(ids)
     issues = runtime.findings.fingerprints_by_task(ids)
-    return [History(t.scope["lines"], t.scope.get("bytes", 0), stages.get(t.id, {}), calls.get(t.id, {}),
-                    len(issues.get(t.id, ())), t.l2_passes) for t in tasks]
+    return [History(t.scope["lines"], stages.get(t.id, {}), calls.get(t.id, {}), len(issues.get(t.id, ())),
+                    t.l2_passes) for t in tasks]
 
 
 @router.post("/tasks/estimate")
@@ -161,8 +162,9 @@ def estimate_task(body: TaskCreate, _: CurrentUser, runtime: RuntimeDep) -> dict
         return {"available": False, "reason": "这个代码仓还没有拉取过代码，扫描过一次后才能预估"}
     try:
         sha = body.commit_sha or git.resolve(mirror, body.branch)
-        sizes = {path: size for path, size in git.tree_sizes(mirror, sha).items()
-                 if in_scope(path, body.include, body.exclude) and for_file(path) is not None}
+        paths = [path for path in git.tree_sizes(mirror, sha)
+                 if in_scope(path, body.include, body.exclude) and for_file(path) is not None]
+        texts = git.read_files(mirror, sha, paths)
     except git.GitError as exc:
         return {"available": False, "reason": f"读取代码失败：{exc}"}
     rules = snapshot.rules(body.topics)
@@ -171,9 +173,10 @@ def estimate_task(body: TaskCreate, _: CurrentUser, runtime: RuntimeDep) -> dict
     run = {layer: has[layer] and body.layers in ("auto", "both", layer) for layer in ("l1", "l2")}
     chosen = {layer: [r for r in snapshot.routes(layer) if not body.models.get(layer) or r.name in body.models[layer]]
               for layer in ("l2", "l3")}
-    capacity = {layer: sum(r.capacity for r in routes) or 1 for layer, routes in chosen.items()}
-    l2_topics = len(rules) if free else sum(bool(r.l2) for r in rules)
-    return estimate(sizes, body.slicing, run_l1=run["l1"], run_l2=run["l2"], l2_topics=l2_topics,
+    start = body.scheduled_at if body.scheduled_at and body.scheduled_at.timestamp() > time.time() else None
+    capacity = {layer: sum(r.capacity(start) for r in routes) or 1 for layer, routes in chosen.items()}
+    lines = {path: line_count(text) for path, text in texts.items()}
+    return estimate(lines, body.slicing, run_l1=run["l1"], l2=l2_groups(texts, rules, free) if run["l2"] else [],
                     l2_passes=body.l2_passes, l3_batch=body.l3_batch, capacity=capacity, history=history(runtime))
 
 

@@ -82,7 +82,7 @@ def test_imported_repo_scan_copy_delete(client, git_repo, tmp_path):
     runtime = client.app.state.runtime
     setup_stages(runtime)
     client.put("/api/configs/model/chat-a", headers=admin, json={"body": {
-        "use_for": ["l2"], "engine": "chat", "model": "fake", "base_url": "http://fake.local/v1"}})
+        "use_for": "l2", "engine": "chat", "model": "fake", "base_url": "http://fake.local/v1"}})
     url = send_zip(client, admin, zip_of(git_repo)).json()["url"]
     lib = tmp_path / "lib"
     (lib / "src").mkdir(parents=True)

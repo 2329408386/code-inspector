@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..model.config import ModelKey, ModelRoute
-from ..model.seed import seed_topics
+from ..model.seed import migrate_models, seed_topics
 from ..model.store import ConfigStore, Database, FindingStore, TaskStore, UserStore
 from ..util import agent
 from ..util.llm import ModelCancelled, ModelPool, ModelUnavailable
@@ -95,6 +95,7 @@ class Runtime:
     def start(self) -> None:
         self.db.migrate()
         seed_topics(self.configs, self.settings.topics_dir)
+        migrate_models(self.configs)
         admin = self.settings.admin
         if self.users.count() == 0 and admin.password:
             self.users.create(admin.username, admin.password, "admin")
@@ -102,9 +103,8 @@ class Runtime:
         recovered = self.tasks.recover()
         if recovered:
             LOGGER.info("重新排队 %d 个中断的任务", recovered)
-        targets = [self._work] * self.settings.workers
-        if targets:
-            targets.append(self._housekeep)           # 定时清理过期的中间文件
+        # 只有一个工作线程：同一时间只执行一个任务（模型 key 的并发有限，多个任务同时跑只会互相抢），其余排队
+        targets = [self._work, self._housekeep] if self.settings.worker else []
         for index, target in enumerate(targets):
             thread = threading.Thread(target=target, name=f"{target.__name__.lstrip('_')}-{index}", daemon=True)
             thread.start()
@@ -191,8 +191,8 @@ class Runtime:
             work_root=self.settings.data_dir / "runs" / task.id, pool=self.pool,
             cancelled=lambda: self.tasks.cancel_requested(task.id),
             record_call=lambda **call: self.findings.record_call(task.id, **call),
-            progress=lambda stage, done, total: self.progress.__setitem__(
-                task.id, {"stage": stage, "done": done, "total": total}),
+            progress=lambda stage, done, total, note="": self.progress.__setitem__(
+                task.id, {"stage": stage, "done": done, "total": total, "note": note}),
             baseline=baseline,
         )
         try:

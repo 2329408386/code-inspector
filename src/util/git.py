@@ -86,6 +86,26 @@ def tree_sizes(mirror: Path, sha: str) -> dict[str, int]:
     return sizes
 
 
+def read_files(mirror: Path, sha: str, paths: list[str]) -> dict[str, str]:
+    """一次读出某个 commit 中多个文件的内容（不检出代码，供预估耗时）。"""
+    if not paths:
+        return {}
+    request = "".join(f"{sha}:{path}\n" for path in paths).encode()
+    proc = subprocess.run(["git", "-C", str(mirror), "cat-file", "--batch"], input=request, capture_output=True,
+                          timeout=TIMEOUT_SECONDS)
+    if proc.returncode != 0:
+        raise GitError(f"git cat-file 失败：{proc.stderr.decode(errors='replace').strip()[-2000:]}")
+    out, pos, texts = proc.stdout, 0, {}
+    for path in paths:                 # 每个文件：“<id> blob <字节数>\n<内容>\n”；不存在的为“<名称> missing\n”
+        end = out.index(b"\n", pos)
+        header, pos = out[pos:end].split(), end + 1
+        if len(header) == 3 and header[1] == b"blob":
+            size = int(header[2])
+            texts[path] = out[pos:pos + size].decode("utf-8", errors="replace")
+            pos += size + 1
+    return texts
+
+
 def latest_commit(url: str, ref: str, data_dir: Path) -> str:
     """某分支的最新 commit：git 地址不 clone，直接查远端；导入的代码在本地解析（ref 也可以是某个版本的 commit）。"""
     if is_upload(url):

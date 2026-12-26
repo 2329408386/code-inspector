@@ -66,7 +66,7 @@ class Context:
     pool: ModelPool
     cancelled: Callable[[], bool] = lambda: False
     record_call: Callable[..., None] = _no_record     # 记录一次模型调用（层、路由、token、耗时……）
-    progress: Callable[[str, int, int], None] = lambda stage, done, total: None   # 阶段进度（L2、L3 页面进度条）
+    progress: Callable[..., None] = lambda stage, done, total, note="": None   # 阶段进度（L2、L3 页面进度条）
     baseline: Callable[[], set[str] | None] = lambda: None   # 增量扫描的基线指纹（上次全量）
     workdir: Path | None = None                       # 代码 worktree
     files: list[str] = field(default_factory=list)   # 扫描范围内的文件
@@ -92,23 +92,25 @@ class Context:
             routes = [r for r in routes if r.name in chosen] or routes     # 选中的模型都被删了时退回全部
         return routes or [ModelRoute(name="codex-local", engine="codex")]
 
-    def counter(self, stage: str, total: int) -> Callable[[T], T]:
-        """返回一个计数函数：线程池中每完成一项调用一次（原样返回参数），更新阶段进度 done / total。"""
+    def counter(self, stage: str, total: int, note: str = "") -> Callable[[T], T]:
+        """返回一个计数函数：线程池中每完成一项调用一次（原样返回参数），更新阶段进度 done / total；
+        note 说明总数怎么来的（如 L2 的“片数 × 规则批数 × 扫描次数”）。"""
         done = 0
         lock = threading.Lock()
-        self.progress(stage, 0, total)
+        self.progress(stage, 0, total, note)
 
         def tick(value: T) -> T:
             nonlocal done
             with lock:
                 done += 1
-                self.progress(stage, done, total)
+                self.progress(stage, done, total, note)
             return value
         return tick
 
     def capacity(self, layer: str) -> int:
-        """某层所有模型、所有启用的 key 的并发数之和：L2 / L3 的线程数按它来，key 越多并行度越高。"""
-        return sum(route.capacity for route in self.routes(layer))
+        """L2 / L3 的线程数：某层所有模型、所有启用的 key 的并发数之和（忙时、闲时取大的），key 越多并行度越高；
+        当前时段的实际并发由模型池限制。"""
+        return sum(route.peak for route in self.routes(layer))
 
     def read(self, path: str) -> str:
         assert self.workdir is not None

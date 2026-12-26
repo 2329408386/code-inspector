@@ -82,7 +82,7 @@ export const SLICINGS = [
 // 参与的模型：每层列出可用于该层的模型，默认全选；全选时提交空列表（表示全部，之后新加的模型也参与）
 function modelPicker(models) {
   const layers = ['l2', 'l3'].map((layer) => {
-    const usable = models.filter((m) => (m.body.use_for || ['l2', 'l3']).includes(layer));
+    const usable = models.filter((m) => m.body.use_for === layer);
     const boxes = usable.map((m) => [m.name, h('input', { type: 'checkbox', checked: true })]);
     const el = h('div', { class: 'model-layer' }, h('span', { class: 'layer-tag ' + layer }, layer.toUpperCase()),
       boxes.length ? boxes.map(([name, box]) => h('label', { class: 'check' }, box, name))

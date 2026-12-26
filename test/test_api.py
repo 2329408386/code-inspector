@@ -7,7 +7,7 @@ from fastapi import HTTPException
 
 from src.api.tasks import candidate_groups, export_rows, schedule_time
 from src.model.config import Snapshot
-from src.model.seed import seed_topics
+from src.model.seed import migrate_models, seed_topics
 from src.model.store import Database, TaskStore
 from src.model.task import Task
 from src.util.settings import load_settings
@@ -64,28 +64,28 @@ def test_config_api_validation(client, admin):
 
 
 def test_model_api_key_hidden_and_kept(client, admin):
-    keys = [{"name": "k1", "api_key": "sk-one", "concurrency": 2},
-            {"name": "k2", "api_key": "sk-two", "concurrency": 2}]
-    body = {"use_for": ["l2"], "engine": "chat", "model": "m", "base_url": "http://gw/v1", "keys": keys}
+    keys = [{"name": "k1", "api_key": "sk-one", "busy": 2},
+            {"name": "k2", "api_key": "sk-two", "busy": 2}]
+    body = {"use_for": "l2", "engine": "chat", "model": "m", "base_url": "http://gw/v1", "keys": keys}
     assert client.put("/api/configs/model/gw", headers=admin, json={"body": body}).status_code == 200
     got = client.get("/api/configs/model/gw", headers=admin).json()["body"]
     assert [k["has_api_key"] for k in got["keys"]] == [True, True] and all("api_key" not in k for k in got["keys"])
     assert "sk-one" not in client.get("/api/configs/model", headers=admin).text
 
     # 前端原样提交（api_key 留空）沿用已保存的；改名时 saved_as 指向原名；新增的 key 填新值
-    edited = [got["keys"][0] | {"concurrency": 3},
+    edited = [got["keys"][0] | {"busy": 3, "idle": 6},
               got["keys"][1] | {"name": "k2-renamed", "saved_as": "k2"},
-              {"name": "k3", "api_key": "sk-three", "concurrency": 1}]
+              {"name": "k3", "api_key": "sk-three", "busy": 1}]
     assert client.put("/api/configs/model/gw", headers=admin, json={"body": got | {"keys": edited}}).status_code == 200
     stored = client.app.state.runtime.configs.get("model", "gw")["body"]["keys"]
-    assert [(k["name"], k["api_key"], k["concurrency"]) for k in stored] == [
-        ("k1", "sk-one", 3), ("k2-renamed", "sk-two", 2), ("k3", "sk-three", 1)]
+    assert [(k["name"], k["api_key"], k["busy"], k["idle"]) for k in stored] == [
+        ("k1", "sk-one", 3, 6), ("k2-renamed", "sk-two", 2, 4), ("k3", "sk-three", 1, 4)]
 
     # 旧格式（单个 api_key）仍可读写
     old = {"engine": "codex", "api_key": "sk-old", "concurrency": 4}
     client.app.state.runtime.configs.save("model", "old", old, "t")
     old = client.get("/api/configs/model/old", headers=admin).json()["body"]
-    assert [(k["name"], k["concurrency"], k["has_api_key"]) for k in old["keys"]] == [("key-1", 4, True)]
+    assert [(k["name"], k["busy"], k["has_api_key"]) for k in old["keys"]] == [("key-1", 4, True)]
 
     # 测试连接：每个 key 一个结果；网关不通时返回不可用及原因；api_key 留空时用已保存的
     res = client.post("/api/configs/model-test", headers=admin,
@@ -95,7 +95,8 @@ def test_model_api_key_hidden_and_kept(client, admin):
     assert [r["key"] for r in data["results"]] == ["k1", "k2"] and all(r["error"] for r in data["results"])
 
     # chat 必须有地址和模型名，且不能用于 L3
-    for bad in ({"engine": "chat", "model": "m"}, {"engine": "chat", "model": "m", "base_url": "http://gw/v1"}):
+    chat = {"engine": "chat", "model": "m"}
+    for bad in (chat, chat | {"base_url": "http://gw/v1", "use_for": "l3"}):
         assert client.put("/api/configs/model/x", headers=admin, json={"body": bad}).status_code == 422
     assert client.put("/api/configs/model/x", headers=admin, json={"body": {}}).status_code == 200   # 本机 codex
 
@@ -135,7 +136,7 @@ def test_snapshot_rules_and_routes():
     [rules] = snap.rules(["t", "missing"])
     assert [r.id for r in rules.l1] == ["A"] and [r.id for r in rules.l2] == ["X"]
     assert [r.name for r in snap.routes("l2")] == ["a"]
-    assert [r.name for r in snap.routes("l3")] == ["a", "b", "z", "c"]     # 优先级相同按名称
+    assert [r.name for r in snap.routes("l3")] == ["b", "z", "c"]          # 优先级相同按名称；旧版本的多选取第一个
 
 
 def test_builtin_topic_seeded(runtime, settings):
@@ -158,6 +159,18 @@ def test_builtin_topic_seeded(runtime, settings):
     runtime.configs.delete("topic", "concurrency", "admin")
     assert seed_topics(runtime.configs, settings.topics_dir) == []
     assert runtime.configs.get("topic", "concurrency") is None
+
+
+def test_migrate_models(runtime):
+    """旧格式的模型：单个并发数改为忙时 / 闲时，同时用于 L2、L3 的拆成两个；迁移过的不再改。"""
+    configs = runtime.configs
+    configs.save("model", "both", {"engine": "codex", "use_for": ["l2", "l3"], "api_key": "sk", "concurrency": 3}, "t")
+    configs.save("model", "one", {"engine": "codex", "use_for": ["l3"]}, "t")
+    assert migrate_models(configs) == ["both", "both-l3", "one"]
+    both, l3 = configs.get("model", "both")["body"], configs.get("model", "both-l3")["body"]
+    assert (both["use_for"], l3["use_for"], configs.get("model", "one")["body"]["use_for"]) == ("l2", "l3", "l3")
+    assert [(k["api_key"], k["busy"], k["idle"]) for k in l3["keys"]] == [("sk", 3, 4)]
+    assert migrate_models(configs) == []
 
 
 def test_snapshot_parses_builtin(runtime):
