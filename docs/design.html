@@ -1054,11 +1054,16 @@ function draw() {
   }
 }
 
+// 默认缩到适应窗口宽度；使用说明页内嵌时可在此基础上放大（setZoom），放大后横向滚动
+let zoom = 1;
+window.setZoom = (value) => { zoom = value; fit(); };
 function fit() {
   const w = canvas.offsetWidth;
-  scale = Math.min(1, window.innerWidth / w);
+  scale = Math.min(1, window.innerWidth / w) * zoom;
   canvas.style.transform = `scale(${scale})`;
-  document.getElementById('fit').style.height = canvas.offsetHeight * scale + 'px';
+  const box = document.getElementById('fit');
+  box.style.height = canvas.offsetHeight * scale + 'px';
+  box.style.width = zoom > 1 ? w * scale + 'px' : '';
   draw();
 }
 window.addEventListener('resize', fit);

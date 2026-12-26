@@ -163,12 +163,39 @@ function section(s) {
       s.faq.map(([q, a]) => h('details', {}, h('summary', {}, q), h('p', {}, a)))));
 }
 
+// 设计文档：iframe 内嵌，可放大、全屏、在新窗口打开。文档默认缩到适应宽度，放大由文档自己的 setZoom 完成
+// （连线按新的比例重画）；100% 即适应宽度
+function designDoc() {
+  const frame = h('iframe', { src: '/docs/design.html', title: '设计文档' });
+  const box = h('div', { class: 'design-doc' }, frame);
+  let zoom = Number(localStorage.getItem('designZoom')) || 1;
+  const label = h('span', { class: 'muted small zoom-label' });
+  const apply = () => {
+    label.textContent = `${Math.round(zoom * 100)}%`;
+    frame.contentWindow?.setZoom?.(zoom);
+  };
+  const step = (delta) => () => {
+    zoom = Math.min(3, Math.max(1, zoom + delta));
+    localStorage.setItem('designZoom', zoom);
+    apply();
+  };
+  frame.addEventListener('load', apply);
+  apply();
+  const bar = h('div', { class: 'row doc-bar' },
+    h('button', { class: 'small-btn', onclick: step(-0.25), title: '缩小' }, '－'), label,
+    h('button', { class: 'small-btn', onclick: step(0.25), title: '放大' }, '＋'),
+    h('button', { class: 'small-btn', onclick: () => box.requestFullscreen() }, '全屏'),
+    h('a', { class: 'small-btn button-link', href: '/docs/design.html', target: '_blank' }, '新窗口打开'),
+    h('span', { class: 'muted small' }, '全屏后按 Esc 退出'));
+  return [bar, box];
+}
+
 export async function render(view, tab = 'usage') {
   const tabs = h('div', { class: 'tabs' }, [['usage', '使用说明'], ['design', '设计文档']].map(([key, title]) =>
     h('button', { class: key === tab ? 'active' : '', onclick: () => { location.hash = `#/guide/${key}`; } }, title)));
   view.append(pageHead('使用说明', '每个页面怎么用、怎么填，以及系统的设计文档。'), tabs);
   if (tab === 'design') {
-    view.append(h('iframe', { class: 'design-doc', src: '/docs/design.html', title: '设计文档' }));
+    view.append(...designDoc());
     return;
   }
   shots ??= await fetch('/guide/shots.json').then((res) => res.json());
