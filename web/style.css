@@ -408,3 +408,43 @@ button.primary.big { width: 100%; padding: 11px 16px; font-size: 15px; }
 @media (max-width: 720px) {
   .tf-grid, .choices { grid-template-columns: 1fr; }
 }
+
+/* 使用说明：左侧目录 + 正文；截图上的标注（橙色，和主色区分）；内嵌的设计文档 */
+.guide { display: grid; grid-template-columns: 180px 1fr; gap: 28px; align-items: start; }
+.guide-toc { position: sticky; top: 80px; display: flex; flex-direction: column; gap: 2px; }
+.guide-toc a { padding: 6px 10px; border-radius: 8px; color: var(--ink-2); font-size: 13.5px; }
+.guide-toc a:hover { background: var(--primary-soft); color: var(--primary-strong); }
+.guide-body { min-width: 0; }
+.guide-section { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 4px 26px 20px; margin-bottom: 18px; }
+.guide-section h3 { font-size: 17px; color: var(--ink); margin: 20px 0 10px; }
+.guide-section p { color: var(--ink-2); line-height: 1.75; margin: 6px 0; }
+.guide-steps { counter-reset: step; list-style: none; padding: 0; display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin: 14px 0 4px; }
+.guide-steps li { counter-increment: step; background: var(--tint); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px 14px; color: var(--ink-2); line-height: 1.6; }
+.guide-steps li::before { content: counter(step); display: inline-grid; place-items: center; width: 22px; height: 22px;
+  margin-right: 8px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 12px; font-weight: 700; }
+.guide-tips { color: var(--ink-2); line-height: 1.75; padding-left: 20px; }
+.guide-faq details { border-top: 1px solid var(--line-2); padding: 10px 0; }
+.guide-faq summary { cursor: pointer; font-weight: 600; color: var(--ink); }
+.shot { margin: 18px 0 8px; }
+.shot-frame { position: relative; }
+.shot-frame img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(29, 43, 54, .08); }
+.shot figcaption { text-align: center; color: var(--muted); font-size: 12.5px; margin-top: 8px; }
+.pin { position: absolute; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 4px;
+  background: #ea580c; color: #fff; font-size: 12px; line-height: 1.4; border-radius: 999px; white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(234, 88, 12, .35); pointer-events: none; z-index: 1; }
+.pin b { display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 50%;
+  background: #fff; color: #ea580c; font-size: 11px; }
+.pin-in, .pin-l { transform: translate(-100%, -50%); }
+.pin-r { transform: translate(0, -50%); }
+.pin-t { transform: translate(0, -100%); }
+.pin-tl { transform: translate(-100%, -100%); }
+.design-doc { width: 100%; height: calc(100vh - 210px); min-height: 600px; border: 1px solid var(--line);
+  border-radius: var(--radius); background: #fff; }
+@media (max-width: 960px) {
+  .guide { grid-template-columns: 1fr; }
+  .guide-toc { position: static; flex-direction: row; flex-wrap: wrap; }
+}

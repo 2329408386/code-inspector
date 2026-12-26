@@ -1,4 +1,4 @@
-"""接口：登录与权限、配置中心（校验、密钥隐藏）、配置版本、内置主题导入与更新、任务定时与筛选、候选分组与导出。"""
+"""接口：登录与权限、使用说明与设计文档、配置中心（校验、密钥隐藏）、配置版本、内置主题导入与更新、任务定时与筛选、候选分组与导出。"""
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -43,6 +43,14 @@ def test_login_and_permissions(client, admin):
 
     client.post("/api/auth/logout", headers=ops)
     assert client.get("/api/auth/me", headers=ops).status_code == 401
+
+
+def test_guide_and_design_doc(client):
+    """使用说明的截图清单与图片都在，设计文档可以内嵌访问。"""
+    assert client.get("/docs/design.html").status_code == 200
+    shots = client.get("/guide/shots.json").json()
+    assert shots and all(client.get(f"/guide/{name}.png").status_code == 200 for name in shots)
+    assert all(len(mark) == 3 for shot in shots.values() for mark in shot["marks"].values())
 
 
 def test_config_api_validation(client, admin):

@@ -56,7 +56,7 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 
 依赖方向：api → engine → model / util，model 与 util 不依赖 engine、api。
 其它目录：`web/` 原生 JS 前端（无构建步骤；`lib.js` 公共部件与页面结构，`tasks.js` 任务列表与共用的状态 / 操作，
-`taskform.js` 新建扫描 / 评测表单，`taskdetail.js` 任务详情与阶段漏斗，`chart.js` SVG 折线图，`ruleboard.js` 统计页的规则图与维度对比，`findings.js` 任务页的原始候选 / 去重 / 导出弹窗，样式全在 `style.css`）；`topics/<主题>/` 内置检查主题，首次启动导入配置中心；`test/` 测试。
+`taskform.js` 新建扫描 / 评测表单，`taskdetail.js` 任务详情与阶段漏斗，`chart.js` SVG 折线图，`ruleboard.js` 统计页的规则图与维度对比，`findings.js` 任务页的原始候选 / 去重 / 导出弹窗，`guide.js` 使用说明（截图与标注位置在 `web/guide/`，界面改动后用 `node docs/guide-shots.mjs` 重新截图）与内嵌的设计文档，样式全在 `style.css`）；`topics/<主题>/` 内置检查主题，首次启动导入配置中心；`test/` 测试。
 
 ## 约定
 

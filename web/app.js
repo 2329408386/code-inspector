@@ -4,6 +4,7 @@ import * as taskdetail from './taskdetail.js';
 import * as tasks from './tasks.js';
 import * as configs from './configs.js';
 import * as evals from './evals.js';
+import * as guide from './guide.js';
 import * as stats from './stats.js';
 
 function renderLogin(view) {
@@ -86,6 +87,7 @@ const routes = {
   evals: evals.render,
   eval: evals.renderDetail,
   users: renderUsers,
+  guide: guide.render,
 };
 
 const view = document.getElementById('view');

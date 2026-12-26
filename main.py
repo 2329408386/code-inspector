@@ -52,6 +52,8 @@ def create_app(settings: Settings) -> FastAPI:
     def health() -> dict:
         return {"ok": True}
 
+    # 设计文档在使用说明页中以 iframe 内嵌
+    app.mount("/docs", FreshStaticFiles(directory=ROOT / "docs"), name="docs")
     app.mount("/", FreshStaticFiles(directory=ROOT / "web", html=True), name="web")
     return app
 
