@@ -14,7 +14,6 @@ import json
 import logging
 import os
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -23,12 +22,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..model.config import ModelRoute
+from . import proc
 from .llm import Gateway, ModelCancelled, ModelTimeout, ModelUnavailable, Reply
 
 LOGGER = logging.getLogger(__name__)
 KEY_ENV = "INSPECTOR_AGENT_GATEWAY_KEY"
 PROVIDER_ID = "inspector-gateway"
-POLL_SECONDS = 2.0
 MAX_OUTPUT_CHARS = 2_000_000
 _SECRET_MARKERS = (
     "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "API_KEY", "ACCESS_KEY", "AUTH", "COOKIE", "CREDENTIAL",
@@ -217,18 +216,6 @@ PARSERS = {
 
 # ------------------------------------------------------------------ 执行
 
-def _kill(process: subprocess.Popen) -> None:
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(process.pid, sig)
-            process.wait(timeout=3)
-            return
-        except ProcessLookupError:
-            return
-        except subprocess.TimeoutExpired:
-            continue
-
-
 class _Capture:
     """收集 Agent 进程的输出：stdout 事件流解析出的用量、消息、错误，以及写诊断日志用的原始内容。"""
 
@@ -288,19 +275,6 @@ class _Capture:
         return (self.errors[-1] if self.errors else "") or "".join(self.stderr).strip()[-2000:] or "无错误输出"
 
 
-def _wait(process: subprocess.Popen, cancelled: Callable[[], bool], deadline: float) -> tuple[int, str]:
-    """等待进程结束，返回 (退出码, done | cancelled | timeout)；取消或超时时结束整个进程组。"""
-    while True:
-        try:
-            return process.wait(timeout=POLL_SECONDS), "done"
-        except subprocess.TimeoutExpired:
-            pass
-        outcome = "cancelled" if cancelled() else "timeout" if time.monotonic() > deadline else ""
-        if outcome:
-            _kill(process)
-            return -9, outcome
-
-
 def _send_prompt(process: subprocess.Popen, prompt: str) -> None:
     try:
         process.stdin.write(prompt)
@@ -340,7 +314,7 @@ def run(route: ModelRoute, gateway: Gateway, worktree: Path, prompt: str, log_pr
     for reader in readers:
         reader.start()
     _send_prompt(process, prompt)
-    code, outcome = _wait(process, cancelled, started + timeout)
+    code, outcome = proc.wait(process, cancelled, started + timeout)
     for reader in readers:
         reader.join(timeout=3)
     capture.save(log_prefix)

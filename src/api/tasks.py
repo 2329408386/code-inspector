@@ -204,7 +204,7 @@ def delete_task(task_id: str, _: AdminUser, runtime: RuntimeDep) -> dict:
 
 @router.post("/tasks/{task_id}/cancel")
 def cancel_task(task_id: str, _: AdminUser, runtime: RuntimeDep) -> dict:
-    status = runtime.tasks.cancel(task_id)
+    status = runtime.cancel(task_id)
     if status is None:
         raise HTTPException(404, "任务不存在")
     return {"status": status}

@@ -2,16 +2,19 @@
 import json
 import re
 import subprocess
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from src.engine.context import Context
+from src.engine.context import Context, Stage
 from src.engine.l2_scan import L2Stage
 from src.engine.l3_judge import L3Stage
 from src.engine.prepare import PrepareStage
 from src.engine.runtime import default_stages
 from src.model.task import Issue, Task
+from src.util import proc
 from src.util.llm import ModelTimeout, ModelUnavailable, Reply
 
 from .conftest import login
@@ -272,6 +275,30 @@ def test_cancel_and_delete(client, admin):
     assert client.delete(f"/api/tasks/{task_id}", headers=admin).status_code == 200
     assert client.get(f"/api/tasks/{task_id}", headers=admin).status_code == 404
     assert client.delete(f"/api/tasks/{task_id}", headers=admin).status_code == 404
+
+
+def test_stop_running_task_immediately(client, admin):
+    """执行中点停止：显示“停止中”，正在跑的进程立即结束，任务很快变成已取消。"""
+    runtime = client.app.state.runtime
+
+    class Busy(Stage):
+        name, title = "l1", "L1 工具扫描"
+
+        def run(self, ctx):
+            proc.run(["sleep", "30"], timeout=60, cancelled=ctx.cancelled)
+
+    runtime.runner.stages = [Busy()]
+    client.put("/api/configs/repo/demo", headers=admin, json={"body": {"url": "/nonexistent"}})
+    task_id = client.post("/api/tasks", headers=admin, json={"repo": "demo"}).json()["id"]
+    assert runtime.tasks.claim_next().id == task_id
+    worker = threading.Thread(target=runtime.execute, args=(task_id,))
+    worker.start()
+    time.sleep(0.5)
+    started = time.monotonic()
+    assert client.post(f"/api/tasks/{task_id}/cancel", headers=admin).json() == {"status": "running"}
+    assert client.get(f"/api/tasks/{task_id}", headers=admin).json()["task"]["stopping"] is True
+    worker.join(5)
+    assert time.monotonic() - started < 3 and runtime.tasks.get(task_id).status == "cancelled"
 
 
 def test_failed_task_records_error(client, admin):
@@ -546,9 +573,9 @@ def test_task_name_and_models(client, git_repo):
     seen = []
     original = runtime.pool.call
 
-    def spy(routes, fn):
+    def spy(routes, fn, *args):
         seen.append([r.name for r in routes])
-        return original(routes, fn)
+        return original(routes, fn, *args)
 
     runtime.pool.call = spy
     task = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"],

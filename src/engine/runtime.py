@@ -90,6 +90,7 @@ class Runtime:
         self.pool = ModelPool()
         self._stop = threading.Event()
         self.progress: dict[str, dict] = {}         # 执行中任务的阶段进度，只在内存中（任务结束即删除）
+        self._cancels: dict[str, threading.Event] = {}   # 执行中任务的取消信号：各阶段随时检查，不用查库
         self._threads: list[threading.Thread] = []
 
     def start(self) -> None:
@@ -186,10 +187,13 @@ class Runtime:
         except KeyError as exc:
             self.tasks.finish(task.id, "failed", str(exc))
             return
+        cancel = self._cancels[task.id] = threading.Event()
+        if self.tasks.cancel_requested(task.id):      # 开始前就点了停止
+            cancel.set()
         ctx = Context(
             task=task, config=config, settings=self.settings,
             work_root=self.settings.data_dir / "runs" / task.id, pool=self.pool,
-            cancelled=lambda: self.tasks.cancel_requested(task.id),
+            cancelled=cancel.is_set,
             record_call=lambda **call: self.findings.record_call(task.id, **call),
             progress=lambda stage, done, total, note="": self.progress.__setitem__(
                 task.id, {"stage": stage, "done": done, "total": total, "note": note}),
@@ -206,3 +210,13 @@ class Runtime:
             self.tasks.finish(task.id, "success")
         finally:
             self.progress.pop(task.id, None)
+            self._cancels.pop(task.id, None)
+
+    def cancel(self, task_id: str) -> str | None:
+        """停止任务：排队中的直接取消；执行中的记下取消标记（持久化），并通知正在执行的阶段立即停下——
+        结束正在运行的编译、工具、git 和 Agent 进程，放弃等待中的模型回复，排队等并发的调用立即退出。"""
+        status = self.tasks.cancel(task_id)
+        if status == "running" and (event := self._cancels.get(task_id)):
+            event.set()
+            self.pool.wake()
+        return status

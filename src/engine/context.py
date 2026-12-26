@@ -21,6 +21,7 @@ from ..model.task import Candidate, Issue, Task
 from ..model.topic import L2Rule
 from ..util import agent, llm
 from ..util.llm import Gateway, ModelPool, ModelTimeout, ModelUnavailable, Reply
+from ..util.proc import Cancelled as Cancelled  # 各阶段从这里引用
 from ..util.settings import Settings
 
 T = TypeVar("T")
@@ -28,10 +29,6 @@ T = TypeVar("T")
 
 class StageSkipped(Exception):
     """阶段无事可做或条件不满足时抛出，流水线继续执行后续阶段。"""
-
-
-class Cancelled(Exception):
-    pass
 
 
 @dataclass
@@ -137,7 +134,7 @@ def invoke(route: ModelRoute, gateway: Gateway, prompt: str, *, system: str, wor
            cancelled: Callable[[], bool], timeout: float) -> Reply:
     """按引擎调用一次模型：chat 走 OpenAI 兼容对话接口；codex / opencode 在 workdir 中运行 Agent（system 拼在最前）。"""
     if route.engine == "chat":
-        return llm.complete(gateway, route.model, system, prompt, timeout)
+        return llm.complete(gateway, route.model, system, prompt, timeout, cancelled)
     return agent.run(route, gateway, workdir, f"{system}\n\n{prompt}" if system else prompt, log_prefix,
                      cancelled, timeout)
 
@@ -185,7 +182,7 @@ def ask(ctx: Context, call: Invoke, *, layer: str, label: str, log_name: str, pr
                 return value
         return None
 
-    route, value = ctx.pool.call(ctx.routes(layer), attempt)
+    route, value = ctx.pool.call(ctx.routes(layer), attempt, ctx.cancelled)
     return route.model or route.name, value
 
 

@@ -130,7 +130,7 @@ class L3Stage(Stage):
         notes = []
         indexed = False
         if shutil.which("codegraph"):
-            error = git.build_codegraph(ctx.workdir)
+            error = git.build_codegraph(ctx.workdir, ctx.cancelled)
             indexed = error is None
             notes.append(f"codegraph 索引失败：{error}" if error else "已建 codegraph 索引")
 

@@ -330,7 +330,15 @@ table.keys tbody tr:hover td { background: none; }
 .activity .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 6px; animation: pulse 1.2s infinite; }
 .model-picker { display: grid; gap: 6px; padding-top: 4px; }
 .model-layer { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
-.task-name { font-weight: 500; }
+.task-name {
+  font-weight: 500; max-width: 280px; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;   /* 最多两行，悬停看全名 */
+}
+td.nowrap { white-space: nowrap; }
+.clip {
+  display: inline-block; max-width: 200px; vertical-align: bottom;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 
 /* 页内标签页（统计、评测） */
 .page-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 6px 0 16px; overflow-x: auto; }

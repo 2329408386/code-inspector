@@ -5,10 +5,10 @@
 from __future__ import annotations
 
 import logging
-import subprocess
 
 from ..model.task import Candidate
 from ..model.topic import L1Rule
+from ..util import proc
 from .context import Cancelled, Context, Stage, StageSkipped
 from .tools import REGISTRY, ToolJob
 
@@ -19,12 +19,12 @@ BUILD_TIMEOUT_SECONDS = 3600
 
 
 def build(ctx: Context) -> None:
-    proc = subprocess.run(ctx.repo.build_command, shell=True, cwd=ctx.workdir, capture_output=True, text=True,
-                          timeout=BUILD_TIMEOUT_SECONDS)
+    result = proc.run(ctx.repo.build_command, shell=True, cwd=ctx.workdir, timeout=BUILD_TIMEOUT_SECONDS,
+                      cancelled=ctx.cancelled)
     (ctx.work_root / "build.log").parent.mkdir(parents=True, exist_ok=True)
-    (ctx.work_root / "build.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
-    if proc.returncode != 0:
-        raise RuntimeError(f"编译失败：{(proc.stderr or proc.stdout).strip()[-1500:]}")
+    (ctx.work_root / "build.log").write_text(result.stdout + result.stderr, encoding="utf-8")
+    if result.returncode != 0:
+        raise RuntimeError(f"编译失败：{(result.stderr or result.stdout).strip()[-1500:]}")
 
 
 def field_attr(ctx: Context, topic: str, name: str) -> dict:
@@ -77,6 +77,8 @@ class L1Stage(Stage):
                 if adapter.needs_build and not built:
                     build(ctx)
                 results = adapter.run(job)
+            except Cancelled:
+                raise
             except Exception as exc:   # 单个工具失败不影响其它工具和后续阶段
                 LOGGER.warning("L1 工具 %s 失败 task=%s: %s", adapter.name, ctx.task.id, exc)
                 notes.append(f"{adapter.name} 失败：{exc}"[:600])
@@ -96,7 +98,7 @@ class L1Stage(Stage):
         for tool, rules in by_tool.items():
             adapter = REGISTRY.get(tool)
             job = ToolJob(ctx.workdir, ctx.files, [r for r, _ in rules.values()], ctx.work_root / "l1" / tool,
-                          ctx.repo.build_command)
+                          ctx.repo.build_command, ctx.cancelled)
             reason = "没有适配器" if adapter is None else adapter.unavailable_reason(job)
             if reason:
                 notes.append(f"{tool} 跳过 {len(rules)} 条规则：{reason}")

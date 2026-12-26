@@ -296,7 +296,8 @@ _TASK_JSON = ("include", "exclude", "topics", "dependencies", "topic_revisions",
 
 
 def _task(row) -> Task:
-    data = {k: v for k, v in dict(row).items() if k != "cancel_requested"}
+    data = dict(row)
+    data["stopping"] = bool(data.pop("cancel_requested")) and data["status"] == "running"
     for field, column in _TASK_RENAMED.items():
         data[field] = data.pop(column)
     for field in _TASK_JSON:
@@ -306,7 +307,7 @@ def _task(row) -> Task:
 
 def _task_row(task: Task) -> dict:
     return {_TASK_RENAMED.get(k, k): json.dumps(v, ensure_ascii=False) if k in _TASK_JSON else v
-            for k, v in task.model_dump(mode="json").items()}
+            for k, v in task.model_dump(mode="json", exclude={"stopping"}).items()}
 
 
 class TaskStore:
@@ -430,7 +431,7 @@ class TaskStore:
         return _task(row) if row else None
 
     def cancel(self, task_id: str) -> str | None:
-        """排队中的直接取消；执行中的打上取消标记，由流水线在阶段间检查。返回取消后的状态。"""
+        """排队中的直接取消；执行中的打上取消标记（运行时同时通知执行中的阶段，见 Runtime.cancel）。返回新状态。"""
         with self.db.transaction() as conn:
             row = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
             if row is None:

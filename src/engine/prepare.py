@@ -79,7 +79,7 @@ class PrepareStage(Stage):
     def run(self, ctx: Context) -> str:
         task, repo = ctx.task, ctx.repo
         data_dir = ctx.settings.data_dir
-        mirror = git.ensure_mirror(repo.url, data_dir)
+        mirror = git.ensure_mirror(repo.url, data_dir, ctx.cancelled)
         sha = task.commit_sha or git.resolve(mirror, task.branch or repo.default_branch)
         task_dir = data_dir / "worktrees" / task.id
         worktree = task_dir / repo.name
@@ -117,7 +117,7 @@ class PrepareStage(Stage):
             if target.exists():
                 raise RuntimeError(f"依赖仓的放置目录 {dep['path']} 已存在（主仓中有同名文件或目录），请换一个目录")
             try:
-                dep_mirror = git.ensure_mirror(dep["url"], data_dir)
+                dep_mirror = git.ensure_mirror(dep["url"], data_dir, ctx.cancelled)
                 dep_sha = dep.get("commit") or git.resolve(dep_mirror, dep["branch"])
                 git.add_worktree(dep_mirror, target, dep_sha)
             except git.GitError as exc:

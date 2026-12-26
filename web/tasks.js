@@ -7,8 +7,9 @@ export const RUNNING = ['pending', 'running'];
 // 任务名称：老任务没有名称时用“代码仓 + 时间”
 export const taskName = (t) => t.name || `${t.repo} ${fmtShort(t.created_at)}`;
 
-// 状态：排队中且定时未到的显示“定时 + 开始时间”
+// 状态：排队中且定时未到的显示“定时 + 开始时间”；已点停止、还在停下的显示“停止中”
 export function statusBadge(task) {
+  if (task.stopping) return h('span', { class: 'badge running' }, '停止中');
   if (task.status === 'pending' && task.scheduled_at && new Date(task.scheduled_at) > new Date()) {
     return h('span', { class: 'badge scheduled', title: `定时开始：${fmtTime(task.scheduled_at)}` },
       `定时 ${fmtShort(task.scheduled_at)}`);
@@ -45,16 +46,20 @@ function pager(total, onChange) {
     h('button', { class: 'small-btn', disabled: query.page >= pages, onclick: go(pages) }, '»'));
 }
 
+// 长文本单行省略、悬停看全文；状态、类型、创建时间和按钮不换行
+const clip = (text, tag = 'span') => h(tag, { class: 'clip', title: text }, text);
+
 const taskColumns = (refresh) => [
   ['任务', (t) => h('a', { href: `#/task/${t.id}`, class: 'task-name', title: t.name || t.id }, taskName(t))],
-  ['状态', statusBadge],
-  ['代码仓', (t) => h('b', {}, t.repo)],
-  ['类型', (t) => (t.kind === 'incremental' ? `增量 → ${t.base_branch}` : t.eval_batch ? `评测 · 第 ${t.round} 轮` : '全量')],
-  ['分支 / commit', (t) => h('span', {}, t.branch,
+  ['状态', statusBadge, 'nowrap'],
+  ['代码仓', (t) => clip(t.repo, 'b')],
+  ['类型', (t) => (t.kind === 'incremental' ? `增量 → ${t.base_branch}` : t.eval_batch ? `评测 · 第 ${t.round} 轮` : '全量'),
+    'nowrap'],
+  ['分支 / commit', (t) => h('span', { class: 'clip', title: t.branch }, t.branch,
     t.commit_sha ? h('code', { class: 'muted' }, ` @ ${t.commit_sha.slice(0, 8)}`) : '')],
-  ['检查主题', (t) => t.topics.join('、')],
-  ['创建', (t) => h('span', { class: 'small muted' }, `${t.created_by} · ${fmtShort(t.created_at)}`)],
-  ['', (t) => taskActions(t, refresh)],
+  ['检查主题', (t) => clip(t.topics.join('、'))],
+  ['创建', (t) => h('span', { class: 'small muted' }, `${t.created_by} · ${fmtShort(t.created_at)}`), 'nowrap'],
+  ['', (t) => taskActions(t, refresh), 'nowrap'],
 ];
 
 export async function render(view) {
@@ -111,7 +116,7 @@ export function taskActions(task, done) {
   if (RUNNING.includes(task.status)) {
     return h('button', { class: 'danger small-btn', onclick: async (e) => {
       e.preventDefault();
-      if (!confirm('停止这个任务？执行中的任务会在当前步骤结束后停止。')) return;
+      if (!confirm('停止这个任务？正在运行的编译、工具和模型调用会立即结束，几秒内停下。')) return;
       try {
         await api(`/api/tasks/${task.id}/cancel`, { method: 'POST' });
         toast('已请求停止');

@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
@@ -18,6 +19,7 @@ from xml.sax.saxutils import quoteattr
 import yaml
 
 from ..model.topic import L1Rule
+from ..util import proc
 
 
 @dataclass
@@ -37,6 +39,7 @@ class ToolJob:
     rules: list[L1Rule]
     out_dir: Path                  # 中间文件目录
     build_command: str = ""        # 代码仓的编译命令
+    cancelled: Callable[[], bool] = proc.never     # 任务取消时立即结束正在执行的工具
 
 
 class ToolAdapter(ABC):
@@ -58,13 +61,14 @@ class ToolAdapter(ABC):
     def run(self, job: ToolJob) -> list[ToolResult]:
         """执行规则，返回结果。结果的 file 需是相对代码仓根目录的路径。"""
 
-    def exec(self, command: list[str], cwd: Path, ok_codes: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
-        """执行工具命令；退出码不在 ok_codes 中时抛错（有的工具发现问题时退出码非 0）。"""
-        proc = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=self.timeout)
-        if proc.returncode not in ok_codes:
-            raise RuntimeError(f"{self.name} 执行失败（退出码 {proc.returncode}）："
-                               f"{(proc.stderr or proc.stdout).strip()[-2000:]}")
-        return proc
+    def exec(self, job: ToolJob, command: list[str], ok_codes: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+        """在代码目录中执行工具命令；退出码不在 ok_codes 中时抛错（有的工具发现问题时退出码非 0）。
+        任务取消时立即结束并抛 proc.Cancelled。"""
+        result = proc.run(command, cwd=job.workdir, timeout=self.timeout, cancelled=job.cancelled)
+        if result.returncode not in ok_codes:
+            raise RuntimeError(f"{self.name} 执行失败（退出码 {result.returncode}）："
+                               f"{(result.stderr or result.stdout).strip()[-2000:]}")
+        return result
 
 
 class PathResolver:
@@ -218,9 +222,9 @@ class SemgrepAdapter(ToolAdapter):
         results: list[ToolResult] = []
         for start in range(0, len(job.files), FILES_PER_BATCH):
             output = job.out_dir / f"result-{start // FILES_PER_BATCH}.sarif"
-            self.exec([self.command, "scan", "--config", str(rules_dir), "--sarif", "--output", str(output),
-                       "--metrics=off", "--disable-version-check", "--quiet",
-                       *job.files[start:start + FILES_PER_BATCH]], job.workdir, ok_codes=(0, 1))
+            self.exec(job, [self.command, "scan", "--config", str(rules_dir), "--sarif", "--output", str(output),
+                            "--metrics=off", "--disable-version-check", "--quiet",
+                            *job.files[start:start + FILES_PER_BATCH]], ok_codes=(0, 1))
             for item in parse_sarif(json.loads(output.read_text(encoding="utf-8"))):
                 rule_id, file = _match(item.rule, inner_ids), resolve(item.file)
                 if rule_id and file:
@@ -244,8 +248,8 @@ class PmdAdapter(ToolAdapter):
         output = job.out_dir / "pmd.sarif"
         by_name = {rule.ref.rsplit("/", 1)[-1]: rule.id for rule in job.rules}
         # 退出码：0 无问题，4 有问题，5 有可恢复的错误（如个别文件解析失败）
-        self.exec([self.command, "check", "--no-progress", "--no-cache", "-R", ",".join(r.ref for r in job.rules),
-                   "--file-list", str(file_list), "-f", "sarif", "-r", str(output)], job.workdir, ok_codes=(0, 4, 5))
+        self.exec(job, [self.command, "check", "--no-progress", "--no-cache", "-R", ",".join(r.ref for r in job.rules),
+                        "--file-list", str(file_list), "-f", "sarif", "-r", str(output)], ok_codes=(0, 4, 5))
         resolve = PathResolver(job.workdir, job.files)
         results = []
         for item in parse_sarif(json.loads(output.read_text(encoding="utf-8"))):
@@ -295,7 +299,7 @@ class SpotBugsAdapter(ToolAdapter):
                    f"-sarif={output}"]
         if sources:
             command += ["-sourcepath", ":".join(str(s) for s in sources)]
-        self.exec(command + [str(c) for c in classes], job.workdir)
+        self.exec(job, command + [str(c) for c in classes])
 
         by_pattern = {rule.ref: rule.id for rule in job.rules}
         resolve = PathResolver(job.workdir, job.files)

@@ -1,6 +1,8 @@
 """公共实现单元测试：Java 结构解析、JSON 提取、模型路由池、chat 流式接口、Agent 命令与超时、PATH。"""
 import json
+import subprocess
 import threading
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -8,10 +10,10 @@ from pathlib import Path
 import pytest
 
 from src.model.config import ModelKey, ModelRoute, is_busy
-from src.util import agent, llm
+from src.util import agent, llm, proc
 from src.util.agent import codex_command, opencode_command, opencode_command_run
 from src.util.lang import JavaLanguage, for_file, parse
-from src.util.llm import ModelPool, ModelUnavailable, extract_json
+from src.util.llm import ModelCancelled, ModelPool, ModelUnavailable, extract_json
 from src.util.settings import agent_bin_dirs
 
 from .conftest import SOURCE
@@ -231,6 +233,8 @@ def chat_server():
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            if self.path.startswith("/slow"):           # 迟迟不回首包
+                time.sleep(3)
             status, kind, body = replies[self.path.split("/")[1]]
             self.send_response(status)
             self.send_header("Content-Type", kind)
@@ -266,6 +270,49 @@ def test_chat_stream(chat_server):
     for name, text in (("event", "reasoning_effort must be low"), ("bad", "HTTP 400")):
         with pytest.raises(ModelUnavailable, match=text):
             llm.complete(gateway(name), "m", "", "hi", 30)
+
+
+def cancel_after(seconds: float) -> tuple[threading.Event, float]:
+    """seconds 秒后置位的取消信号，以及开始时间。"""
+    event = threading.Event()
+    threading.Timer(seconds, event.set).start()
+    return event, time.monotonic()
+
+
+def test_chat_cancel_without_waiting_for_gateway(chat_server):
+    gateway, replies, _ = chat_server
+    replies["slow"] = (200, "text/event-stream", "data: [DONE]\n\n")
+    event, started = cancel_after(0.3)
+    with pytest.raises(ModelCancelled):
+        llm.complete(gateway("slow"), "m", "", "hi", 30, event.is_set)
+    assert time.monotonic() - started < 2
+
+
+def test_pool_queue_cancel():
+    """并发占满时排队的调用，取消后被唤醒并立即退出。"""
+    pool = ModelPool()
+    route = ModelRoute(name="a", keys=[{"name": "k", "busy": 1, "idle": 1}])
+    held = pool._acquire([(route, route.keys[0])])
+    event, started = cancel_after(0.3)
+    threading.Timer(0.35, pool.wake).start()
+    with pytest.raises(ModelCancelled):
+        pool.call([route], lambda r, g: "never", event.is_set)
+    assert time.monotonic() - started < 2
+    pool._release(held)
+
+
+def test_process_cancel_and_timeout(tmp_path):
+    """取消时结束整个进程组（含子进程），超时抛 TimeoutExpired；输出照常收集。"""
+    assert proc.run(["sh", "-c", "echo out; echo err >&2; exit 3"], timeout=10).stdout == "out\n"
+    event, started = cancel_after(0.3)
+    marker = tmp_path / "alive"
+    with pytest.raises(proc.Cancelled):
+        proc.run(f"(sleep 1; touch {marker}) & sleep 30", shell=True, timeout=60, cancelled=event.is_set)
+    assert time.monotonic() - started < 3
+    time.sleep(1.5)
+    assert not marker.exists()                       # 后台子进程也被结束
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.run(["sleep", "5"], timeout=0.5)
 
 
 def test_agent_bin_dirs(tmp_path):

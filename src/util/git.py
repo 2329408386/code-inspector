@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import shutil
 import subprocess
 import threading
+from collections.abc import Callable
 from pathlib import Path
+
+from . import proc
 
 TIMEOUT_SECONDS = 1800        # 单条 git 命令的上限（大仓首次 clone 较慢）
 UPLOAD_PREFIX = "upload:"
@@ -26,12 +28,12 @@ class GitError(RuntimeError):
     pass
 
 
-def _git(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
-    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
-                          env=env and {**os.environ, **env})
-    if proc.returncode != 0:
-        raise GitError(f"git {args[0]} 失败：{proc.stderr.strip()[-2000:]}")
-    return proc.stdout
+def _git(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None,
+         cancelled: Callable[[], bool] = proc.never) -> str:
+    result = proc.run(["git", *args], cwd=cwd, env=env, timeout=TIMEOUT_SECONDS, cancelled=cancelled)
+    if result.returncode != 0:
+        raise GitError(f"git {args[0]} 失败：{result.stderr.strip()[-2000:]}")
+    return result.stdout
 
 
 def _lock(path: Path) -> threading.Lock:
@@ -54,8 +56,9 @@ def mirror_path(url: str, data_dir: Path) -> Path:
     return data_dir / "repos" / f"{hashlib.sha1(url.encode()).hexdigest()[:16]}.git"
 
 
-def ensure_mirror(url: str, data_dir: Path) -> Path:
-    """确保 url 的裸镜像存在并更新到最新，返回镜像路径；导入的代码不用拉取，只检查存在。"""
+def ensure_mirror(url: str, data_dir: Path, cancelled: Callable[[], bool] = proc.never) -> Path:
+    """确保 url 的裸镜像存在并更新到最新，返回镜像路径；导入的代码不用拉取，只检查存在。
+    任务取消时立即中止拉取；首次 clone 中途失败或取消时删掉不完整的镜像。"""
     mirror = mirror_path(url, data_dir)
     if is_upload(url):
         if not mirror.exists():
@@ -63,10 +66,14 @@ def ensure_mirror(url: str, data_dir: Path) -> Path:
         return mirror
     with _lock(mirror):
         if mirror.exists():
-            _git("-C", str(mirror), "remote", "update", "--prune")
-        else:
-            mirror.parent.mkdir(parents=True, exist_ok=True)
-            _git("clone", "--mirror", url, str(mirror))
+            _git("-C", str(mirror), "remote", "update", "--prune", cancelled=cancelled)
+            return mirror
+        mirror.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            _git("clone", "--mirror", url, str(mirror), cancelled=cancelled)
+        except BaseException:
+            shutil.rmtree(mirror, ignore_errors=True)
+            raise
     return mirror
 
 
@@ -91,11 +98,11 @@ def read_files(mirror: Path, sha: str, paths: list[str]) -> dict[str, str]:
     if not paths:
         return {}
     request = "".join(f"{sha}:{path}\n" for path in paths).encode()
-    proc = subprocess.run(["git", "-C", str(mirror), "cat-file", "--batch"], input=request, capture_output=True,
-                          timeout=TIMEOUT_SECONDS)
-    if proc.returncode != 0:
-        raise GitError(f"git cat-file 失败：{proc.stderr.decode(errors='replace').strip()[-2000:]}")
-    out, pos, texts = proc.stdout, 0, {}
+    result = proc.run(["git", "-C", str(mirror), "cat-file", "--batch"], stdin=request, text=False,
+                      timeout=TIMEOUT_SECONDS)
+    if result.returncode != 0:
+        raise GitError(f"git cat-file 失败：{result.stderr.decode(errors='replace').strip()[-2000:]}")
+    out, pos, texts = result.stdout, 0, {}
     for path in paths:                 # 每个文件：“<id> blob <字节数>\n<内容>\n”；不存在的为“<名称> missing\n”
         end = out.index(b"\n", pos)
         header, pos = out[pos:end].split(), end + 1
@@ -198,16 +205,15 @@ def changed_files(path: Path, base: str, head: str) -> list[str]:
     return [p for p in output.split("\0") if p]
 
 
-def build_codegraph(worktree: Path) -> str | None:
+def build_codegraph(worktree: Path, cancelled: Callable[[], bool] = proc.never) -> str | None:
     """在 worktree 中建 codegraph 索引（调用方先确认已安装），供 L3 Agent 检索调用关系。
-    成功返回 None，失败返回原因（不影响任务）。"""
+    成功返回 None，失败返回原因（不影响任务）；任务取消时抛 proc.Cancelled。"""
     try:
-        proc = subprocess.run(["codegraph", "init"], cwd=worktree, capture_output=True, text=True,
-                              timeout=TIMEOUT_SECONDS)
+        result = proc.run(["codegraph", "init"], cwd=worktree, timeout=TIMEOUT_SECONDS, cancelled=cancelled)
     except subprocess.TimeoutExpired:
         return f"codegraph init 超时（{TIMEOUT_SECONDS}s）"
     except OSError as exc:
         return f"codegraph 无法启动：{exc}"
-    if proc.returncode != 0:
-        return f"codegraph init 失败：{(proc.stderr or proc.stdout).strip()[-300:]}"
+    if result.returncode != 0:
+        return f"codegraph init 失败：{(result.stderr or result.stdout).strip()[-300:]}"
     return None

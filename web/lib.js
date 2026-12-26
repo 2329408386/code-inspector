@@ -118,11 +118,13 @@ export const kpi = (label, value, note, color) => h('div',
   h('div', { class: 'value' }, value), note && h('div', { class: 'note' }, note));
 
 // 表格：columns = [[标题, row => 内容], ...]
+// columns = [[标题, 渲染函数, 单元格 class?], ...]
 export function table(columns, rows, empty = '暂无数据') {
   if (!rows.length) return h('div', { class: 'empty' }, empty);
   return h('table', {},
     h('thead', {}, h('tr', {}, columns.map(([title]) => h('th', {}, title)))),
-    h('tbody', {}, rows.map((row) => h('tr', {}, columns.map(([, render]) => h('td', {}, render(row)))))));
+    h('tbody', {}, rows.map((row) => h('tr', {}, columns.map(([, render, cls]) => h('td', cls ? { class: cls } : {},
+      render(row)))))));
 }
 
 export const pct = (v) => (v == null ? '-' : `${(v * 100).toFixed(0)}%`);

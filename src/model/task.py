@@ -71,6 +71,7 @@ class Task(BaseModel):
     scheduled_at: str | None = None   # 定时扫描：到这个时间（UTC，ISO 格式）才开始执行
     started_at: str | None = None
     finished_at: str | None = None
+    stopping: bool = False            # 执行中且已点停止，正在停下（只读，来自取消标记）
 
 
 class Candidate(BaseModel):

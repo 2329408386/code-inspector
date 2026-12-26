@@ -17,6 +17,7 @@ import httpx
 from jinja2 import Environment, StrictUndefined
 
 from ..model.config import ModelKey, ModelRoute
+from .proc import never
 
 LOGGER = logging.getLogger(__name__)
 FAILURE_THRESHOLD = 2          # 连续失败多少次后判定这个 key 异常
@@ -24,6 +25,7 @@ MAX_FAILOVER = 4               # 一次调用最多换几个 key / 模型
 COOLDOWN_SECONDS = 300.0       # 判定异常后的冷却时间，到期后重新优先尝试
 CHAT_ATTEMPTS = 2
 CHUNK_TIMEOUT = 300.0          # 流式响应中两段数据之间最长等待
+CANCEL_POLL_SECONDS = 1.0      # 等网关回复时多久检查一次任务是否已取消
 _clock = time.monotonic
 
 T = TypeVar("T")
@@ -96,15 +98,22 @@ class ModelPool:
         usage.size = key.limit()                           # 配置改了并发数、忙闲时段切换都立即生效
         return usage.size - usage.used
 
-    def _acquire(self, slots: list[Slot]) -> Slot:
+    def _acquire(self, slots: list[Slot], cancelled: Callable[[], bool] = never) -> Slot:
         """按优先级分组，在第一个有空闲的组里挑空闲并发最多的 key（同样多时挑正在用得少的，再取排前面的），
         让调用均匀分摊到各个 key；冷却中的只在没有健康的 key 时使用。
-        全部占满时等待，任何一个 key 空出来就重新挑。"""
+        全部占满时等待，任何一个 key 空出来就重新挑；任务取消时（wake 唤醒）抛 ModelCancelled。"""
         with self._cond:
             while (slot := self._pick_free(slots)) is None:
+                if cancelled():
+                    raise ModelCancelled("任务已取消")
                 self._cond.wait(timeout=5)
             self._usage[slot_name(*slot)].used += 1
             return slot
+
+    def wake(self) -> None:
+        """唤醒所有排队等并发的调用（任务取消后让它们立即退出）。"""
+        with self._cond:
+            self._cond.notify_all()
 
     def _pick_free(self, slots: list[Slot]) -> Slot | None:
         healthy = [s for s in slots if not self._cooling(slot_name(*s))] or slots
@@ -163,14 +172,16 @@ class ModelPool:
                            "retry_in_seconds": max(0, round(h.down_until - now))}
                     for name, h in self._health.items()}
 
-    def call(self, routes: list[ModelRoute], fn: Callable[[ModelRoute, Gateway], T]) -> tuple[ModelRoute, T]:
+    def call(self, routes: list[ModelRoute], fn: Callable[[ModelRoute, Gateway], T],
+             cancelled: Callable[[], bool] = never) -> tuple[ModelRoute, T]:
         """调用一次模型。分配规则：
         1. 每个模型的每个启用的 key 是一个分配单位，并发数按 key 计；
         2. 按优先级（数字小的优先）分组，组内选空闲并发最多的 key，均匀分摊；这一组都满了溢出到下一组；
            全部占满时排队，任何一个 key 空出来就分给它；
         3. 调用失败（ModelUnavailable）换一个还没试过的 key / 模型，最多换 MAX_FAILOVER 次，仍失败抛出最后的错误；
         4. 连续失败 2 次的 key 冷却 5 分钟，期间只在没有健康的 key 时使用；
-        5. ModelTimeout（任务太大没做完）直接抛出，由调用方缩小任务后重试。
+        5. ModelTimeout（任务太大没做完）直接抛出，由调用方缩小任务后重试；
+        6. 任务取消时，排队中的调用立即抛 ModelCancelled。
         """
         remaining: list[Slot] = [(route, key) for route in routes for key in route.active_keys]
         if not remaining:
@@ -179,7 +190,7 @@ class ModelPool:
         for _ in range(MAX_FAILOVER):
             if not remaining:
                 break
-            slot = self._acquire(remaining)
+            slot = self._acquire(remaining, cancelled)
             remaining.remove(slot)
             route, key = slot
             try:
@@ -208,9 +219,11 @@ class Reply:
     output_tokens: int = 0
 
 
-def complete(gateway: Gateway, model: str, system: str, user: str, timeout: float) -> Reply:
+def complete(gateway: Gateway, model: str, system: str, user: str, timeout: float,
+             cancelled: Callable[[], bool] = never) -> Reply:
     """调用 OpenAI 兼容对话接口。用流式响应：数据持续到达，长请求不会因为连接长时间空闲被网关中途断开；
-    总时长超过 timeout 视为超时。网关不支持流式、直接返回整个 JSON 时同样能解析。"""
+    总时长超过 timeout 视为超时。网关不支持流式、直接返回整个 JSON 时同样能解析。
+    任务取消时立即抛 ModelCancelled（不等网关回复）。"""
     if not gateway.configured or not model:
         raise ModelUnavailable("chat 类型的模型需要填写网关地址和模型名")
     headers = {"Authorization": f"Bearer {gateway.api_key}"} if gateway.api_key else {}
@@ -220,13 +233,37 @@ def complete(gateway: Gateway, model: str, system: str, user: str, timeout: floa
     error: Exception | None = None
     for _ in range(CHAT_ATTEMPTS):
         try:
-            return _post(f"{gateway.base_url}/chat/completions", payload, headers, timeout)
+            return _cancellable(lambda: _post(f"{gateway.base_url}/chat/completions", payload, headers, timeout,
+                                              cancelled), cancelled)
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             error = exc
     raise ModelUnavailable(f"模型调用失败：{type(error).__name__}: {error}")
 
 
-def _post(url: str, payload: dict, headers: dict, timeout: float) -> Reply:
+def _cancellable(fn: Callable[[], T], cancelled: Callable[[], bool]) -> T:
+    """在后台线程中执行 fn，每秒检查一次取消：取消时立即抛 ModelCancelled。
+    丢下的线程还在等网关，收到下一段数据时发现已取消而退出，最迟随读超时结束。"""
+    result: dict[str, object] = {}
+    done = threading.Event()
+
+    def target() -> None:
+        try:
+            result["value"] = fn()
+        except BaseException as exc:             # 原样交给调用方
+            result["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=target, name="chat", daemon=True).start()
+    while not done.wait(CANCEL_POLL_SECONDS):
+        if cancelled():
+            raise ModelCancelled("任务已取消")
+    if "error" in result:
+        raise result["error"]  # type: ignore[misc]
+    return result["value"]  # type: ignore[return-value]
+
+
+def _post(url: str, payload: dict, headers: dict, timeout: float, cancelled: Callable[[], bool] = never) -> Reply:
     deadline = _clock() + timeout
     with httpx.stream("POST", url, json=payload, headers=headers,
                       timeout=httpx.Timeout(min(timeout, CHUNK_TIMEOUT), connect=30)) as response:
@@ -239,6 +276,8 @@ def _post(url: str, payload: dict, headers: dict, timeout: float) -> Reply:
         usage = None
         event = ""
         for line in response.iter_lines():
+            if cancelled():
+                raise ModelCancelled("任务已取消")
             if _clock() > deadline:
                 raise httpx.ReadTimeout(f"超过 {timeout:.0f}s 仍未输出完")
             if line.startswith("event:"):
