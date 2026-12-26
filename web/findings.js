@@ -1,7 +1,8 @@
 // 任务详情的三个弹窗：L1 / L2 原始候选、去重分组、导出问题与人工分析结果。
 import { api, badge, download, h, modal, toast } from './lib.js';
 
-const GROUP_TITLES = { C1: 'C1 致命', C2: 'C2 严重', C3: 'C3 一般', C4: 'C4 提示', intercepted: 'L3 拦截', existing: '存量' };
+const GROUP_TITLES = { C1: 'C1 致命', C2: 'C2 严重', C3: 'C3 一般', C4: 'C4 提示', intercepted: 'L3 拦截', existing: '存量',
+  dismissed: '已驳回' };
 const groupBadge = (group) => (['C1', 'C2', 'C3', 'C4'].includes(group) ? badge(group)
   : h('span', { class: `badge ${group === 'intercepted' ? '' : 'info'}` }, GROUP_TITLES[group] || '未进入问题'));
 

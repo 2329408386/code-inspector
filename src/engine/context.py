@@ -65,6 +65,7 @@ class Context:
     record_call: Callable[..., None] = _no_record     # 记录一次模型调用（层、路由、token、耗时……）
     progress: Callable[..., None] = lambda stage, done, total, note="": None   # 阶段进度（L2、L3 页面进度条）
     baseline: Callable[[], set[str] | None] = lambda: None   # 增量扫描的基线指纹（上次全量）
+    rejected: Callable[[], dict[str, str]] = dict     # 同一代码仓中最近被人工驳回的问题：指纹 → 代码快照
     workdir: Path | None = None                       # 代码 worktree
     files: list[str] = field(default_factory=list)   # 扫描范围内的文件
     changed: list[str] = field(default_factory=list) # 增量扫描：改动的文件（files 中其余为调用方）

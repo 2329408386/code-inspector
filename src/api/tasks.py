@@ -17,6 +17,7 @@ from ..engine.estimate import History, estimate, l2_groups, line_count
 from ..engine.prepare import in_scope
 from ..engine.runtime import Runtime
 from ..model.task import L2Style, Layers, Slicing, Task
+from ..model.topic import IMPACT, LIKELIHOOD
 from ..util import git
 from ..util.lang import for_file
 from ..util.settings import new_id, now_iso
@@ -239,12 +240,14 @@ def task_candidates(task_id: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
 
 
 EXPORT_FIELDS = [
-    ("level", "级别"), ("title", "问题"), ("file", "文件"), ("line", "行"), ("method", "方法"), ("category", "类别"),
+    ("level", "级别"), ("likelihood", "触发难度"), ("impact", "影响"), ("title", "问题"), ("file", "文件"),
+    ("line", "行"), ("method", "方法"), ("category", "类别"),
     ("rule_ids", "规则"), ("sources", "来源"), ("reason", "问题说明"), ("scenario", "触发场景"), ("fix", "修复建议"),
     ("verdict_reason", "L3 结论"), ("review_decision", "人工结论"), ("review_reason", "人工原因"),
     ("review_comment", "人工理由"), ("reviewer", "判断人"), ("fingerprint", "指纹"),
 ]
 DECISIONS = {"confirmed": "确认", "rejected": "驳回", None: "未判断"}
+GROUP_LABELS = {"intercepted": "L3 拦截", "existing": "存量", "dismissed": "已驳回"}
 
 
 def export_rows(issues: list[dict], groups: list[str], reviewed: str) -> list[dict]:
@@ -257,12 +260,14 @@ def export_rows(issues: list[dict], groups: list[str], reviewed: str) -> list[di
                 and issue.get("review_decision") != reviewed:
             continue
         row = {key: issue.get(key) for key, _ in EXPORT_FIELDS}
-        row["level"] = {"intercepted": "L3 拦截", "existing": "存量"}.get(issue["group"], issue["group"])
+        row["level"] = GROUP_LABELS.get(issue["group"], issue["group"])
+        row["likelihood"] = LIKELIHOOD.get(issue.get("likelihood") or "", "")
+        row["impact"] = IMPACT.get(issue.get("impact") or "", "")
         row["rule_ids"] = ", ".join(issue.get("rule_ids") or [])
         row["sources"] = ", ".join(issue.get("sources") or [])
         row["review_decision"] = DECISIONS.get(issue.get("review_decision"), issue.get("review_decision"))
         rows.append(row)
-    order = {g: n for n, g in enumerate(["C1", "C2", "C3", "C4", "L3 拦截", "存量"])}
+    order = {g: n for n, g in enumerate(["C1", "C2", "C3", "C4", *GROUP_LABELS.values()])}
     return sorted(rows, key=lambda r: (order.get(r["level"], 9), r["file"], r["line"]))
 
 
@@ -293,18 +298,23 @@ def export_task(task_id: str, _: CurrentUser, runtime: RuntimeDep, groups: str =
     return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers=attachment(f"{name}.csv"))
 
 
+MIN_REJECT_COMMENT = 5          # 驳回理由至少几个字
+
+
 class ReviewRequest(BaseModel):
     decision: Literal["confirmed", "rejected"]
     reason: str = ""
     comment: str = ""
 
 
-@router.post("/issues/{fingerprint}/review")
-def review_issue(fingerprint: str, body: ReviewRequest, user: CurrentUser, runtime: RuntimeDep) -> dict:
-    if body.decision == "rejected" and not body.reason:
-        raise HTTPException(422, "驳回时请选择原因")
-    try:
-        runtime.findings.add_review(fingerprint, body.decision, body.reason, body.comment, user["username"])
-    except KeyError as exc:
-        raise HTTPException(404, "问题不存在") from exc
+@router.post("/tasks/{task_id}/issues/{fingerprint}/review")
+def review_issue(task_id: str, fingerprint: str, body: ReviewRequest, user: CurrentUser,
+                 runtime: RuntimeDep) -> dict:
+    """人工确认或驳回：结论只在这个任务的代码仓内生效。驳回必须选原因、写理由，
+    驳回后同一代码仓再扫到同样的代码不再报。"""
+    comment = body.comment.strip()
+    if body.decision == "rejected" and (not body.reason or len(comment) < MIN_REJECT_COMMENT):
+        raise HTTPException(422, f"驳回时请选择原因，并填写至少 {MIN_REJECT_COMMENT} 个字的理由")
+    if not runtime.review(task_id, fingerprint, body.decision, body.reason, comment, user["username"]):
+        raise HTTPException(404, "问题不存在")
     return {"ok": True}

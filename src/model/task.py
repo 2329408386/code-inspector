@@ -112,9 +112,18 @@ class Issue(BaseModel):
     fix: str = ""
     verdict_model: str = ""
     level: Level | None = None        # 等级 C1 致命 / C2 严重 / C3 一般 / C4 提示；被拦截的为空
+    likelihood: str = ""              # L3 判断的触发难度：common / conditional / extreme / unknown（topic.LIKELIHOOD）
+    impact: str = ""                  # L3 判断的影响：fatal / serious / minor
     level_rule: str = ""              # 等级来自哪条分级规则（为空表示 L3 给出）
     # L3 改写标题和说明后，保留 L1 / L2 的原始标题和说明：{"title": ..., "reason": ...}
     original: dict[str, str] = Field(default_factory=dict)
     # L3 认定为同一根因、合并进来的其它问题：[{fingerprint, file, line, method, title}]
     duplicates: list[dict[str, Any]] = Field(default_factory=list)
     existing: bool = False         # 增量扫描中，上次全量已报出（存量）
+    # 同一代码仓中曾被人工驳回：skipped 代码没变，不再报（不送 L3）；changed 代码已改动，照常报出
+    dismissed: Literal["", "skipped", "changed"] = ""
+
+    @property
+    def reported(self) -> bool:
+        """是否交给 L3 和用户：存量和驳回后代码没变的不再报。"""
+        return not self.existing and self.dismissed != "skipped"

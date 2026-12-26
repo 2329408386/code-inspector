@@ -1,7 +1,8 @@
 """L3 有效性判别：Agent 在只读 worktree 中针对每个问题取证、尝试反驳，目标是拦截非问题，只把真正有意义的交给用户。
 
 结论：有效（交给用户，带等级 C1 致命 / C2 严重 / C3 一般 / C4 提示）或无效（拦截，按指纹抽查约 10% 统计误拦截）。
-等级定义来自主题配置（levels），写进提示词；判为有效后再按主题的分级规则（level_rules）匹配，命中的覆盖 L3 给的等级。
+定级：L3 对有效问题分别判断触发难度（likelihood）和影响（impact），程序按矩阵算出等级（model/topic.py grade）；
+只给了 level 的旧输出按它给的。之后再按主题的分级规则（level_rules）匹配，命中的覆盖等级。
 有效却给不出触发场景或代码位置的、以及旧格式的“存疑”，都定为 C4（证据不足）。一般只有 C1、C2 需要人工确认。
 L3 读过代码后，为每个问题重写中文标题和问题说明（L1 工具的原文难读），原文保留在 original。
 同一批中 L3 认定为同一根因的问题（如调用方与被调用方、读写同一标志的两个方法）合并为一个，
@@ -21,7 +22,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from ..model.task import Issue
-from ..model.topic import LEVELS, Topic
+from ..model.topic import IMPACT, LEVELS, LIKELIHOOD, Topic, grade
 from ..util import git
 from ..util.llm import ModelCancelled, ModelTimeout, ModelUnavailable, extract_json, render
 from .context import Cancelled, Context, Invoke, Stage, StageSkipped, ask, invoke
@@ -37,7 +38,7 @@ RANK = {"valid": 0, "uncertain": 1, "invalid": 2, None: 3}   # 合并同一根�
 VERDICT_FORMAT = (
     "最后只输出一个 JSON 对象（不要 Markdown 围栏），对每个问题给出结论：\n"
     '{"verdicts": [{"fingerprint": "问题方括号中的指纹", "verdict": "valid | invalid", '
-    '"level": "valid 时必填：C1 | C2 | C3 | C4", '
+    '"likelihood": "valid 时必填：常规 | 特定条件 | 极端 | 无法确认", "impact": "valid 时必填：致命 | 严重 | 轻微", '
     '"title": "中文标题，一句话点明哪个字段 / 方法有什么问题，不超过 30 字", '
     '"description": "中文问题说明：涉及哪个共享状态、哪些方法怎样访问、为什么会冲突", '
     '"reason": "一句话结论；invalid 时写明依据或属于哪类无效情形", '
@@ -56,8 +57,34 @@ REVIEW_GUIDE = """## 查阅代码的方式
 
 """
 
-# 提示词模板中的 {{ output_format }}：查阅方式 + 结论格式。由平台固定拼接，自定义过 l3_judge 模板的主题也生效
-OUTPUT_FORMAT = REVIEW_GUIDE + VERDICT_FORMAT
+# 定级：只要两项判断，等级由平台计算。降级信号针对模型常见的高估（看到“死锁”“丢失”等字眼就往高处定）
+GRADING_GUIDE = """## 定级（valid 时必填 likelihood 和 impact，等级由平台按这两项计算，不用给等级）
+触发难度 likelihood：
+- 常规：日常请求、定时任务、消息消费的正常并发就会碰上，能写出真实入口（哪个接口、哪个定时任务、哪个消息）
+- 特定条件：需要高负载、特定时序或特定的操作顺序
+- 极端：只在启动、关闭、重新配置、故障恢复这类时间窗口里发生，或需要多个巧合同时出现
+- 无法确认：查过关键代码仍缺少信息（入口在仓库之外、取决于部署方式或运行时配置），reason 写明缺什么
+影响 impact：
+- 致命：服务挂死、死锁、数据不可逆地损坏或丢失
+- 严重：业务数据错误、请求失败，能人工恢复
+- 轻微：只影响日志、监控、toString、统计；单次失败且下次自愈；少量资源泄漏
+降级信号（命中时往低一档选）：
+- 只在 close / shutdown / 启动 / 重复调用 start 时发生 → 极端
+- 只影响诊断输出（toString、日志、监控）→ 轻微
+- 后台辅助线程（监控、统计、清理）异常退出，不影响主业务 → 轻微
+- 写不出真实入口 → 不能选“常规”
+拿不准时两项都往低一档选。
+
+"""
+
+# 提示词模板中的 {{ output_format }}：查阅方式 + 定级 + 结论格式。由平台固定拼接，自定义过 l3_judge 模板的主题也生效
+OUTPUT_FORMAT = REVIEW_GUIDE + GRADING_GUIDE + VERDICT_FORMAT
+
+
+def _choice(value: object, options: dict[str, str]) -> str:
+    """把模型给的选项（中文或英文，允许简写如“特定”）转成选项的键；不认识的为空。"""
+    text = str(value or "").strip()
+    return next((key for key, label in options.items() if text and (text == key or text in label)), "")
 
 
 RETRY_HINT = "\n\n上一次输出不是合法的 JSON 或缺少字段。请从头重试，严格只输出上面要求的 JSON 对象。"
@@ -82,10 +109,13 @@ def parse_verdicts(text: str, fingerprints: set[str]) -> dict[str, dict]:
         ]
         scenario = str(item.get("scenario") or "").strip()
         level = str(item.get("level") or "").strip().upper()
+        likelihood, impact = _choice(item.get("likelihood"), LIKELIHOOD), _choice(item.get("impact"), IMPACT)
         reason = str(item.get("reason", ""))
         if verdict == "uncertain":               # 旧格式：当作证据不足的有效问题
             verdict, level = "valid", WEAK_LEVEL
         if verdict == "valid":
+            if likelihood and impact:
+                level = grade(likelihood, impact)
             level = level if level in LEVELS else DEFAULT_LEVEL
             if not scenario or not evidence:     # 说不清怎么触发、拿不出代码位置的，只作提示
                 level = WEAK_LEVEL
@@ -95,6 +125,7 @@ def parse_verdicts(text: str, fingerprints: set[str]) -> dict[str, dict]:
             "fix": str(item.get("fix") or ""), "title": str(item.get("title") or "").strip(),
             "description": str(item.get("description") or "").strip(),
             "level": level if verdict == "valid" else None,
+            "likelihood": likelihood if verdict == "valid" else "", "impact": impact if verdict == "valid" else "",
             "same_as": same_as if same_as in fingerprints and same_as != item["fingerprint"] else "",
         }
     if not result:
@@ -124,7 +155,7 @@ class L3Stage(Stage):
         self.call = call
 
     def run(self, ctx: Context) -> str:
-        todo = [i for i in ctx.issues if not i.existing]
+        todo = [i for i in ctx.issues if i.reported]
         if not todo:
             raise StageSkipped("没有待判别的问题")
         notes = []
@@ -153,7 +184,7 @@ class L3Stage(Stage):
         if judged < len(todo):
             notes.append(f"{len(todo) - judged} 个问题没有得到结论（会话失败或输出不合法），归入 {WEAK_LEVEL}")
         merged = merge_same_cause(ctx.issues, same_as)
-        todo = [i for i in ctx.issues if not i.existing]
+        todo = [i for i in ctx.issues if i.reported]
         overridden = apply_level_rules(todo, ctx.config.topics)
         counts = Counter(i.level for i in todo if i.verdict == "valid")
         levels = "、".join(f"{lv} {counts[lv]}" for lv in LEVELS if counts[lv])
@@ -222,6 +253,7 @@ class L3Stage(Stage):
 
 def apply_verdict(issue: Issue, v: dict, model: str) -> None:
     issue.verdict, issue.verdict_reason, issue.level = v["verdict"], v["reason"], v["level"]
+    issue.likelihood, issue.impact = v["likelihood"], v["impact"]
     issue.evidence, issue.scenario, issue.fix, issue.verdict_model = v["evidence"], v["scenario"], v["fix"], model
     if v["title"] or v["description"]:
         issue.original = {"title": issue.title, "reason": issue.reason}
@@ -255,7 +287,8 @@ def merge_same_cause(issues: list[Issue], same_as: dict[str, str]) -> int:
         keep = min(members, key=lambda i: i.fingerprint)
         best = min(members, key=lambda i: (RANK[i.verdict], LEVELS.index(i.level) if i.level else len(LEVELS)))
         if best is not keep:
-            for name in ("verdict", "verdict_reason", "level", "evidence", "scenario", "fix", "verdict_model"):
+            for name in ("verdict", "verdict_reason", "level", "likelihood", "impact", "evidence", "scenario", "fix",
+                         "verdict_model"):
                 setattr(keep, name, getattr(best, name))
         for other in members:
             if other is keep:

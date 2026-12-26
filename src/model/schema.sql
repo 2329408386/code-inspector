@@ -195,3 +195,24 @@ ALTER TABLE tasks ADD COLUMN l2_passes INTEGER NOT NULL DEFAULT 1;
 -- @migration 013_l3_batch
 -- L3 每次会话最多判别几个问题；老任务按当时固定的 8 个
 ALTER TABLE tasks ADD COLUMN l3_batch INTEGER NOT NULL DEFAULT 8;
+
+-- @migration 014_grading_dismiss
+-- 定级拆成两项判断：触发难度、影响（等级由程序按矩阵计算）
+ALTER TABLE issues ADD COLUMN likelihood TEXT NOT NULL DEFAULT '';
+ALTER TABLE issues ADD COLUMN impact TEXT NOT NULL DEFAULT '';
+-- 曾被人工驳回：skipped 代码没变、不再报（不送 L3）；changed 代码已改动、照常报出
+ALTER TABLE issues ADD COLUMN dismissed TEXT NOT NULL DEFAULT '';
+-- 人工结论只在同一代码仓内生效；驳回时记下问题所在文件和代码快照（前后各 2 行去掉空白后的哈希）
+ALTER TABLE reviews ADD COLUMN repo TEXT NOT NULL DEFAULT '';
+ALTER TABLE reviews ADD COLUMN file TEXT NOT NULL DEFAULT '';
+ALTER TABLE reviews ADD COLUMN snippet TEXT NOT NULL DEFAULT '';
+-- 旧结论原先跨代码仓共用：给出现过该指纹的每个代码仓各复制一份（保持先后顺序），再删掉没有代码仓的
+INSERT INTO reviews (fingerprint, decision, reason, comment, reviewer, created_at, repo)
+    SELECT r.fingerprint, r.decision, r.reason, r.comment, r.reviewer, r.created_at, x.repo
+    FROM reviews r
+    JOIN (SELECT DISTINCT i.fingerprint, t.repo FROM issues i JOIN tasks t ON t.id = i.task_id) x
+        ON x.fingerprint = r.fingerprint
+    WHERE r.repo = '' ORDER BY r.id, x.repo;
+DELETE FROM reviews WHERE repo = '';
+DROP INDEX idx_reviews_fingerprint;
+CREATE INDEX idx_reviews_repo ON reviews (repo, fingerprint, id);

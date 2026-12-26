@@ -13,11 +13,11 @@ from pathlib import Path
 from ..model.config import ModelKey, ModelRoute
 from ..model.seed import migrate_models, seed_topics
 from ..model.store import ConfigStore, Database, FindingStore, TaskStore, UserStore
-from ..util import agent
+from ..util import agent, git
 from ..util.llm import ModelCancelled, ModelPool, ModelUnavailable
 from ..util.settings import Settings
 from .context import Cancelled, Context, Stage, StageSkipped, invoke
-from .dedup import DedupStage
+from .dedup import DedupStage, snippet
 from .l1_scan import L1Stage
 from .l2_scan import L2Stage
 from .l3_judge import L3Stage
@@ -197,7 +197,7 @@ class Runtime:
             record_call=lambda **call: self.findings.record_call(task.id, **call),
             progress=lambda stage, done, total, note="": self.progress.__setitem__(
                 task.id, {"stage": stage, "done": done, "total": total, "note": note}),
-            baseline=baseline,
+            baseline=baseline, rejected=lambda: self.findings.rejected(task.repo),
         )
         try:
             self.runner.run(ctx)
@@ -211,6 +211,26 @@ class Runtime:
         finally:
             self.progress.pop(task.id, None)
             self._cancels.pop(task.id, None)
+
+    def review(self, task_id: str, fingerprint: str, decision: str, reason: str, comment: str,
+               reviewer: str) -> bool:
+        """记录人工结论；驳回时从镜像读出该任务那次 commit 的代码，记下问题所在行的快照。问题不存在时返回 False。"""
+        location = self.findings.issue_location(task_id, fingerprint)
+        if location is None:
+            return False
+        repo, file, line = location
+        code = ""
+        task = self.tasks.get(task_id)
+        if decision == "rejected" and task and task.commit_sha:
+            try:
+                mirror = git.mirror_path(self.configs.snapshot(task.config_revision).repo(repo).url,
+                                         self.settings.data_dir)
+                code = git.read_files(mirror, task.commit_sha, [file]).get(file, "")
+            except (KeyError, git.GitError) as exc:
+                LOGGER.warning("读取代码快照失败 task=%s file=%s: %s", task_id, file, exc)
+        self.findings.add_review(repo, fingerprint, decision, reason, comment, reviewer, file,
+                                 snippet(code.splitlines(), line) if code else "")
+        return True
 
     def cancel(self, task_id: str) -> str | None:
         """停止任务：排队中的直接取消；执行中的记下取消标记（持久化），并通知正在执行的阶段立即停下——

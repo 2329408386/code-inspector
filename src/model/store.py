@@ -510,9 +510,11 @@ MANUAL_GROUPS = ("C1", "C2")          # 需要人工确认的等级
 
 def group(issue: dict) -> str:
     """问题的去向：C1–C4 交给用户的等级（L3 未判出、旧数据中的存疑归入 C4）；
-    intercepted 被 L3 拦截；existing 增量扫描中上次全量已报出。"""
+    intercepted 被 L3 拦截；existing 增量扫描中上次全量已报出；dismissed 曾被人工驳回且代码没变，不再报。"""
     if issue["existing"]:
         return "existing"
+    if issue.get("dismissed") == "skipped":
+        return "dismissed"
     if issue["verdict"] == "invalid":
         return "intercepted"
     return issue.get("level") or "C4"
@@ -541,17 +543,18 @@ class FindingStore:
             conn.executemany(
                 """INSERT INTO issues (task_id, fingerprint, topic, category, file, line, method, title, reason,
                    rule_ids, sources, attrs, verdict, verdict_reason, evidence, scenario, fix, verdict_model, level,
-                   level_rule, original, duplicates, existing)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   level_rule, original, duplicates, existing, likelihood, impact, dismissed)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [(task_id, i.fingerprint, i.topic, i.category, i.file, i.line, i.method, i.title, i.reason,
                   json.dumps(i.rule_ids), json.dumps(i.sources), json.dumps(i.attrs, ensure_ascii=False),
                   i.verdict, i.verdict_reason, json.dumps(i.evidence, ensure_ascii=False), i.scenario, i.fix,
                   i.verdict_model, i.level, i.level_rule, json.dumps(i.original, ensure_ascii=False),
-                  json.dumps(i.duplicates, ensure_ascii=False), int(i.existing)) for i in issues],
+                  json.dumps(i.duplicates, ensure_ascii=False), int(i.existing), i.likelihood, i.impact,
+                  i.dismissed) for i in issues],
             )
 
     def issues(self, task_id: str) -> list[dict]:
-        """任务的问题列表，附带该指纹最近一次人工结论、去向（group）与是否抽查（audit）。"""
+        """任务的问题列表，附带同一代码仓中该指纹最近一次人工结论、去向（group）与是否抽查（audit）。"""
         return self.issues_by_task([task_id]).get(task_id, [])
 
     def issues_by_task(self, task_ids: list[str]) -> dict[str, list[dict]]:
@@ -560,8 +563,9 @@ class FindingStore:
             rows = conn.execute(
                 f"""SELECT i.*, r.decision AS review_decision, r.reason AS review_reason,
                           r.comment AS review_comment, r.reviewer AS reviewer
-                   FROM issues i
-                   LEFT JOIN reviews r ON r.id = (SELECT MAX(id) FROM reviews WHERE fingerprint = i.fingerprint)
+                   FROM issues i JOIN tasks t ON t.id = i.task_id
+                   LEFT JOIN reviews r ON r.id = (SELECT MAX(id) FROM reviews
+                                                  WHERE repo = t.repo AND fingerprint = i.fingerprint)
                    WHERE i.task_id IN ({_marks(task_ids)}) ORDER BY i.file, i.line""",
                 task_ids,
             ).fetchall()
@@ -608,15 +612,30 @@ class FindingStore:
             result.setdefault(layer, {})[source] = count
         return result
 
-    def add_review(self, fingerprint: str, decision: str, reason: str, comment: str, reviewer: str) -> None:
+    def issue_location(self, task_id: str, fingerprint: str) -> tuple[str, str, int] | None:
+        """任务中某个问题的 (代码仓, 文件, 行号)；不存在时为 None。"""
         with self.db.connect() as conn:
-            if conn.execute("SELECT 1 FROM issues WHERE fingerprint = ? LIMIT 1", (fingerprint,)).fetchone() is None:
-                raise KeyError(fingerprint)
+            row = conn.execute("SELECT t.repo, i.file, i.line FROM issues i JOIN tasks t ON t.id = i.task_id "
+                               "WHERE i.task_id = ? AND i.fingerprint = ?", (task_id, fingerprint)).fetchone()
+        return tuple(row) if row else None
+
+    def add_review(self, repo: str, fingerprint: str, decision: str, reason: str, comment: str, reviewer: str,
+                   file: str = "", snippet: str = "") -> None:
+        """记一条人工结论（只在同一代码仓内生效，以最近一次为准）；驳回时带上问题所在文件和代码快照。"""
+        with self.db.connect() as conn:
             conn.execute(
-                "INSERT INTO reviews (fingerprint, decision, reason, comment, reviewer, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (fingerprint, decision, reason, comment, reviewer, now_iso()),
+                "INSERT INTO reviews (repo, fingerprint, decision, reason, comment, reviewer, created_at, file, "
+                "snippet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (repo, fingerprint, decision, reason, comment, reviewer, now_iso(), file, snippet),
             )
+
+    def rejected(self, repo: str) -> dict[str, str]:
+        """代码仓中最近一次人工结论为驳回的问题：指纹 → 驳回时的代码快照（旧记录没有快照，为空）。"""
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT fingerprint, decision, snippet FROM reviews WHERE id IN "
+                "(SELECT MAX(id) FROM reviews WHERE repo = ? GROUP BY fingerprint)", (repo,)).fetchall()
+        return {fp: snippet for fp, decision, snippet in rows if decision == "rejected"}
 
     def record_call(self, task_id: str, *, layer: str, label: str, route: str, engine: str, model: str, ok: bool,
                     error: str = "", input_tokens: int = 0, output_tokens: int = 0, duration: float = 0.0) -> None:

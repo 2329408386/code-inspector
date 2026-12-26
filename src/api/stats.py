@@ -71,7 +71,7 @@ def rule_issues(rule: str, _: CurrentUser, runtime: RuntimeDep, repo: str = "", 
     tasks = runtime.tasks.list(limit=100, batch=batch, status="success") if batch else recent(runtime, repo, limit)
     ids = [t.id for t in tasks]
     return [i for i in latest_issues(runtime, ids)
-            if rule in i["rule_ids"] and i["group"] != "existing"
+            if rule in i["rule_ids"] and i["group"] not in evaluation.NOT_REPORTED
             and (not group or i["group"] == group) and (not decision or i.get("review_decision") == decision)]
 
 

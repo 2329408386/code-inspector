@@ -32,7 +32,8 @@ export function funnelCard(s, bare = false) {
       stage('L1 工具扫描', `${s.l1.candidates} 条`, tools, `去重后 ${s.l1.issues} 个，只有 L1 发现 ${s.l1.only} 个`),
       stage('L2 LLM 直扫', `${s.l2.candidates} 条`, `去重后 ${s.l2.issues} 个，只有 L2 发现 ${s.l2.only} 个`),
       stage('归一去重', `${s.merged.new} 个问题`, `L1、L2 都发现 ${s.merged.both} 个`,
-        s.merged.existing ? `另有存量 ${s.merged.existing} 个（不再提示）` : ''),
+        [s.merged.existing && `存量 ${s.merged.existing} 个`, s.merged.dismissed && `已驳回 ${s.merged.dismissed} 个`]
+          .filter(Boolean).join('、') + (s.merged.existing || s.merged.dismissed ? '（不再提示）' : '')),
       stage('L3 判别', `拦截 ${s.l3.intercepted} 个`, `拦截率 ${pct(s.l3.intercept_rate)}`,
         `C3 一般 ${s.l3.C3} · C4 提示 ${s.l3.C4}`),
       stage('人工确认', `${s.l3.manual} 个`, `C1 致命 ${s.l3.C1} · C2 严重 ${s.l3.C2}`, decided(review.manual),
@@ -70,29 +71,46 @@ function codeLink(template, commit, file, line) {
   return h('a', { ...attrs, href: url, target: '_blank', rel: 'noopener' }, h('code', {}, text));
 }
 
+const MIN_REJECT_COMMENT = 5;
+
+// 人工结论：只在同一代码仓内生效。驳回必须选原因、写理由，驳回后再扫到同样的代码不再报；已判断的可以重新判断。
+// 曾被驳回但代码已改动的问题（dismissed = changed）重新报出，要重新判断
 function reviewBox(issue, onDone) {
-  if (issue.review_decision) {
-    return h('div', { class: 'review-done' }, badge(issue.review_decision),
-      h('span', { class: 'small muted' },
-        [issue.review_reason, issue.review_comment, issue.reviewer].filter(Boolean).join(' · ')));
+  const decided = issue.review_decision && issue.dismissed !== 'changed';
+  const box = h('div', {});
+  const done = () => box.replaceChildren(h('div', { class: 'review-done' }, badge(issue.review_decision),
+    h('span', { class: 'small muted' },
+      [issue.review_reason, issue.review_comment, issue.reviewer].filter(Boolean).join(' · ')),
+    h('button', { class: 'small-btn', onclick: form }, '重新判断')));
+  function form() {
+    const reason = h('select', { class: 'small-btn' }, h('option', { value: '' }, '驳回原因…'));
+    rejectReasons(issue.topic).then((list) => list.forEach((r) => reason.append(h('option', { value: r }, r))));
+    const comment = h('input', { class: 'review-comment', placeholder: '理由：确认时选填，驳回时必填' });
+    const submit = (decision) => async () => {
+      const body = { decision, reason: decision === 'rejected' ? reason.value : '', comment: comment.value.trim() };
+      if (decision === 'rejected' && (!body.reason || body.comment.length < MIN_REJECT_COMMENT)) {
+        toast(`驳回请选择原因，并填写至少 ${MIN_REJECT_COMMENT} 个字的理由`, true);
+        return;
+      }
+      try {
+        await api(`/api/tasks/${issue.task_id}/issues/${issue.fingerprint}/review`, { method: 'POST', body });
+        Object.assign(issue, { review_decision: decision, review_reason: body.reason, review_comment: body.comment,
+          dismissed: '' });
+        onDone();
+      } catch (err) { toast(err.message, true); }
+    };
+    box.replaceChildren(h('div', { class: 'review' },
+      h('div', { class: 'review-row' },
+        h('button', { class: 'small-btn ok', onclick: submit('confirmed') }, '确认'), reason,
+        h('button', { class: 'small-btn danger', onclick: submit('rejected') }, '驳回')),
+      comment));
   }
-  const reason = h('select', { class: 'small-btn' }, h('option', { value: '' }, '驳回原因…'));
-  rejectReasons(issue.topic).then((list) => list.forEach((r) => reason.append(h('option', { value: r }, r))));
-  const comment = h('input', { class: 'review-comment', placeholder: '理由（选填）：为什么确认 / 驳回' });
-  const submit = (decision) => async () => {
-    const body = { decision, reason: decision === 'rejected' ? reason.value : '', comment: comment.value.trim() };
-    try {
-      await api(`/api/issues/${issue.fingerprint}/review`, { method: 'POST', body });
-      Object.assign(issue, { review_decision: decision, review_reason: body.reason, review_comment: body.comment });
-      onDone();
-    } catch (err) { toast(err.message, true); }
-  };
-  return h('div', { class: 'review' },
-    h('div', { class: 'review-row' },
-      h('button', { class: 'small-btn ok', onclick: submit('confirmed') }, '确认'), reason,
-      h('button', { class: 'small-btn danger', onclick: submit('rejected') }, '驳回')),
-    comment);
+  if (decided) done(); else form();
+  return box;
 }
+
+const LIKELIHOOD = { common: '常规触发', conditional: '特定条件触发', extreme: '极端情况触发', unknown: '无法确认' };
+const IMPACT = { fatal: '影响致命', serious: '影响严重', minor: '影响轻微' };
 
 // 标题和说明优先显示 L3 读过代码后改写的中文版本；L1 / L2 的原文折叠在“原始报告”里
 function issueCard(issue, link, onReviewed) {
@@ -104,12 +122,18 @@ function issueCard(issue, link, onReviewed) {
       h('div', { class: 'issue-title' },
         level ? badge(level)
           : issue.verdict ? badge(issue.verdict) : h('span', { class: 'badge' }, issue.existing ? '存量' : '未判别'),
+        issue.group === 'dismissed' && badge('rejected'),
         issue.level_rule && h('span', { class: 'badge info', title: '等级由分级规则指定' }, `规则 ${issue.level_rule}`),
         level && !issue.verdict && h('span', { class: 'badge' }, '未判别'),
         issue.audit && h('span', { class: 'badge info' }, '抽查'),
         h('b', {}, issue.title)),
       reviewBox(issue, onReviewed)),
+    issue.dismissed === 'changed' && h('div', { class: 'small warn-text' },
+      `曾被 ${issue.reviewer || '人工'} 驳回（${[issue.review_reason, issue.review_comment].filter(Boolean).join('：')}），`
+      + '代码已改动，重新报出，请重新判断'),
     h('div', { class: 'issue-meta small' },
+      issue.likelihood && h('span', { class: 'grading', title: '等级 = 触发难度 × 影响（L3 判断，平台计算）' },
+        `${LIKELIHOOD[issue.likelihood]} · ${IMPACT[issue.impact] || ''}`),
       link(issue.file, issue.line), issue.method && h('span', {}, issue.method),
       h('span', { class: 'muted' }, issue.sources.join(' + ')),
       h('span', { class: 'muted' }, issue.rule_ids.join(', '))),
@@ -141,15 +165,17 @@ const FILTERS = [
   ['C4', 'C4 提示', (i) => i.group === 'C4'],
   ['intercepted', '已拦截', (i) => i.group === 'intercepted'],
   ['existing', '存量', (i) => i.group === 'existing'],
+  ['dismissed', '已驳回', (i) => i.group === 'dismissed'],
   ['all', '全部', () => true],
 ];
 const FILTER_HELP = {
-  C1: '致命：正常使用就会触发，服务挂死、数据不可逆损坏或丢失。需要人工逐个确认或驳回。',
-  C2: '严重：特定时序或负载下数据错误、状态损坏、静默丢失。需要人工逐个确认或驳回。',
-  C3: '一般：问题成立，但影响小、概率低或能自行恢复，按需处理。',
-  C4: '提示：隐患或证据不足（依赖部署方式、入口在仓库之外、几乎不触发），或 L3 未判出，按需查看。',
+  C1: '致命：常规触发且影响致命（服务挂死、死锁、数据不可逆地损坏或丢失）。需要人工逐个确认或驳回。',
+  C2: '严重：常规触发且影响严重（业务数据错误、请求失败），或特定条件下触发且影响致命。需要人工逐个确认或驳回。',
+  C3: '一般：常规触发但影响轻微、特定条件下触发且影响严重，或极端情况下触发但影响致命，按需处理。',
+  C4: '提示：其余组合（如极端情况下才触发且影响不致命）、无法确认，或 L3 未判出，按需查看。',
   intercepted: 'L3 判为无效、已拦截的问题。标“抽查”的约占 10%，请复核，用来统计误拦截。',
   existing: '增量扫描中，上次全量扫描已报出的问题，不再提示。',
+  dismissed: '这个代码仓里被人工驳回过、代码也没改动的问题，不再报，也不送 L3。点“重新判断”改成确认后，下次扫描会重新报出。',
   all: '',
 };
 let currentFilter = 'C1';

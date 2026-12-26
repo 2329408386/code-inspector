@@ -1,11 +1,12 @@
 """引擎单元测试：范围、切片、去重、输出解析、L1 工具结果、预估、规则导入、指标与 L4 建议。"""
+import json
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from src.engine import rule_io
 from src.engine.context import Context, Slice
-from src.engine.dedup import merge
+from src.engine.dedup import merge, snippet, snippets
 from src.engine.estimate import History, estimate, l2_groups, slice_count
 from src.engine.evaluation import (
     Round,
@@ -25,7 +26,7 @@ from src.engine.slicing import SliceStage, method_groups, numbered, numbered_lin
 from src.engine.tools import PathResolver, SarifResult, describe_spotbugs, parse_sarif
 from src.model.config import ResolvedRules
 from src.model.task import Candidate, Issue, Slicing
-from src.model.topic import LevelRule, Topic
+from src.model.topic import LevelRule, Topic, grade
 from src.util.lang import for_file
 
 from .conftest import SOURCE
@@ -160,7 +161,7 @@ def test_funnel_and_rule_stats():
     s = funnel(issues, {"l1": {"pmd": 4, "semgrep": 1}, "l2": {"llm": 6}})
     assert s["l1"] == {"candidates": 5, "by_tool": {"pmd": 4, "semgrep": 1}, "issues": 2, "only": 1}
     assert s["l2"] == {"candidates": 6, "issues": 4, "only": 3}
-    assert s["merged"] == {"issues": 6, "new": 5, "existing": 1, "both": 1}
+    assert s["merged"] == {"issues": 6, "new": 5, "existing": 1, "dismissed": 0, "both": 1}
     assert s["l3"] == {"C1": 1, "C2": 1, "C3": 0, "C4": 1, "manual": 2, "intercepted": 2, "intercept_rate": 0.4}
     assert s["review"]["manual"] == {"total": 2, "confirmed": 1, "rejected": 1, "precision": 0.5}
     assert s["review"]["audited"] == {"total": 1, "confirmed": 1, "rejected": 0, "precision": 1.0}   # 误拦截 1 个
@@ -198,6 +199,38 @@ def test_parse_verdicts_rewrite_and_level():
     assert (r["aa"]["level"], r["aa"]["title"], r["aa"]["same_as"]) == ("C1", "标题", "bb")
     assert r["bb"]["level"] == "C3" and r["bb"]["same_as"] == ""          # 缺省 C3；指向本批之外的忽略
     assert r["cc"]["level"] is None and r["cc"]["same_as"] == ""          # 无效的不带等级；不能指向自己
+
+
+def test_grading_by_likelihood_and_impact():
+    """等级由“触发难度 × 影响”按矩阵算出，模型给的 level 被忽略；只给 level 的旧输出按它给的。"""
+    assert [grade(lk, im) for lk, im in [("common", "fatal"), ("conditional", "fatal"), ("common", "serious"),
+                                          ("extreme", "fatal"), ("conditional", "serious"), ("extreme", "serious"),
+                                          ("unknown", "fatal"), ("conditional", "minor")]] == \
+        ["C1", "C2", "C2", "C3", "C3", "C4", "C4", "C4"]
+    ev = '"scenario": "s", "evidence": [{"file": "A.java", "line": 3, "note": "入口"}]'
+
+    def verdict(fp, **fields):
+        return json.dumps({"fingerprint": fp, "verdict": "valid", **fields}, ensure_ascii=False)[:-1] + f", {ev}}}"
+
+    text = '{"verdicts": [' + ", ".join([
+        verdict("aa", likelihood="特定", impact="致命", level="C1"),      # 简写也认得
+        verdict("bb", likelihood="极端", impact="严重"),
+        verdict("cc", likelihood="common", impact="minor"),
+        verdict("dd", level="C2"),                                        # 旧输出
+        verdict("ee", likelihood="常规"),                                 # 只给一项：按缺省
+    ]) + "]}"
+    r = parse_verdicts(text, {"aa", "bb", "cc", "dd", "ee"})
+    assert [(r[fp]["level"], r[fp]["likelihood"], r[fp]["impact"]) for fp in ("aa", "bb", "cc")] == [
+        ("C2", "conditional", "fatal"), ("C4", "extreme", "serious"), ("C3", "common", "minor")]
+    assert r["dd"]["level"] == "C2" and r["ee"]["level"] == "C3"
+
+
+def test_snippet_survives_moves_but_not_edits():
+    lines = ["a", "b", "  if (x) {", "    put(x);", "  }", "c"]
+    saved = snippet(lines, 3)
+    assert saved in snippets("\n".join(["new line", *lines]))                # 整体下移、只改缩进仍认得
+    assert saved in snippets("\n".join(text.strip() for text in lines))
+    assert saved not in snippets("\n".join(lines).replace("put(x)", "put(x + 1)"))
 
 
 def test_level_rules():

@@ -30,6 +30,7 @@ def _origin(issue: dict) -> str:
 
 LEVELS = ("C1", "C2", "C3", "C4")
 MANUAL = ("C1", "C2")          # 需要人工确认的等级
+NOT_REPORTED = ("existing", "dismissed")    # 不再报的：增量扫描的存量、曾被人工驳回且代码没变的
 
 
 def rates(issues: list[dict]) -> dict:
@@ -37,7 +38,7 @@ def rates(issues: list[dict]) -> dict:
     - l1_intercept / l2_intercept：该层发现的问题（去重后，L1、L2 都发现的两边都算）中被 L3 拦截的比例
     - valid：需要人工确认的问题（C1、C2）中没有被人工驳回的比例（未判断的也算有效）
     """
-    new = [i for i in issues if i["group"] != "existing"]
+    new = [i for i in issues if i["group"] not in NOT_REPORTED]
     found = {layer: [i for i in new if any(s.startswith(layer + ":") for s in i["sources"])]
              for layer in ("l1", "l2")}
     manual = [i for i in new if i["group"] in MANUAL]
@@ -55,7 +56,7 @@ def rates(issues: list[dict]) -> dict:
 def funnel(issues: list[dict], candidates: dict[str, dict[str, int]]) -> dict:
     """一组问题的阶段漏斗。issues 来自 FindingStore.issues（带 group、audit、人工结论），
     candidates 来自 FindingStore.candidate_counts。"""
-    new = [i for i in issues if i["group"] != "existing"]
+    new = [i for i in issues if i["group"] not in NOT_REPORTED]
     origins = Counter(_origin(i) for i in new)
     groups = {g: [i for i in new if i["group"] == g] for g in (*LEVELS, "intercepted")}
     manual = [i for i in new if i["group"] in MANUAL]
@@ -66,7 +67,8 @@ def funnel(issues: list[dict], candidates: dict[str, dict[str, int]]) -> dict:
                "issues": origins["l1_only"] + origins["both"], "only": origins["l1_only"]},
         "l2": {"candidates": sum(candidates.get("l2", {}).values()),
                "issues": origins["l2_only"] + origins["both"], "only": origins["l2_only"]},
-        "merged": {"issues": len(issues), "new": len(new), "existing": len(issues) - len(new),
+        "merged": {"issues": len(issues), "new": len(new),
+                   **{g: sum(i["group"] == g for i in issues) for g in NOT_REPORTED},
                    "both": origins["both"]},
         "l3": {**{lv: len(groups[lv]) for lv in LEVELS}, "manual": len(manual),
                "intercepted": len(groups["intercepted"]),
@@ -88,7 +90,7 @@ def rule_stats(issues: list[dict], rule_layers: dict[str, str] | None = None) ->
     stats: dict[str, Counter] = {}
     layers: dict[str, str] = dict(rule_layers or {})
     for issue in issues:
-        if issue["group"] == "existing":
+        if issue["group"] in NOT_REPORTED:
             continue
         for rule_id in issue["rule_ids"]:
             c = stats.setdefault(rule_id, Counter())
@@ -155,7 +157,7 @@ def compare(groups: dict[str, list[TaskResult]]) -> list[dict]:
             for issue in t.issues:
                 unique.setdefault(issue["fingerprint"], issue)
         issues = list(unique.values())
-        new = [i for i in issues if i["group"] != "existing"]
+        new = [i for i in issues if i["group"] not in NOT_REPORTED]
         manual = [i for i in new if i["group"] in MANUAL]
         reviewed = [i for i in manual if i.get("review_decision")]
         lines = sum(t.lines for t in tasks)

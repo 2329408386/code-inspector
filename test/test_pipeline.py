@@ -52,7 +52,7 @@ class FakeAgent:
         return Reply(json.dumps({"verdicts": [
             {"fingerprint": fp, "verdict": self.verdict, "reason": "单例 Bean 被多个请求线程调用",
              "evidence": [{"file": "order/OrderCache.java", "line": "8", "note": "HashMap 成员"}],
-             "scenario": self.scenario, "fix": "改用 computeIfAbsent", "level": "C2",
+             "scenario": self.scenario, "fix": "改用 computeIfAbsent", "likelihood": "常规", "impact": "严重",
              "title": "cache 先查后改", "description": "get 中 containsKey 与 put 之间没有加锁"}
             for fp in fingerprints]}), 50, 10)
 
@@ -112,6 +112,7 @@ def test_full_scan(client, git_repo):
     assert issue["evidence"] == [{"file": "order/OrderCache.java", "line": 8, "note": "HashMap 成员"}]
     assert issue["scenario"].startswith("两个请求线程") and issue["group"] == "C2" and not issue["existing"]
     assert issue["level"] == "C2" and issue["reason"] == "get 中 containsKey 与 put 之间没有加锁"
+    assert (issue["likelihood"], issue["impact"]) == ("common", "serious")             # 常规 × 严重 → C2
     assert issue["original"]["reason"] == "两步非原子" and issue["duplicates"] == []
 
     stats = detail["stats"]
@@ -121,9 +122,12 @@ def test_full_scan(client, git_repo):
 
     # 人工判断
     fp = issue["fingerprint"]
-    assert client.post(f"/api/issues/{fp}/review", headers=admin, json={"decision": "rejected"}).status_code == 422
-    assert client.post(f"/api/issues/{fp}/review", headers=admin,
-                       json={"decision": "confirmed", "comment": "确实有问题"}).status_code == 200
+    review = f"/api/tasks/{task_id}/issues/{fp}/review"
+    assert client.post(review, headers=admin, json={"decision": "rejected"}).status_code == 422
+    assert client.post(f"/api/tasks/{task_id}/issues/nope/review", headers=admin,
+                       json={"decision": "confirmed"}).status_code == 404
+    confirm = {"decision": "confirmed", "comment": "确实有问题"}
+    assert client.post(review, headers=admin, json=confirm).status_code == 200
     issues = client.get(f"/api/tasks/{task_id}/issues", headers=admin).json()
     assert next(i for i in issues if i["fingerprint"] == fp)["review_decision"] == "confirmed"
     stats = client.get(f"/api/tasks/{task_id}", headers=admin).json()["stats"]
@@ -140,6 +144,53 @@ def test_full_scan(client, git_repo):
 
     # worktree 已清理
     assert not (runtime.settings.data_dir / "worktrees" / task_id).exists()
+
+
+def test_rejected_issue_not_reported_again(client, admin, git_repo):
+    """驳回必须写理由；同一代码仓再扫到同样的代码不再报、不送 L3；代码改了重新报出；其它代码仓不受影响。"""
+    runtime = client.app.state.runtime
+    agent = FakeAgent()
+    setup_stages(runtime, FakeChat(), agent)
+    configure(client, admin, git_repo)
+
+    def scan(repo="demo"):
+        task_id = client.post("/api/tasks", headers=admin, json={"repo": repo, "include": ["order/"]}).json()["id"]
+        runtime.execute(task_id)
+        issues = client.get(f"/api/tasks/{task_id}/issues", headers=admin).json()
+        return task_id, next(i for i in issues if i["line"] == 11)        # cache 先查后改
+
+    task_id, issue = scan()
+    fp = issue["fingerprint"]
+    review = f"/api/tasks/{task_id}/issues/{fp}/review"
+    reject = {"decision": "rejected", "reason": "已有保护", "comment": "有锁"}
+    assert client.post(review, headers=admin, json=reject).status_code == 422          # 理由太短
+    assert client.post(review, headers=admin, json=reject | {"comment": "调用方已持有同一把锁"}).status_code == 200
+
+    seen = len(agent.prompts)
+    task_id, issue = scan()
+    assert issue["group"] == "dismissed" and issue["review_decision"] == "rejected"
+    assert all(fp not in prompt for prompt in agent.prompts[seen:])                     # 不送 L3
+    events = {e["stage"]: e for e in client.get(f"/api/tasks/{task_id}", headers=admin).json()["events"]}
+    assert "跳过已驳回 1 个" in events["dedup"]["message"]
+    stats = client.get(f"/api/tasks/{task_id}", headers=admin).json()["stats"]
+    assert stats["merged"]["dismissed"] == 1
+
+    body = client.get("/api/configs/repo/demo", headers=admin).json()["body"]
+    client.put("/api/configs/repo/demo-copy", headers=admin, json={"body": body})
+    _, other = scan("demo-copy")
+    assert other["group"] == "C2" and other["review_decision"] is None                  # 其它代码仓不受影响
+
+    source = git_repo / "order" / "OrderCache.java"
+    source.write_text(source.read_text().replace("load(id));", "load(id).trim());"))
+    _commit(git_repo, "改动问题所在的代码")
+    task_id, issue = scan()
+    assert issue["dismissed"] == "changed" and issue["group"] == "C2"                   # 代码改了，重新报出
+
+    review = f"/api/tasks/{task_id}/issues/{fp}/review"
+    assert client.post(review, headers=admin, json=reject | {"comment": "改动后仍然有锁保护"}).status_code == 200
+    assert scan()[1]["group"] == "dismissed"
+    assert client.post(review, headers=admin, json={"decision": "confirmed"}).status_code == 200
+    assert scan()[1]["group"] == "C2"                                                  # 改判确认后照常报出
 
 
 def test_l2_failover_and_all_failed(client, git_repo):
@@ -504,7 +555,7 @@ def test_candidates_export_stats_endpoints(client, git_repo):
     assert issue["candidates"] and issue["group"] in ("C1", "C2", "C3", "C4", "intercepted")
 
     res = client.get(f"/api/tasks/{task_id}/export?groups=C1,C2,C3,C4,intercepted&format=csv", headers=admin)
-    assert res.status_code == 200 and res.text.startswith("\ufeff级别,问题,文件")
+    assert res.status_code == 200 and res.text.startswith("\ufeff级别,触发难度,影响,问题,文件")
     assert "attachment" in res.headers["content-disposition"] and "cache" in res.text   # 问题标题含 cache
     res = client.get(f"/api/tasks/{task_id}/export?groups=C1,C2,C3,C4,intercepted&format=json", headers=admin)
     assert res.json()["task"] == task_id and len(res.json()["issues"]) == len(data["groups"])
