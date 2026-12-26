@@ -1,5 +1,5 @@
 // 配置中心：代码仓、检查主题、模型，都用表单编辑。登录用户只读，管理员可新建、保存、删除。
-import { api, badge, h, isAdmin, lines, modal, pageHead, toast } from './lib.js';
+import { api, badge, fmtShort, h, isAdmin, lines, modal, pageHead, toast, upload } from './lib.js';
 
 let currentKind = 'repo';
 
@@ -15,8 +15,15 @@ const HELP = {
 
 // ---------------------------------------------------------------- 通用表单字段
 
-// 字段：{ key, label, type: text|lines|checks|select|number|password|textarea, hint, options, required }
+// 一行表单：标题 + 输入 + 提示
+const fieldRow = (label, input, hint, required) => h('div', { class: 'field' },
+  h('div', { class: 'field-label' }, label, required && h('span', { class: 'req' }, ' *')),
+  h('div', { class: 'field-input' }, input, hint && h('div', { class: 'hint' }, hint)));
+
+// 字段：{ key, label, type: text|lines|checks|select|number|password|textarea|deps|keys|source, hint, options, required }
+// source 没有 key：同时读写 url 和 default_branch
 function field(def, value, readonly) {
+  if (def.type === 'source') return sourceEditor(value, readonly);
   let input;
   let read;
   const options = typeof def.options === 'function' ? def.options() : def.options || [];
@@ -49,10 +56,7 @@ function field(def, value, readonly) {
     read = () => (def.type === 'number' ? Number(input.value) : input.value.trim());
   }
   const hint = typeof def.hint === 'function' ? def.hint(value) : def.hint;
-  const el = h('div', { class: 'field' },
-    h('div', { class: 'field-label' }, def.label, def.required && h('span', { class: 'req' }, ' *')),
-    h('div', { class: 'field-input' }, input, hint && h('div', { class: 'hint' }, hint)));
-  return { el, read };
+  return { el: fieldRow(def.label, input, hint, def.required), read };
 }
 
 // 编辑表格的表头与行内“删除”按钮
@@ -60,10 +64,123 @@ const headRow = (titles) => h('thead', {}, h('tr', {}, titles.map((t) => h('th',
 const removeButton = (onclick) => h('button', { type: 'button', class: 'link danger', onclick }, '删除');
 
 function form(defs, body, readonly) {
-  const fields = defs.map((def) => [def.key, field(def, body[def.key] ?? def.default, readonly)]);
+  const fields = defs.map((def) => [def.key, field(def, def.key ? body[def.key] ?? def.default : body, readonly)]);
   return {
     el: h('div', { class: 'form' }, fields.map(([, f]) => f.el)),
-    read: () => Object.fromEntries(fields.map(([k, f]) => [k, f.read()])),
+    read: () => Object.assign({}, ...fields.map(([k, f]) => (k ? { [k]: f.read() } : f.read()))),
+  };
+}
+
+// ---------------------------------------------------------------- 导入代码
+
+const uploadId = (url) => ((url || '').startsWith('upload:') ? url.slice(7) : '');
+// 选目录上传时跳过的目录：版本库、IDE、依赖与缓存；构建产物目录只在 src 之外跳过（src 下可能有同名的包）
+const SKIP_ALWAYS = new Set(['.git', '.svn', '.hg', '.idea', '.vscode', 'node_modules', '__pycache__', '.gradle']);
+const SKIP_BUILD = new Set(['target', 'build', 'out', 'dist', 'bin']);
+
+function skippedDir(path) {
+  const dirs = path.split('/').slice(0, -1);
+  const i = dirs.findIndex((d, n) => SKIP_ALWAYS.has(d) || (SKIP_BUILD.has(d) && !dirs.slice(0, n).includes('src')));
+  return i < 0 ? null : dirs.slice(0, i + 1).join('/');
+}
+
+const versionLabel = (v) => [fmtShort(v.time), v.author, v.title, v.note].filter(Boolean).join(' · ');
+
+// 导入代码：上传压缩包或选择目录，每次导入是一个新版本。第一次导入后才有地址（onChange 通知），需保存配置
+function uploader(url, readonly, onChange = () => {}, { compact = false } = {}) {
+  let current = url;
+  const status = h('div', { class: 'small' });
+  const versions = h('div', { class: 'small' });
+  const note = h('input', { placeholder: '版本说明（选填）', class: 'upload-note' });
+  const archive = h('input', { type: 'file', accept: '.zip,.tar.gz,.tgz,.tar', hidden: true });
+  const folder = h('input', { type: 'file', hidden: true });
+  folder.webkitdirectory = true;
+  const refresh = async () => {
+    let list = [];
+    try {
+      if (uploadId(current)) list = await api(`/api/uploads/${uploadId(current)}/versions`);
+    } catch (err) { toast(err.message, true); }
+    status.className = list.length ? 'small' : 'small muted';
+    status.textContent = list.length ? `最新：${versionLabel(list[0])}` : '还没有导入代码';
+    versions.replaceChildren(!compact && list.length > 1 ? h('details', {},
+      h('summary', {}, `全部 ${list.length} 个版本`), h('ul', {}, list.map((v) => h('li', {}, versionLabel(v))))) : '');
+  };
+  const send = async (files, paths) => {
+    const data = new FormData();
+    files.forEach((f) => data.append('files', f));
+    if (paths) data.append('paths', JSON.stringify(paths));
+    data.append('url', current);
+    data.append('note', note.value.trim());
+    status.className = 'small muted';
+    try {
+      const res = await upload('/api/uploads', data, (p) => {
+        status.textContent = p < 1 ? `上传中 ${Math.round(p * 100)}%` : '上传完成，服务端处理中…';
+      });
+      const fresh = res.url !== current;
+      current = res.url;
+      note.value = '';
+      if (fresh) onChange(current);
+      toast(res.changed ? `已导入新版本（${res.files} 个文件）${fresh ? '，保存配置后生效' : ''}`
+        : '内容与上一版相同，没有生成新版本');
+    } catch (err) { toast(err.message, true); }
+    refresh();
+  };
+  archive.addEventListener('change', () => {
+    if (archive.files[0]) send([archive.files[0]]);
+    archive.value = '';
+  });
+  folder.addEventListener('change', () => {
+    const skipped = new Set();
+    const kept = [...folder.files].filter((f) => {
+      const dir = skippedDir(f.webkitRelativePath);
+      if (dir) skipped.add(dir);
+      return !dir;
+    });
+    folder.value = '';
+    if (!kept.length) { toast('目录中没有可导入的文件', true); return; }
+    const more = skipped.size > 5 ? ' 等' : '';
+    const tip = skipped.size ? `\n自动跳过 ${skipped.size} 个目录：${[...skipped].slice(0, 5).join('、')}${more}` : '';
+    if (confirm(`导入 ${kept.length} 个文件？${tip}`)) send(kept, kept.map((f) => f.webkitRelativePath));
+  });
+  const pick = (input, text) => h('button', { type: 'button', class: 'small-btn', onclick: () => input.click() }, text);
+  refresh();
+  return {
+    el: h('div', { class: 'uploader' }, status, !readonly && h('div', { class: 'row' }, archive, folder,
+      pick(archive, '上传压缩包'), pick(folder, '选择目录'), !compact && note), versions),
+    url: () => current,
+  };
+}
+
+const GIT_FIELDS = [
+  { key: 'url', label: '仓库地址', required: true, placeholder: 'https://git.example.com/group/repo.git 或 git@...' },
+  { key: 'default_branch', label: '默认分支', default: 'master' },
+];
+const UPLOAD_HINT = '上传 zip / tar.gz 压缩包，或直接选择项目目录；每次导入是一个新版本，新建扫描时可以选版本。'
+  + '只有一个顶层目录时以它为项目根目录。SpotBugs 需要编译，请带上 pom.xml 等构建文件。'
+  + '选目录时自动跳过 .git、.idea、node_modules 以及 src 之外的 target、build 等目录。';
+
+// 代码来源：Git 地址 + 默认分支，或导入代码
+function sourceEditor(body, readonly) {
+  const imported = Boolean(uploadId(body.url));
+  const kind = h('select', { disabled: readonly },
+    h('option', { value: 'git' }, 'Git 地址'), h('option', { value: 'upload' }, '导入代码（压缩包或目录）'));
+  kind.value = imported ? 'upload' : 'git';
+  const gitForm = form(GIT_FIELDS, imported ? {} : body, readonly);
+  const files = uploader(imported ? body.url : '', readonly);
+  const uploadRow = fieldRow('导入的代码', files.el, UPLOAD_HINT, true);
+  const sync = () => {
+    gitForm.el.hidden = kind.value !== 'git';
+    uploadRow.hidden = kind.value === 'git';
+  };
+  kind.addEventListener('change', sync);
+  sync();
+  return {
+    el: h('div', {}, fieldRow('代码来源', kind), gitForm.el, uploadRow),
+    read: () => {
+      if (kind.value === 'git') return gitForm.read();
+      if (!files.url()) throw new Error('请先导入代码');
+      return { url: files.url(), default_branch: 'master' };
+    },
   };
 }
 
@@ -72,8 +189,7 @@ function form(defs, body, readonly) {
 let topicNames = [];
 
 const REPO_FIELDS = [
-  { key: 'url', label: '仓库地址', required: true, placeholder: 'https://git.example.com/group/repo.git 或 git@...' },
-  { key: 'default_branch', label: '默认分支', default: 'master' },
+  { type: 'source' },
   { key: 'topics', label: '检查主题', type: 'checks', default: ['concurrency'],
     options: () => topicNames.map((t) => [t, t]) },
   { key: 'build_command', label: '编译命令', placeholder: 'mvn -q -DskipTests compile',
@@ -81,8 +197,8 @@ const REPO_FIELDS = [
   { key: 'include', label: '扫描目录', type: 'lines', placeholder: '每行一个，如 order/', hint: '留空表示整仓。' },
   { key: 'exclude', label: '排除目录', type: 'lines', placeholder: '**/test/**', hint: '支持通配符。' },
   { key: 'dependencies', label: '依赖代码仓', type: 'deps',
-    hint: '以源码形式依赖的其它代码仓：编译前按指定分支检出到指定目录（相对项目根目录，如 common-lib、libs/common，或同级目录 ../common-lib）。'
-      + '只用于编译和 L3 查阅，不会被扫描。新建扫描时可临时换分支。' },
+    hint: '以源码形式依赖的其它代码仓：编译前检出到指定目录（相对项目根目录，如 common-lib、libs/common，或同级目录 ../common-lib）。'
+      + '可以填 Git 地址和分支，也可以导入代码。只用于编译和 L3 查阅，不会被扫描。新建扫描时可临时换分支或版本。' },
   { key: 'browse_url', label: '代码浏览链接', placeholder: 'https://git.example.com/group/repo/blob/{commit}/{file}#L{line}',
     hint: '可选。填写后可以从问题直接跳到代码。' },
 ];
@@ -109,29 +225,44 @@ const MODEL_FIELDS = [
     hint: 'Agent 为一次会话的总时长，OpenAI 兼容接口为等待回复的时长。L3 会话超时后会把这批问题拆成两半各重试一次。' },
 ];
 
-// 代码仓的依赖仓列表：地址、分支、放置目录
+// 代码仓的依赖仓列表：来源（Git 地址 + 分支，或导入代码）、放置目录
 function depsEditor(value, readonly) {
-  const rows = value.map((d) => ({ ...d }));
+  const rows = value.map((d) => ({ ...d, upload: Boolean(uploadId(d.url)) }));
   const body = h('tbody');
   const input = (row, key, placeholder, style) => {
     const el = h('input', { value: row[key] || '', readonly, placeholder, style });
     el.addEventListener('input', () => { row[key] = el.value.trim(); });
     return el;
   };
+  const source = (row) => {
+    const el = h('select', { disabled: readonly, onchange: () => {
+      Object.assign(row, { upload: el.value === 'upload', url: '' });
+      draw();
+    } }, h('option', { value: 'git' }, 'Git 地址'), h('option', { value: 'upload' }, '导入代码'));
+    el.value = row.upload ? 'upload' : 'git';
+    return el;
+  };
   const draw = () => body.replaceChildren(...(rows.length ? rows.map((row, i) => h('tr', {},
-    h('td', {}, input(row, 'url', 'git@git.example.com:group/common.git', 'width:100%')),
-    h('td', {}, input(row, 'branch', '如 master', 'width:130px')),
-    h('td', {}, input(row, 'path', '如 common-lib 或 ../common-lib', 'width:190px')),
+    h('td', {}, source(row)),
+    h('td', {}, row.upload
+      ? uploader(row.url, readonly, (url) => { row.url = url; }, { compact: true }).el
+      : input(row, 'url', 'git@git.example.com:group/common.git', 'width:100%')),
+    h('td', {}, row.upload ? h('span', { class: 'muted small' }, '按版本') : input(row, 'branch', '如 master',
+      'width:120px')),
+    h('td', {}, input(row, 'path', '如 common-lib 或 ../common-lib', 'width:180px')),
     h('td', {}, !readonly && removeButton(() => { rows.splice(i, 1); draw(); }))))
-    : [h('tr', {}, h('td', { colspan: 4, class: 'muted small' }, '没有依赖仓'))]));
-  const add = () => { rows.push({ url: '', branch: 'master', path: '' }); draw(); };
+    : [h('tr', {}, h('td', { colspan: 5, class: 'muted small' }, '没有依赖仓'))]));
+  const add = () => { rows.push({ url: '', branch: 'master', path: '', upload: false }); draw(); };
   draw();
   return {
     el: h('div', {},
-      h('table', { class: 'keys' }, headRow(['仓库地址', '分支', '放置目录', '']), body),
+      h('table', { class: 'keys' }, headRow(['来源', '仓库地址 / 导入的代码', '分支', '放置目录', '']), body),
       !readonly && h('button', { type: 'button', class: 'small-btn', style: 'margin-top:8px', onclick: add },
         '+ 添加依赖仓')),
-    read: () => rows.filter((r) => r.url || r.path),
+    read: () => rows.filter((r) => r.url || r.path).map(({ upload: imported, ...dep }) => {
+      if (imported && !dep.url) throw new Error(`依赖仓 ${dep.path || ''} 还没有导入代码`);
+      return imported ? { ...dep, branch: 'master' } : dep;
+    }),
   };
 }
 
@@ -350,7 +481,8 @@ function topicForm(body, readonly) {
 function summary(kind, d) {
   const b = d.body;
   if (kind === 'repo') {
-    return [(b.topics || []).join('、') || '未选主题', b.include?.length ? b.include.join(', ') : '整仓',
+    return [uploadId(b.url) && '导入代码', (b.topics || []).join('、') || '未选主题',
+      b.include?.length ? b.include.join(', ') : '整仓',
       b.dependencies?.length && `依赖 ${b.dependencies.length} 个仓`].filter(Boolean).join(' · ');
   }
   if (kind === 'model') {
@@ -445,8 +577,22 @@ export async function render(view) {
         open(target);
       } catch (err) { toast(err.message, true); }
     };
+    // 复制已保存的配置为新名称（导入的代码连同全部版本一起复制）
+    const copy = async () => {
+      const target = prompt(`把${TITLES[currentKind]} ${name} 复制为：`, `${name}-copy`)?.trim();
+      if (!target) return;
+      try {
+        await api(`/api/configs/${currentKind}/${encodeURIComponent(name)}/copy`, {
+          method: 'POST', body: { name: target },
+        });
+        toast(`已复制为 ${target}`);
+        await loadList(target);
+        open(target);
+      } catch (err) { toast(err.message, true); }
+    };
     const remove = async () => {
-      if (!confirm(`删除${TITLES[currentKind]} ${name}？已完成的扫描任务不受影响。`)) return;
+      const extra = currentKind === 'repo' ? '；导入的代码没有别的代码仓在用时一并删除' : '';
+      if (!confirm(`删除${TITLES[currentKind]} ${name}？已完成的扫描任务不受影响${extra}。`)) return;
       try {
         await api(`/api/configs/${currentKind}/${encodeURIComponent(name)}`, { method: 'DELETE' });
         await loadList();
@@ -464,6 +610,7 @@ export async function render(view) {
         !readonly && currentKind === 'topic'
           && h('button', { onclick: () => importRules(nameInput.value.trim() || name, isNew, content) }, '导入规则'),
         !readonly && currentKind === 'model' && h('button', { onclick: test }, '测试连接'),
+        !readonly && !isNew && currentKind !== 'model' && h('button', { onclick: copy }, '复制'),
         !readonly && !isNew && h('button', { class: 'danger', onclick: remove }, '删除'),
         meta && (typeof meta === 'string' ? h('span', { class: 'muted small' }, meta) : meta)),
       currentKind === 'model' ? h('div', { style: 'margin-top:10px' }, result) : '');

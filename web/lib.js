@@ -23,6 +23,25 @@ export async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
+// 上传表单（导入代码）：用 XHR 以便显示上传进度，onProgress 收到 0～1
+export function upload(path, form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', path);
+    const token = localStorage.getItem('token');
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch { /* 非 JSON 的错误页 */ }
+      if (xhr.status < 300) resolve(data);
+      else reject(new Error(typeof data.detail === 'string' ? data.detail : `上传失败（${xhr.status}）`));
+    };
+    xhr.onerror = () => reject(new Error('上传失败：网络错误'));
+    xhr.send(form);
+  });
+}
+
 // 带登录凭据下载文件（导出）
 export async function download(path) {
   const token = localStorage.getItem('token');

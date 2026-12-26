@@ -1,4 +1,4 @@
-"""准备代码：镜像 clone、检出 worktree、检出源码依赖仓、生成扫描范围内的文件清单。
+"""准备代码：镜像 clone（导入的代码直接用本地仓库）、检出 worktree、检出源码依赖仓、生成扫描范围内的文件清单。
 
 目录布局：任务目录/<代码仓名>/ 是项目根目录（编译、扫描都在这里）；依赖仓按配置的放置目录相对项目根目录检出，
 可以在根目录下（如 common-lib），也可以是同级目录（如 ../common-lib，即 任务目录/common-lib）。
@@ -78,10 +78,10 @@ class PrepareStage(Stage):
 
     def run(self, ctx: Context) -> str:
         task, repo = ctx.task, ctx.repo
-        repos_dir = ctx.settings.data_dir / "repos"
-        mirror = git.ensure_mirror(repo.url, repos_dir)
+        data_dir = ctx.settings.data_dir
+        mirror = git.ensure_mirror(repo.url, data_dir)
         sha = task.commit_sha or git.resolve(mirror, task.branch or repo.default_branch)
-        task_dir = ctx.settings.data_dir / "worktrees" / task.id
+        task_dir = data_dir / "worktrees" / task.id
         worktree = task_dir / repo.name
         ctx.cleanups.append(lambda: shutil.rmtree(task_dir, ignore_errors=True))     # 最后执行：删掉整个任务目录
         git.add_worktree(mirror, worktree, sha)
@@ -89,7 +89,7 @@ class PrepareStage(Stage):
         ctx.workdir = worktree
         task.commit_sha = sha
         scope = [p for p in git.list_files(worktree) if in_scope(p, task.include, task.exclude)]
-        deps = self.checkout_dependencies(ctx, task_dir, worktree, repos_dir)
+        deps = self.checkout_dependencies(ctx, task_dir, worktree, data_dir)
 
         if task.kind == "full":
             ctx.files = scope
@@ -107,7 +107,7 @@ class PrepareStage(Stage):
                 f"调用方 {len(callers)} 个文件{deps}")
 
     @staticmethod
-    def checkout_dependencies(ctx: Context, task_dir: Path, root: Path, repos_dir: Path) -> str:
+    def checkout_dependencies(ctx: Context, task_dir: Path, root: Path, data_dir: Path) -> str:
         """按任务记录的依赖仓（地址、分支、放置目录）逐个检出，填入实际 commit；返回附加到阶段结果的说明。"""
         notes = []
         for dep in ctx.task.dependencies:
@@ -117,7 +117,7 @@ class PrepareStage(Stage):
             if target.exists():
                 raise RuntimeError(f"依赖仓的放置目录 {dep['path']} 已存在（主仓中有同名文件或目录），请换一个目录")
             try:
-                dep_mirror = git.ensure_mirror(dep["url"], repos_dir)
+                dep_mirror = git.ensure_mirror(dep["url"], data_dir)
                 dep_sha = dep.get("commit") or git.resolve(dep_mirror, dep["branch"])
                 git.add_worktree(dep_mirror, target, dep_sha)
             except git.GitError as exc:

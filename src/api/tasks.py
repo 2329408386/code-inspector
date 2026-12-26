@@ -28,14 +28,14 @@ class TaskCreate(BaseModel):
     kind: Literal["full", "incremental"] = "full"
     repo: str
     branch: str = ""               # 为空用代码仓默认分支；增量扫描时为 MR 源分支
-    commit_sha: str = ""
-    base_branch: str = ""          # 增量扫描：MR 目标分支
+    commit_sha: str = ""           # 导入的代码：选中的版本
+    base_branch: str = ""          # 增量扫描：MR 目标分支；导入的代码为对比的版本（commit）
     # 以下不传时用代码仓的默认值
     include: list[str] | None = None
     exclude: list[str] | None = None
     topics: list[str] | None = None
     scheduled_at: datetime | None = None   # 定时扫描的开始时间（带时区）；为空或已过去则立即执行
-    # 依赖仓的分支，按放置目录指定，只对这次任务生效；不传的用代码仓配置的分支
+    # 依赖仓的分支（导入的依赖为版本 commit），按放置目录指定，只对这次任务生效；不传的用代码仓配置的分支
     dependency_branches: dict[str, str] = Field(default_factory=dict)
     dependencies: list[dict[str, str]] = Field(default_factory=list, exclude=True)   # 补全后填入，不接受外部传入
     layers: Layers = "auto"
@@ -156,7 +156,7 @@ def estimate_task(body: TaskCreate, _: CurrentUser, runtime: RuntimeDep) -> dict
     if body.kind != "full":
         return {"available": False, "reason": "增量扫描的范围取决于改动文件，执行时才能确定，暂不预估"}
     snapshot = runtime.configs.snapshot(revision, body.topic_revisions)
-    mirror = git.mirror_path(snapshot.repo(body.repo).url, runtime.settings.data_dir / "repos")
+    mirror = git.mirror_path(snapshot.repo(body.repo).url, runtime.settings.data_dir)
     if not mirror.exists():
         return {"available": False, "reason": "这个代码仓还没有拉取过代码，扫描过一次后才能预估"}
     try:

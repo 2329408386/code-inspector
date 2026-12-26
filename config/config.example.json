@@ -1,6 +1,8 @@
 {
   "port": 8090,
   "keep_runs_days": 30,
+  "max_upload_mb": 500,
+  "max_upload_files": 50000,
   "admin": {
     "username": "admin",
     "password": ""

@@ -1,5 +1,6 @@
 // 新建扫描 / 评测的表单：左侧分组填写，右侧显示预估耗时、夜间扫描和开始按钮。
 // 选代码仓后带出它的默认检查主题和目录，可临时修改；可勾选“夜间扫描”定时开始。
+// 导入的代码（地址 upload:<编号>）没有分支，改为选版本。
 import { api, fmtShort, h, lines, toast } from './lib.js';
 const pad = (n) => String(n).padStart(2, '0');
 const localValue = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
@@ -33,18 +34,32 @@ function scheduleBox() {
   };
 }
 
-// 依赖仓：显示代码仓配置的依赖，分支可临时修改（只对这次任务生效）
+const uploadId = (url) => ((url || '').startsWith('upload:') ? url.slice(7) : '');
+
+// 导入代码的版本下拉框：第一项“最新版本”（值为空），其余值为 commit
+function versionSelect(url, latest = '最新版本') {
+  const select = h('select', {}, h('option', { value: '' }, latest));
+  api(`/api/uploads/${uploadId(url)}/versions`).then((versions) => select.append(...versions.map((v, i) => h('option',
+    { value: v.commit }, `${fmtShort(v.time)} · ${v.title}${v.note ? ` · ${v.note}` : ''}${i ? '' : '（最新）'}`))))
+    .catch((err) => toast(err.message, true));
+  return select;
+}
+
+// 依赖仓：显示代码仓配置的依赖，分支（导入的依赖为版本）可临时修改，只对这次任务生效
 function depsBranchBox() {
   const el = h('div', { class: 'tf-wide' });
   let inputs = [];
   const fill = (dependencies = []) => {
-    inputs = dependencies.map((d) => [d.path, h('input', { value: d.branch, placeholder: d.branch })]);
+    inputs = dependencies.map((d) => [d.path, uploadId(d.url)
+      ? versionSelect(d.url) : h('input', { value: d.branch, placeholder: d.branch })]);
+    const source = (d) => (uploadId(d.url) ? '导入的代码' : d.url);
     el.replaceChildren(inputs.length ? h('label', { class: 'tf-field' },
-      h('span', { class: 'tf-label' }, '依赖代码仓的分支（源码依赖，编译前检出；可临时修改）'),
+      h('span', { class: 'tf-label' }, '依赖代码仓的分支或版本（源码依赖，编译前检出；可临时修改）'),
       h('div', { class: 'deps' }, dependencies.map((d, i) => h('div', { class: 'dep' },
-        h('span', {}, h('b', {}, d.path), h('span', { class: 'muted small' }, ` ← ${d.url}`)), inputs[i][1])))) : '');
+        h('span', {}, h('b', {}, d.path), h('span', { class: 'muted small' }, ` ← ${source(d)}`)), inputs[i][1]))))
+      : '');
   };
-  // 只提交填写了分支的依赖：path → 分支
+  // 只提交填写了分支或选了版本的依赖：path → 分支 / commit
   const value = () => Object.fromEntries(inputs.map(([path, input]) => [path, input.value.trim()])
     .filter(([, branch]) => branch));
   return { el, fill, value, count: () => inputs.length };
@@ -229,12 +244,22 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const schedule = scheduleBox();
   const estimate = estimateBox();
   const button = h('button', { class: 'primary big', type: 'submit' }, withRounds ? '开始评测' : '开始扫描');
+  const branchField = field('分支', branch);
+  const commitField = field('commit', commit);
   const baseField = field('目标分支', base, { hidden: true });
+  // 导入的代码：版本代替分支和 commit，增量扫描的对比基线也是版本
+  let version = h('select');
+  let baseVersion = h('select');
+  const versionField = field('版本', version, { hidden: true });
+  const baseVersionField = field('对比版本', baseVersion, { hidden: true });
+  const imported = () => Boolean(uploadId(repos.find((x) => x.name === repo.value).body.url));
   const advancedNote = h('span', { class: 'muted small' });
 
   const collect = () => ({
     kind: withRounds ? 'full' : kind.value(), repo: repo.value, name: name.value.trim(),
-    branch: branch.value.trim(), commit_sha: commit.value.trim(), base_branch: base.value.trim(),
+    ...(imported()
+      ? { branch: '', commit_sha: version.value, base_branch: baseVersion.value }
+      : { branch: branch.value.trim(), commit_sha: commit.value.trim(), base_branch: base.value.trim() }),
     include: lines(include.value), exclude: lines(exclude.value),
     topics: picker.names(), topic_revisions: picker.revisions(), layers: layers.value(),
     l2_style: l2Style.value(), l2_passes: Number(passes.value()), l3_batch: Number(l3Batch.value()),
@@ -259,8 +284,21 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     if (!limit) maxLines.value = '';
     slicingHelp.textContent = help;
   };
+  const showFields = () => {
+    const incremental = !withRounds && kind.value() === 'incremental';
+    branchField.hidden = commitField.hidden = imported();
+    versionField.hidden = !imported();
+    baseField.hidden = !incremental || imported();
+    baseVersionField.hidden = !incremental || !imported();
+  };
   const fill = () => {
     const r = repos.find((x) => x.name === repo.value).body;
+    if (imported()) {
+      version.replaceWith(version = versionSelect(r.url));
+      baseVersion.replaceWith(baseVersion = versionSelect(r.url, '请选择要对比的旧版本'));
+      [version, baseVersion].forEach((el) => el.addEventListener('change', changed));
+    }
+    showFields();
     branch.placeholder = `默认 ${r.default_branch}`;
     include.value = (r.include || []).join('\n');
     exclude.value = (r.exclude || []).join('\n');
@@ -269,7 +307,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
     changed();
   };
   repo.addEventListener('change', fill);
-  kind.onChange((v) => { baseField.hidden = v !== 'incremental'; changed(); });
+  kind.onChange(() => { showFields(); changed(); });
   slicing.addEventListener('change', () => { onSlicing(); changed(); });
   [picker, modelsBox, l2Style, passes, layers, l3Batch].forEach((x) => x.onChange(changed));
   [maxLines, branch, commit, include, exclude].forEach((el) => el.addEventListener('change', changed));
@@ -283,9 +321,11 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
       withRounds
         ? field('轮数', rounds, { hint: h('div', { class: 'hint' }, '同一 commit 重复执行，看一致性') })
         : field('类型', kind.el),
-      field('分支', branch),
-      field('commit', commit),
-      !withRounds && baseField),
+      branchField,
+      commitField,
+      versionField,
+      !withRounds && baseField,
+      !withRounds && baseVersionField),
     group('2', '检查范围', '',
       field('检查主题', picker.el, { wide: true, hint: h('div', { class: 'hint' }, '可以为每个主题选版本，默认最新') }),
       field('扫描目录', include),

@@ -12,14 +12,21 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from ..util import git
 from .topic import L1Rule, L2Rule, Topic
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
+def _check_upload(url: str) -> None:
+    """导入的代码（upload:<编号>）只有一个分支，地址必须是导入时生成的。"""
+    if git.is_upload(url) and not git.UPLOAD_PATTERN.match(url):
+        raise ValueError(f"导入代码的地址不合法：{url}")
+
+
 class RepoDependency(BaseModel):
     """源码依赖的另一个代码仓：编译前检出到指定目录（相对项目根目录，可以是子目录或 ../ 同级目录）。
-    只用于编译和 L3 查阅，不在扫描范围内。"""
+    只用于编译和 L3 查阅，不在扫描范围内。url 可以是 git 地址，也可以是导入的代码（upload:<编号>）。"""
 
     url: str = Field(min_length=1)
     branch: str = Field(min_length=1)
@@ -35,15 +42,17 @@ class RepoDependency(BaseModel):
         if ups > 1 or ".." in parts[ups:] or not parts[ups:] or parts == (".",):
             raise ValueError(f"依赖仓的放置目录只能是项目根目录下的子目录，或 ../名称 这样的同级目录：{self.path}")
         self.path = str(path)
-        self.branch = self.branch.strip()
+        _check_upload(self.url)
+        self.branch = git.UPLOAD_BRANCH if git.is_upload(self.url) else self.branch.strip()
         return self
 
 
 class Repo(BaseModel):
-    """代码仓：地址、编译方式，以及默认用哪些检查主题、扫哪些目录（新建任务时可临时修改）。"""
+    """代码仓：地址、编译方式，以及默认用哪些检查主题、扫哪些目录（新建任务时可临时修改）。
+    url 为 upload:<编号> 时代码来自导入（压缩包或目录），默认分支固定。"""
 
     name: str
-    url: str
+    url: str = Field(min_length=1)
     default_branch: str = "master"
     build_command: str = ""        # 编译命令，如 mvn -q -DskipTests compile；SpotBugs 需要，为空则跳过 SpotBugs
     topics: list[str] = Field(default_factory=lambda: ["concurrency"])
@@ -54,7 +63,10 @@ class Repo(BaseModel):
     dependencies: list[RepoDependency] = Field(default_factory=list)   # 源码依赖的代码仓，编译前检出
 
     @model_validator(mode="after")
-    def _check_dependencies(self) -> Repo:
+    def _check(self) -> Repo:
+        _check_upload(self.url)
+        if git.is_upload(self.url):
+            self.default_branch = git.UPLOAD_BRANCH
         paths = [PurePosixPath(d.path) for d in self.dependencies]
         for i, a in enumerate(paths):
             for b in paths[i + 1:]:

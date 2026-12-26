@@ -197,6 +197,8 @@ details.evidence ul { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; }
 .review { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; flex-shrink: 0; }
 .review-done { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
 .small-btn { padding: 4px 11px; font-size: 12.5px; }
+.uploader { display: flex; flex-direction: column; gap: 6px; }
+.uploader .upload-note { width: 180px; }
 button.ok { color: var(--ok); border-color: #bfe3d2; }
 button.ok:hover { background: var(--ok-soft); }
 .ok-text { color: var(--ok); }

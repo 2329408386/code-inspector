@@ -1,9 +1,11 @@
 """配置中心：代码仓、检查主题、模型共用一套接口。登录用户可读，管理员可写，每次写入生成新的配置版本。
 
 模型每个 key 的 api_key 不返回给前端（返回 has_api_key），保存时留空表示沿用同名 key 已保存的值。
+代码仓和检查主题可以复制；复制代码仓时，导入的代码连同全部版本一起复制。
 """
 from __future__ import annotations
 
+import copy
 import tempfile
 from pathlib import Path
 
@@ -13,7 +15,9 @@ from pydantic import BaseModel, ValidationError
 from ..engine import rule_io
 from ..engine.context import invoke
 from ..model.config import KINDS, validate_doc
+from ..util import git, upload
 from ..util.llm import ModelCancelled, ModelUnavailable
+from ..util.settings import new_id
 from .deps import AdminUser, CurrentUser, RuntimeDep
 
 router = APIRouter()
@@ -28,6 +32,10 @@ class RuleImport(BaseModel):
     text: str
     current: dict = {}             # 表单中当前的主题配置（可能未保存），用于对比新增 / 更新
     repair: bool = True            # 格式不对时用 L2 配置的模型改写
+
+
+class ConfigCopy(BaseModel):
+    name: str                      # 新名称
 
 
 class ModelTest(BaseModel):
@@ -155,13 +163,59 @@ def save_config(kind: str, name: str, body: ConfigWrite, admin: AdminUser, runti
                                              body.note.strip())}
 
 
+def _upload_urls(body: dict) -> set[str]:
+    """代码仓配置中导入代码的地址（主仓和依赖仓）。"""
+    urls = {body.get("url", ""), *(d.get("url", "") for d in body.get("dependencies") or [])}
+    return {url for url in urls if git.is_upload(url)}
+
+
+@router.post("/configs/{kind}/{name}/copy")
+def copy_config(kind: str, name: str, body: ConfigCopy, admin: AdminUser, runtime: RuntimeDep) -> dict:
+    """复制代码仓或检查主题为新名称；导入的代码复制一份新的（含全部版本），两边之后互不影响。"""
+    if kind not in ("repo", "topic"):
+        raise HTTPException(422, "只有代码仓和检查主题可以复制")
+    doc = runtime.configs.get(kind, name)
+    if doc is None:
+        raise HTTPException(404, "配置不存在")
+    target = body.name.strip()
+    if runtime.configs.get(kind, target) is not None:
+        raise HTTPException(409, f"{target} 已存在，请换一个名称")
+    data, created = copy.deepcopy(doc["body"]), []
+    data_dir = runtime.settings.data_dir
+    try:
+        if kind == "repo":
+            renamed = {url: f"{git.UPLOAD_PREFIX}{new_id()}" for url in _upload_urls(data)}
+            for old, new in renamed.items():
+                created.append(git.mirror_path(new, data_dir))
+                git.clone_bare(git.mirror_path(old, data_dir), created[-1])
+            for item in [data, *data.get("dependencies", [])]:
+                item["url"] = renamed.get(item["url"], item["url"])
+        model = _validated(kind, target, data, runtime)
+        revision = runtime.configs.save(kind, target, model.model_dump(exclude={"name"}), admin["username"],
+                                        f"复制自 {name}")
+    except Exception as exc:
+        for path in created:
+            upload.remove(path)
+        if isinstance(exc, git.GitError):
+            raise HTTPException(422, f"复制导入的代码失败：{exc}") from exc
+        raise
+    return {"name": target, "revision": revision}
+
+
 @router.delete("/configs/{kind}/{name}")
 def delete_config(kind: str, name: str, admin: AdminUser, runtime: RuntimeDep) -> dict:
+    """删除配置；代码仓导入的代码如果没有别的代码仓在用，一并删除。"""
     _check_kind(kind)
+    doc = runtime.configs.get(kind, name)
     try:
-        return {"revision": runtime.configs.delete(kind, name, admin["username"])}
+        revision = runtime.configs.delete(kind, name, admin["username"])
     except KeyError as exc:
         raise HTTPException(404, "配置不存在") from exc
+    if kind == "repo" and doc is not None:
+        in_use = set().union(*(_upload_urls(d["body"]) for d in runtime.configs.list("repo")))
+        for url in _upload_urls(doc["body"]) - in_use:
+            upload.remove(git.mirror_path(url, runtime.settings.data_dir))
+    return {"revision": revision}
 
 
 def _topic(runtime, name: str):

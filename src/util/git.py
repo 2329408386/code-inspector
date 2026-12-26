@@ -1,13 +1,22 @@
-"""git：镜像 clone 与隔离 worktree。同一代码仓的镜像只保留一份，每个任务检出独立的 worktree。"""
+"""git：镜像 clone 与隔离 worktree。同一代码仓的镜像只保留一份，每个任务检出独立的 worktree。
+
+导入的代码（压缩包或目录）存成本地裸仓库，地址写作 upload:<编号>，每次导入提交一个版本；
+之后和 git 地址的代码仓走同样的流程，只是不需要从远端拉取。
+"""
 from __future__ import annotations
 
 import hashlib
+import os
+import re
 import shutil
 import subprocess
 import threading
 from pathlib import Path
 
 TIMEOUT_SECONDS = 1800        # 单条 git 命令的上限（大仓首次 clone 较慢）
+UPLOAD_PREFIX = "upload:"
+UPLOAD_PATTERN = re.compile(r"^upload:([0-9a-f]{16})$")
+UPLOAD_BRANCH = "master"      # 导入的代码只有这一个分支，每次导入是它的一个新提交
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -17,8 +26,9 @@ class GitError(RuntimeError):
     pass
 
 
-def _git(*args: str, cwd: Path | None = None) -> str:
-    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+def _git(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
+                          env=env and {**os.environ, **env})
     if proc.returncode != 0:
         raise GitError(f"git {args[0]} 失败：{proc.stderr.strip()[-2000:]}")
     return proc.stdout
@@ -30,18 +40,32 @@ def _lock(path: Path) -> threading.Lock:
         return _locks.setdefault(str(path), threading.Lock())
 
 
-def mirror_path(url: str, cache_dir: Path) -> Path:
-    return cache_dir / f"{hashlib.sha1(url.encode()).hexdigest()[:16]}.git"
+def is_upload(url: str) -> bool:
+    return url.startswith(UPLOAD_PREFIX)
 
 
-def ensure_mirror(url: str, cache_dir: Path) -> Path:
-    """确保 url 的裸镜像存在并更新到最新，返回镜像路径。"""
-    mirror = mirror_path(url, cache_dir)
+def mirror_path(url: str, data_dir: Path) -> Path:
+    """代码所在的裸仓库：导入的代码在 data/uploads/<编号>.git，git 地址的镜像在 data/repos/ 下。"""
+    if is_upload(url):
+        match = UPLOAD_PATTERN.match(url)
+        if not match:
+            raise GitError(f"导入代码的地址不合法：{url}")
+        return data_dir / "uploads" / f"{match[1]}.git"
+    return data_dir / "repos" / f"{hashlib.sha1(url.encode()).hexdigest()[:16]}.git"
+
+
+def ensure_mirror(url: str, data_dir: Path) -> Path:
+    """确保 url 的裸镜像存在并更新到最新，返回镜像路径；导入的代码不用拉取，只检查存在。"""
+    mirror = mirror_path(url, data_dir)
+    if is_upload(url):
+        if not mirror.exists():
+            raise GitError("导入的代码不存在，请重新导入")
+        return mirror
     with _lock(mirror):
         if mirror.exists():
             _git("-C", str(mirror), "remote", "update", "--prune")
         else:
-            cache_dir.mkdir(parents=True, exist_ok=True)
+            mirror.parent.mkdir(parents=True, exist_ok=True)
             _git("clone", "--mirror", url, str(mirror))
     return mirror
 
@@ -62,12 +86,57 @@ def tree_sizes(mirror: Path, sha: str) -> dict[str, int]:
     return sizes
 
 
-def ls_remote(url: str, branch: str) -> str:
-    """不 clone，直接查远端某分支的最新 commit。"""
-    output = _git("ls-remote", url, f"refs/heads/{branch}").split()
+def latest_commit(url: str, ref: str, data_dir: Path) -> str:
+    """某分支的最新 commit：git 地址不 clone，直接查远端；导入的代码在本地解析（ref 也可以是某个版本的 commit）。"""
+    if is_upload(url):
+        return resolve(ensure_mirror(url, data_dir), ref)
+    output = _git("ls-remote", url, f"refs/heads/{ref}").split()
     if not output:
-        raise GitError(f"分支不存在：{branch}")
+        raise GitError(f"分支不存在：{ref}")
     return output[0]
+
+
+def commit_dir(repo: Path, root: Path, message: str, author: str) -> str | None:
+    """把 root 目录的全部内容提交为裸仓库 repo 的新版本（不存在时新建）；内容与上一版相同时返回 None。"""
+    env = {"GIT_INDEX_FILE": str(root.parent / f"{root.name}.index"), "GIT_AUTHOR_NAME": author,
+           "GIT_AUTHOR_EMAIL": f"{author}@code-inspector", "GIT_COMMITTER_NAME": author,
+           "GIT_COMMITTER_EMAIL": f"{author}@code-inspector"}
+    git = ("--git-dir", str(repo), "--work-tree", str(root))
+    with _lock(repo):
+        if not repo.exists():
+            _git("init", "--bare", "--initial-branch", UPLOAD_BRANCH, str(repo))
+        _git(*git, "add", "--all", "--force", ".", env=env)
+        tree = _git(*git, "write-tree", env=env).strip()
+        try:
+            parent = resolve(repo, UPLOAD_BRANCH)
+        except GitError:          # 第一次导入
+            parent = ""
+        if parent and _git("--git-dir", str(repo), "rev-parse", f"{parent}^{{tree}}").strip() == tree:
+            return None
+        sha = _git("--git-dir", str(repo), "commit-tree", tree, *(("-p", parent) if parent else ()), "-m", message,
+                   env=env).strip()
+        _git("--git-dir", str(repo), "update-ref", f"refs/heads/{UPLOAD_BRANCH}", sha)
+    return sha
+
+
+def log(repo: Path) -> list[dict]:
+    """导入代码的各个版本（新的在前）：commit、时间、导入人、标题、说明。"""
+    if not repo.exists():
+        return []
+    try:
+        output = _git("--git-dir", str(repo), "log", "--format=%H%x1f%cI%x1f%an%x1f%s%x1f%b%x1e", UPLOAD_BRANCH)
+    except GitError:              # 还没有任何版本
+        return []
+    keys = ("commit", "time", "author", "title", "note")
+    return [dict(zip(keys, entry.strip("\n").split("\x1f"), strict=True))
+            for entry in output.split("\x1e") if entry.strip()]
+
+
+def clone_bare(source: Path, target: Path) -> None:
+    """复制一份导入代码的裸仓库（含全部版本），之后两份各自独立。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with _lock(source):
+        _git("clone", "--bare", "--no-hardlinks", str(source), str(target))
 
 
 def add_worktree(mirror: Path, path: Path, sha: str) -> None:

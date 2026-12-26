@@ -28,17 +28,18 @@ def create_eval(body: EvalCreate, admin: AdminUser, runtime: RuntimeDep) -> dict
     if body.kind != "full":
         raise HTTPException(422, "评测只支持全量扫描")
     request, revision = resolve_request(body, runtime)
-    commit = request.commit_sha
+    commit, data_dir = request.commit_sha, runtime.settings.data_dir
     if not commit:
         # 各轮必须扫同一个 commit，创建时就固定下来
         try:
-            commit = git.ls_remote(runtime.configs.snapshot(revision).repo(request.repo).url, request.branch)
+            url = runtime.configs.snapshot(revision).repo(request.repo).url
+            commit = git.latest_commit(url, request.branch, data_dir)
         except git.GitError as exc:
             raise HTTPException(422, f"无法解析分支 {request.branch}：{exc}") from exc
     dependencies = []
     for dep in request.dependencies:          # 依赖仓也固定到 commit，各轮编译同一份代码
         try:
-            dependencies.append(dep | {"commit": git.ls_remote(dep["url"], dep["branch"])})
+            dependencies.append(dep | {"commit": git.latest_commit(dep["url"], dep["branch"], data_dir)})
         except git.GitError as exc:
             raise HTTPException(422, f"无法解析依赖仓 {dep['path']} 的分支 {dep['branch']}：{exc}") from exc
     batch, created_at, scheduled = new_id(), now_iso(), schedule_time(body.scheduled_at)

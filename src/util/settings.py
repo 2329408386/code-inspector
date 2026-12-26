@@ -1,4 +1,4 @@
-"""部署配置：只有 config/config.json（端口、初始管理员、中间文件保留天数），用 pydantic 校验。
+"""部署配置：只有 config/config.json（端口、初始管理员、中间文件保留天数、导入代码的上限），用 pydantic 校验。
 
 调优常量不放这里，放在使用它的模块顶部。
 
@@ -33,12 +33,15 @@ class AdminConfig(BaseModel):
 
 
 class Settings(BaseModel):
-    """config.json 只有端口、初始管理员和中间文件保留天数；代码仓、检查主题、模型都在网页的配置中心。"""
+    """config.json 只有端口、初始管理员、中间文件保留天数和导入代码的上限；代码仓、检查主题、模型都在网页的配置中心。"""
 
     port: int = 8090
     admin: AdminConfig = AdminConfig()
     # 已结束任务的中间文件（data/runs 下的模型调用日志与缓存）保留天数，0 表示不清理；扫描结果在数据库中，不受影响
     keep_runs_days: int = Field(30, ge=0)
+    # 导入代码（上传压缩包或目录）的上限：解压后的总大小、文件数
+    max_upload_mb: int = Field(500, ge=1)
+    max_upload_files: int = Field(50000, ge=1)
     # 以下不写在 config.json 中，测试时覆盖
     workers: int = 2               # 同时执行的扫描任务数；0 表示不启动工作线程
     data_dir: Path = ROOT / "data"
