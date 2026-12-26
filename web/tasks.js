@@ -81,8 +81,8 @@ const taskColumns = (refresh, queue) => [
   ['分支 / commit', (t) => h('span', { class: 'clip', title: t.branch }, t.branch,
     t.commit_sha ? h('code', { class: 'muted' }, ` @ ${t.commit_sha.slice(0, 8)}`) : '')],
   ['检查主题', (t) => clip(t.topics.join('、'))],
-  ['创建', (t) => h('span', { class: 'small muted' }, `${t.created_by} · ${fmtShort(t.created_at)}`), 'nowrap'],
-  ['', (t) => taskActions(t, refresh), 'nowrap'],
+  ['创建', (t) => h('div', { class: 'small muted nowrap' }, t.created_by, h('br'), fmtShort(t.created_at))],
+  ['', (t) => taskActions(t, refresh), 'nowrap sticky-end'],
 ];
 
 export async function render(view) {

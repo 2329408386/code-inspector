@@ -18,7 +18,7 @@ a:hover { color: var(--primary-strong); }
 code, pre, textarea.code { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: .92em; }
 
 /* ---------------------------------------------------------------- 顶栏 */
-.top { display: flex; align-items: center; gap: 36px; height: 60px; padding: 0 32px; background: rgba(255,255,255,.92);
+.top { display: flex; align-items: center; gap: 36px; height: 60px; padding: 0 20px; background: rgba(255,255,255,.92);
        backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
 .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; color: var(--ink); letter-spacing: .2px; }
 .logo::before { content: ""; width: 26px; height: 26px; border-radius: 8px;
@@ -31,7 +31,7 @@ code, pre, textarea.code { font-family: "SF Mono", Menlo, Consolas, monospace; f
 #who { margin-left: auto; color: var(--muted); display: flex; gap: 12px; align-items: center; font-size: 13px; }
 .avatar { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 600;
           background: var(--primary-soft); color: var(--primary-strong); }
-main { max-width: 1320px; margin: 28px auto 64px; padding: 0 32px; }
+main { max-width: 1680px; margin: 24px auto 64px; padding: 0 20px; }
 
 /* ---------------------------------------------------------------- 页面结构 */
 .page-head { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
@@ -84,8 +84,8 @@ button.chip.active { background: var(--primary-soft); border-color: var(--primar
 
 /* ---------------------------------------------------------------- 表格 */
 table { width: 100%; border-collapse: collapse; }
-th { white-space: nowrap; text-align: left; font-weight: 500; color: var(--muted); font-size: 12.5px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
-td { padding: 11px 14px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+th { white-space: nowrap; text-align: left; font-weight: 500; color: var(--muted); font-size: 12.5px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+td { padding: 11px 12px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
 tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: var(--tint); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -467,3 +467,6 @@ button.primary.big { width: 100%; padding: 11px 16px; font-size: 15px; }
 .queue-ctl button { padding: 1px 8px; font-size: 12px; border-radius: 0; margin-left: -1px; }
 .queue-ctl button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
 .queue-ctl button:last-child { border-radius: 0 6px 6px 0; }
+/* 表格过宽横向滚动时，操作列固定在最右边 */
+td.sticky-end { position: sticky; right: 0; background: var(--surface); box-shadow: -8px 0 8px -8px rgba(16, 42, 52, .12); }
+tbody tr:hover td.sticky-end { background: var(--tint); }
