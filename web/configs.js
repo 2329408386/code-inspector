@@ -366,13 +366,35 @@ const conditions = (r) => [['类别', r.categories], ['规则', r.rule_ids], ['�
   .filter(([, v]) => v?.length).map(([k, v]) => `${k}：${v.join(' / ')}`).join('；') || '（未设条件，不生效）';
 
 // 规则表：每行一条，勾选启用；添加、编辑在弹窗中进行（新规则放在最前面并高亮）；可按 id / 名称搜索
-function ruleTable(title, rules, defs, columns, readonly) {
+// 悬停在规则行上时，跟随鼠标显示说明（整页共用一个浮层）
+const rowTip = h('div', { class: 'tooltip row-tip', hidden: true });
+
+function hoverTip(row, text) {
+  if (!text) return row;
+  const move = (e) => {
+    rowTip.style.left = `${Math.min(e.clientX + 14, innerWidth - rowTip.offsetWidth - 8)}px`;
+    const below = e.clientY + 18 + rowTip.offsetHeight < innerHeight;
+    rowTip.style.top = `${below ? e.clientY + 18 : e.clientY - rowTip.offsetHeight - 10}px`;
+  };
+  row.addEventListener('mouseenter', (e) => {
+    rowTip.textContent = text;
+    rowTip.hidden = false;
+    document.body.append(rowTip);
+    move(e);
+  });
+  row.addEventListener('mousemove', move);
+  row.addEventListener('mouseleave', () => { rowTip.hidden = true; });
+  return row;
+}
+
+function ruleTable(title, rules, defs, columns, readonly, tip = () => '') {
   const wrap = h('div', { class: 'rules' });
   const search = h('input', { type: 'search', placeholder: '搜索规则 id、名称…' });
   let fresh = null;
   const required = defs.filter((d) => d.required).map((d) => d.key);
 
   const edit = (index) => {
+    rowTip.hidden = true;
     const isNew = index < 0;
     const editor = form(defs, isNew ? { enabled: true } : rules[index], readonly);
     const heading = isNew ? `添加${title}` : `${readonly ? '查看' : '编辑'}规则 ${rules[index].id || ''}`;
@@ -400,6 +422,7 @@ function ruleTable(title, rules, defs, columns, readonly) {
   const body = h('tbody');
   const head = h('h3', {});
   const draw = () => {
+    rowTip.hidden = true;
     head.textContent = `${title}（${rules.filter((r) => r.enabled !== false).length} / ${rules.length} 启用）`;
     const q = search.value.trim().toLowerCase();
     const matches = (rule) => [rule.id, rule.name, rule.title, rule.category]
@@ -415,11 +438,12 @@ function ruleTable(title, rules, defs, columns, readonly) {
         draw();
       };
       box.checked = rule.enabled !== false;
-      return h('tr', { class: [rule.enabled === false ? 'disabled' : '', rule === fresh ? 'fresh' : ''].join(' ') },
+      const cls = [rule.enabled === false ? 'disabled' : '', rule === fresh ? 'fresh' : ''].join(' ');
+      return hoverTip(h('tr', { class: cls },
         h('td', {}, box), columns.map(([, f]) => h('td', {}, f(rule))),
         h('td', { class: 'nowrap' },
           h('button', { type: 'button', class: 'link', onclick: () => edit(index) }, readonly ? '查看' : '编辑'),
-          !readonly && removeButton(remove)));
+          !readonly && removeButton(remove))), tip(rule));
     }) : [h('tr', {}, h('td', { colspan: columns.length + 2, class: 'muted' }, q ? '没有匹配的规则' : '暂无规则'))]));
     if (fresh) setTimeout(() => { fresh = null; body.querySelector('tr.fresh')?.classList.remove('fresh'); }, 2500);
   };
@@ -457,7 +481,7 @@ function topicForm(body, readonly) {
   const l2 = ruleTable('L2 规则', (body.l2_rules = (body.l2_rules || []).map((r) => ({ ...r }))), L2_FIELDS, [
     ['规则 id', (r) => h('code', {}, r.id || '')], ['名称', (r) => r.name], ['类别', (r) => r.category],
     ['严重度', (r) => SEVERITY_TEXT[r.severity] || ''],
-  ], readonly);
+  ], readonly, (r) => r.description);
   const levels = form(LEVEL_OPTIONS.map(([key, label]) => ({ key, label: `${label}的定义`, type: 'textarea', rows: 2 })),
     body.levels || {}, readonly);
   body.level_rules = (body.level_rules || []).map((r) => ({ ...r }));
@@ -562,7 +586,8 @@ export async function render(view) {
       model ? (activity[d.name] = h('div', { class: 'activity small' })) : '');
     // 检查主题按分组显示
     const items = currentKind === 'topic'
-      ? groupTopics(docs).flatMap(([group, members]) => [h('div', { class: 'list-group' }, group), ...members.map(item)])
+      ? groupTopics(docs).flatMap(([group, members]) =>
+        [h('div', { class: 'list-group' }, group), ...members.map(item)])
       : (model ? shownModels(docs) : docs).map(item);
     list.replaceChildren(
       model ? modelFilter(docs, selected) : '',

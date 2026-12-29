@@ -224,6 +224,8 @@ button.ok:hover { background: var(--ok-soft); }
 .legend i { width: 16px; height: 3px; border-radius: 2px; background: var(--c); display: inline-block; }
 .tooltip { position: absolute; pointer-events: none; background: #fff; border: 1px solid var(--line); border-radius: 10px;
            box-shadow: 0 6px 20px rgba(16,42,52,.12); padding: 10px 12px; font-size: 12.5px; min-width: 210px; z-index: 3; }
+.row-tip { position: fixed; z-index: 50; min-width: 0; max-width: 440px; white-space: pre-wrap; line-height: 1.6;
+           color: var(--ink-2); }
 .tooltip .t-head { color: var(--muted); margin-bottom: 4px; }
 .tooltip .t-row { display: flex; align-items: center; gap: 8px; }
 .tooltip .t-row b { margin-left: auto; font-variant-numeric: tabular-nums; }
