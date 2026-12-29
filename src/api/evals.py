@@ -62,7 +62,7 @@ def get_eval(batch: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
         raise HTTPException(404, "评测不存在")
     done = [t for t in tasks if t.status == "success"]
     ids = [t.id for t in done]
-    issues = runtime.findings.issues_by_task(ids)
+    issues = runtime.findings.issues_by_task(ids, light=True)
     l1, l2 = (runtime.findings.fingerprints_by_task(ids, layer) for layer in ("l1", "l2"))
     rounds = [evaluation.Round(issues.get(i, []), l1.get(i, set()), l2.get(i, set())) for i in ids]
     calls = runtime.findings.call_stats([t.id for t in tasks])

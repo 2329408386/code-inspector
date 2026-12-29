@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from src.engine import evaluation
 from src.engine.context import Context, Stage
 from src.engine.l2_scan import L2Stage
 from src.engine.l3_judge import L3Stage
@@ -141,6 +142,12 @@ def test_full_scan(client, git_repo):
     summary = client.get("/api/stats?repo=demo", headers=admin).json()
     assert summary["tasks"] == 1 and summary["funnel"]["l3"]["manual"] == len(issues)
     assert any(r["rule_id"] == "L2-CHECK-THEN-ACT" and r["confirmed"] == 1 for r in summary["rules"])
+    assert summary["trend"] == [point]
+    # 统计用的精简查询与完整查询算出的结果一致
+    full, light = (runtime.findings.issues_by_task([task_id], light=flag)[task_id] for flag in (False, True))
+    assert "evidence" not in light[0]
+    for calc in (evaluation.rates, evaluation.rule_stats, lambda i: evaluation.funnel(i, {})):
+        assert calc(light) == calc(full)
 
     # worktree 已清理
     assert not (runtime.settings.data_dir / "worktrees" / task_id).exists()

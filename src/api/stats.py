@@ -28,8 +28,7 @@ def recent(runtime, repo: str, limit: int) -> list[Task]:
     return runtime.tasks.list(limit=limit, repo=repo, status="success")
 
 
-def latest_issues(runtime, ids: list[str]) -> list[dict]:
-    by_task = runtime.findings.issues_by_task(ids)
+def latest_issues(by_task: dict[str, list[dict]], ids: list[str]) -> list[dict]:
     issues: dict[str, dict] = {}
     for task_id in ids:                       # 任务按时间倒序，同一指纹保留最近一次
         for issue in by_task.get(task_id, []):
@@ -37,27 +36,35 @@ def latest_issues(runtime, ids: list[str]) -> list[dict]:
     return list(issues.values())
 
 
+def trend_points(tasks: list[Task], issues: dict[str, list[dict]]) -> list[dict]:
+    """每次扫描一个点（按时间正序）：L1 / L2 拦截率与最终有效率。"""
+    return [{"task": t.id, "name": t.name, "kind": t.kind, "branch": t.branch, "commit_sha": t.commit_sha,
+             "eval_batch": t.eval_batch, "round": t.round, "finished_at": t.finished_at,
+             **evaluation.rates(issues.get(t.id, []))}
+            for t in reversed(tasks)]
+
+
 @router.get("/stats")
 def stats(_: CurrentUser, runtime: RuntimeDep, repo: str = "", limit: int = Query(20, ge=1, le=200)) -> dict:
-    ids = [t.id for t in recent(runtime, repo, limit)]
-    unique = latest_issues(runtime, ids)
+    """汇总；选了代码仓时一并带上趋势（trend），问题只查一次。"""
+    tasks = recent(runtime, repo, limit)
+    ids = [t.id for t in tasks]
+    by_task = runtime.findings.issues_by_task(ids, light=True)
+    unique = latest_issues(by_task, ids)
     return {
         "tasks": len(ids),
         "funnel": evaluation.funnel(unique, runtime.findings.candidate_counts(ids)),
         "rules": evaluation.rule_stats(unique, rule_layers(runtime)),
         "cost": runtime.findings.call_stats(ids),
+        "trend": trend_points(tasks, by_task) if repo else [],
     }
 
 
 @router.get("/stats/trend")
 def trend(repo: str, _: CurrentUser, runtime: RuntimeDep, limit: int = Query(30, ge=1, le=200)) -> list[dict]:
-    """某个代码仓最近 limit 次成功扫描（按时间正序），每次的 L1 / L2 拦截率与最终有效率。"""
+    """某个代码仓最近 limit 次成功扫描的趋势。"""
     tasks = recent(runtime, repo, limit)
-    issues = runtime.findings.issues_by_task([t.id for t in tasks])
-    return [{"task": t.id, "name": t.name, "kind": t.kind, "branch": t.branch, "commit_sha": t.commit_sha,
-             "eval_batch": t.eval_batch, "round": t.round, "finished_at": t.finished_at,
-             **evaluation.rates(issues.get(t.id, []))}
-            for t in reversed(tasks)]
+    return trend_points(tasks, runtime.findings.issues_by_task([t.id for t in tasks], light=True))
 
 
 RULE_GROUPS = ("C1", "C2", "C3", "C4", "intercepted")
@@ -70,7 +77,7 @@ def rule_issues(rule: str, _: CurrentUser, runtime: RuntimeDep, repo: str = "", 
     batch 指定时取该评测批次的各轮。"""
     tasks = runtime.tasks.list(limit=100, batch=batch, status="success") if batch else recent(runtime, repo, limit)
     ids = [t.id for t in tasks]
-    return [i for i in latest_issues(runtime, ids)
+    return [i for i in latest_issues(runtime.findings.issues_by_task(ids), ids)
             if rule in i["rule_ids"] and i["group"] not in evaluation.NOT_REPORTED
             and (not group or i["group"] == group) and (not decision or i.get("review_decision") == decision)]
 
@@ -107,7 +114,7 @@ def compare(_: CurrentUser, runtime: RuntimeDep, repo: str = "",
         return labels
 
     ids = [t.id for t in tasks]
-    issues, l2 = runtime.findings.issues_by_task(ids), runtime.findings.fingerprints_by_task(ids, "l2")
+    issues, l2 = runtime.findings.issues_by_task(ids, light=True), runtime.findings.fingerprints_by_task(ids, "l2")
     calls = runtime.findings.call_stats_by_task(ids)
     groups: dict[str, list[evaluation.TaskResult]] = {}
     for task in tasks:

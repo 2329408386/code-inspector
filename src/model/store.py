@@ -549,6 +549,9 @@ class TaskStore:
 # ---------------------------------------------------------------- 候选问题、问题、人工结论、模型调用记录
 
 _JSON_FIELDS = ("rule_ids", "sources", "attrs", "evidence", "original", "duplicates")
+# 统计只用到的列：不含证据、修复建议、原始结果等大字段，解析快得多
+_LIGHT_COLUMNS = ("task_id", "fingerprint", "topic", "category", "file", "line", "title", "rule_ids", "sources",
+                  "verdict", "level", "existing", "dismissed", "duplicates")
 
 
 LEVEL_GROUPS = ("C1", "C2", "C3", "C4")
@@ -604,23 +607,26 @@ class FindingStore:
         """任务的问题列表，附带同一代码仓中该指纹最近一次人工结论、去向（group）与是否抽查（audit）。"""
         return self.issues_by_task([task_id]).get(task_id, [])
 
-    def issues_by_task(self, task_ids: list[str]) -> dict[str, list[dict]]:
-        """多个任务的问题列表（一次查询），任务 → 问题，按文件、行号排序。"""
+    def issues_by_task(self, task_ids: list[str], light: bool = False) -> dict[str, list[dict]]:
+        """多个任务的问题列表（一次查询），任务 → 问题，按文件、行号排序；
+        light 只取统计用的列（_LIGHT_COLUMNS）且不排序，供统计、评测汇总使用。"""
+        columns = ", ".join(f"i.{c}" for c in _LIGHT_COLUMNS) if light else "i.*"
         with self.db.connect() as conn:
             rows = conn.execute(
-                f"""SELECT i.*, r.decision AS review_decision, r.reason AS review_reason,
+                f"""SELECT {columns}, r.decision AS review_decision, r.reason AS review_reason,
                           r.comment AS review_comment, r.reviewer AS reviewer
                    FROM issues i JOIN tasks t ON t.id = i.task_id
                    LEFT JOIN reviews r ON r.id = (SELECT MAX(id) FROM reviews
                                                   WHERE repo = t.repo AND fingerprint = i.fingerprint)
-                   WHERE i.task_id IN ({_marks(task_ids)}) ORDER BY i.file, i.line""",
+                   WHERE i.task_id IN ({_marks(task_ids)}){"" if light else " ORDER BY i.file, i.line"}""",
                 task_ids,
             ).fetchall()
         result: dict[str, list[dict]] = {}
         for row in rows:
             data = dict(row)
             for key in _JSON_FIELDS:
-                data[key] = json.loads(data[key])
+                if key in data:
+                    data[key] = json.loads(data[key])
             data["existing"] = bool(data["existing"])
             data["group"] = group(data)
             data["audit"] = audited(data)

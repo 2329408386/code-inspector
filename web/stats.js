@@ -42,7 +42,10 @@ function trendSection(repo, points) {
   return section('每次扫描的拦截率与有效率', '悬停查看详情，点击跳到该次扫描', body);
 }
 
+const query = (f) => api(`/api/stats?repo=${encodeURIComponent(f.repo)}&limit=${f.limit}`);
+
 export async function render(view) {
+  const first = filter && query(filter);     // 选过代码仓时，统计与代码仓列表并行读取
   const repos = await api('/api/configs/repo');
   filter ??= { repo: repos[0]?.name || '', limit: 20 };
   const repo = h('select', {}, h('option', { value: '' }, '全部代码仓'),
@@ -51,17 +54,15 @@ export async function render(view) {
   repo.value = filter.repo;
   limit.value = filter.limit;
   const body = h('div', {});
-  const load = async () => {
+  const load = async (pending) => {
     filter = { repo: repo.value, limit: Number(limit.value) };
-    const q = `repo=${encodeURIComponent(filter.repo)}&limit=${filter.limit}`;
-    const [data, points] = await Promise.all([
-      api(`/api/stats?${q}`), filter.repo ? api(`/api/stats/trend?${q}`) : Promise.resolve([])]);
+    const data = await (pending || query(filter));     // 选了代码仓时 data.trend 为每次扫描的趋势
     // 顶部是关键指标，下面按主题分成标签页，避免一页从上到下堆满
     const scope = { ...filter };
     body.replaceChildren(
       h('div', { class: 'kpis' }, kpi('统计的扫描', data.tasks, '成功完成的扫描次数'), rateKpis(data.funnel.rates)),
       tabbed([
-        ['trend', '趋势', () => trendSection(scope.repo, points)],
+        ['trend', '趋势', () => trendSection(scope.repo, data.trend)],
         ['funnel', '阶段漏斗', () => section('阶段漏斗', 'L1、L2 尽量多发现，L3 尽量拦截非问题', funnelCard(data.funnel, true))],
         ['compare', '维度对比', () => section('按维度对比', '同一代码仓用不同 L2 模式、切片策略、主题版本、检视层扫描的效果', compareBoard(scope))],
         ['rules', `规则（${data.rules.length}）`, () => section('按规则',
@@ -69,8 +70,8 @@ export async function render(view) {
         ['cost', '模型成本', () => section('模型成本', '', costTable(data.cost), { flush: true })],
       ], currentTab, (key) => { currentTab = key; }));
   };
-  repo.addEventListener('change', load);
-  limit.addEventListener('change', load);
+  repo.addEventListener('change', () => load());
+  limit.addEventListener('change', () => load());
   view.append(pageHead('统计', '看 L3 拦截了多少、交给用户的问题有多少是有效的，以及它们随每次扫描的变化。', repo, limit), body);
-  await load();
+  await load(first);
 }
