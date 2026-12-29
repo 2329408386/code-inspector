@@ -378,7 +378,7 @@ const DETAILS = {
 │       ├── llm.py          #   模型池、OpenAI 兼容接口、JSON 解析、提示词渲染
 │       ├── agent.py        #   codex / opencode 子进程与事件解析
 │       └── lang.py         #   语言切片器（Java）
-├── topics/concurrency/     # 内置主题：topic.yaml、l1.yaml、l2.yaml、l2_scan.md、l3_judge.md
+├── topics/                # 内置主题 concurrency、database：topic.yaml、l1.yaml、l2.yaml、l2_scan.md、l3_judge.md
 ├── web/                    # 原生 JS 前端，无构建：每个页面一个模块，lib.js 放公共组件；guide/ 使用说明的截图
 ├── docs/                   # 本设计文档（使用说明页内嵌）、使用说明截图脚本 guide-shots.mjs
 ├── test/                   # pytest：接口、流水线（假模型）、引擎与公共实现单元测试、真实工具
@@ -621,6 +621,15 @@ const DETAILS = {
         ['多线程：线程池', '线程池与异步任务使用错误（异常被吞、ThreadLocal 不清理、公共池阻塞）、线程不安全的静态对象'],
         ['多进程 / 多实例', '多进程文件竞争（TOCTOU、非原子替换）、跨实例丢失更新（无事务 / 乐观锁 / 分布式锁）、子进程使用错误（不读输出就 waitFor）'],
         ['兜底', 'L2-OTHER：规则没覆盖但有并发风险的写法'],
+      ] },
+      { h: '数据库访问主题（database，Java；12 条 L2 规则，暂不检查 MyBatis XML 映射文件）', table: [
+        ['方面', '规则'],
+        ['事务', '事务不生效（同类内部调用、private / final / static、非 Spring Bean）、异常时不回滚（受检异常无 rollbackFor、catch 吞掉）、大事务（事务内远程调用、发消息）、多次写库不在同一事务'],
+        ['一致性', '数据库与消息 / 缓存不一致（提交前发消息、无补偿）、读改写丢失更新（无乐观锁 / FOR UPDATE / 原子更新）'],
+        ['资源与安全', '连接 / Statement / ResultSet 未释放、SQL 注入（拼接 SQL、MyBatis 注解中的 ${}）'],
+        ['性能与结果', '循环里逐条查库或写库、不受限的查询或批量、查询结果处理错误（假设一定有一条、不检查影响行数）'],
+        ['兜底', 'L2-OTHER：其它数据库使用问题'],
+        ['L1', 'spotbugs：SQL 拼接、数据库资源未关闭；semgrep：拼接 SQL、MyBatis ${}、@Transactional 标在非 public 方法、同类内部调用事务方法、受检异常无 rollbackFor、循环里调 Mapper'],
       ] },
       { h: 'L2 规则字段（检查主题表单）', table: [
         ['字段', '说明'],

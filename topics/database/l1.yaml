@@ -1,0 +1,195 @@
+# L1 工具规则。tool 对应 src/engine/tools.py 中的适配器；ref 为工具内的检测器标识，Semgrep 为规则 YAML 全文。
+# category 与 L2 规则对齐，去重时同类别、同方法的结果会合并为一个问题。
+# PMD 的 CloseResource 会报所有 AutoCloseable，与数据库无关的太多，这里不用。
+
+# ---- spotbugs
+- id: SB-SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE
+  tool: spotbugs
+  ref: SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE
+  category: sql-injection
+  title: 拼接的 SQL 交给 Statement 执行
+  severity: high
+- id: SB-SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING
+  tool: spotbugs
+  ref: SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING
+  category: sql-injection
+  title: 用拼接的 SQL 创建 PreparedStatement
+  severity: high
+- id: SB-ODR_OPEN_DATABASE_RESOURCE
+  tool: spotbugs
+  ref: ODR_OPEN_DATABASE_RESOURCE
+  category: db-resource-leak
+  title: 数据库资源未关闭
+  severity: high
+- id: SB-ODR_OPEN_DATABASE_RESOURCE_EXCEPTION_PATH
+  tool: spotbugs
+  ref: ODR_OPEN_DATABASE_RESOURCE_EXCEPTION_PATH
+  category: db-resource-leak
+  title: 异常路径上数据库资源未关闭
+
+# ---- semgrep
+- id: sql-string-concat
+  tool: semgrep
+  category: sql-injection
+  title: 拼接字符串作为 SQL 执行
+  severity: high
+  ref: |
+    rules:
+      - id: sql-string-concat
+        languages: [java]
+        severity: WARNING
+        message: SQL 由字符串拼接而成，拼进去的值如果来自外部输入会导致 SQL 注入；应使用参数占位符
+        metadata:
+          category: sql-injection
+          title: 拼接字符串作为 SQL 执行
+          severity: high
+        patterns:
+          - pattern-either:
+              - pattern: $X.$EXEC("..." + $V, ...)
+              - pattern: $X.$EXEC($V + "...", ...)
+              - pattern: $X.$EXEC(String.format(...), ...)
+              - patterns:
+                  - pattern-inside: |
+                      String $SQL = "..." + $V;
+                      ...
+                  - pattern: $X.$EXEC($SQL, ...)
+          - metavariable-regex:
+              metavariable: $EXEC
+              regex: ^(execute|executeQuery|executeUpdate|executeLargeUpdate|addBatch|prepareStatement|prepareCall|query|queryForList|queryForObject|queryForMap|queryForRowSet|update|batchUpdate|createQuery|createNativeQuery|createSQLQuery)$
+
+- id: mybatis-dollar-param
+  tool: semgrep
+  category: sql-injection
+  title: MyBatis 注解中用 ${} 拼接参数
+  severity: high
+  ref: |
+    rules:
+      - id: mybatis-dollar-param
+        languages: [java]
+        severity: WARNING
+        message: MyBatis 的 ${} 会把参数原样拼进 SQL，参数可控时导致 SQL 注入；应改用 #{}，表名列名需白名单校验
+        metadata:
+          category: sql-injection
+          title: MyBatis 注解中用 ${} 拼接参数
+          severity: high
+        pattern-regex: '@(Select|Update|Insert|Delete)\s*\(\s*\{?\s*"[^)]*\$\{'
+
+- id: transactional-non-public
+  tool: semgrep
+  category: tx-not-effective
+  title: '@Transactional 标在 private / final / static 方法上'
+  severity: high
+  ref: |
+    rules:
+      - id: transactional-non-public
+        languages: [java]
+        severity: WARNING
+        message: Spring 基于代理实现事务，private / final / static 方法上的 @Transactional 不会生效
+        metadata:
+          category: tx-not-effective
+          title: '@Transactional 标在 private / final / static 方法上'
+          severity: high
+        pattern-either:
+          - pattern: |
+              @Transactional(...)
+              private $R $M(...) { ... }
+          - pattern: |
+              @Transactional(...)
+              $MOD final $R $M(...) { ... }
+          - pattern: |
+              @Transactional(...)
+              $MOD static $R $M(...) { ... }
+
+- id: transactional-self-invocation
+  tool: semgrep
+  category: tx-not-effective
+  title: 同一个类内部调用带事务的方法
+  severity: medium
+  ref: |
+    rules:
+      - id: transactional-self-invocation
+        languages: [java]
+        severity: WARNING
+        message: 同一个类里直接调用带 @Transactional 的方法不经过 Spring 代理，被调方法上的事务设置不会生效
+        metadata:
+          category: tx-not-effective
+          title: 同一个类内部调用带事务的方法
+          severity: medium
+        patterns:
+          - pattern-inside: |
+              class $C {
+                ...
+                @Transactional(...)
+                $R $M(...) { ... }
+                ...
+              }
+          - pattern-either:
+              - pattern: $M(...)
+              - pattern: this.$M(...)
+          - pattern-not-inside: |
+              @Transactional(...)
+              $R2 $CALLER(...) { ... }
+
+- id: transactional-checked-no-rollback
+  tool: semgrep
+  category: tx-no-rollback
+  title: 抛受检异常的事务方法没有设置 rollbackFor
+  severity: medium
+  ref: |
+    rules:
+      - id: transactional-checked-no-rollback
+        languages: [java]
+        severity: WARNING
+        message: Spring 事务默认只在 RuntimeException / Error 时回滚；方法声明抛出受检异常却没设置 rollbackFor，抛出时已执行的写操作会被提交
+        metadata:
+          category: tx-no-rollback
+          title: 抛受检异常的事务方法没有设置 rollbackFor
+          severity: medium
+        patterns:
+          - pattern-either:
+              - pattern: |
+                  @Transactional
+                  $R $M(...) throws $E { ... }
+              - pattern: |
+                  @Transactional(...)
+                  $R $M(...) throws $E { ... }
+          - pattern-not: |
+              @Transactional(..., rollbackFor = $X, ...)
+              $R $M(...) throws $E { ... }
+          - pattern-not: |
+              @Transactional(..., rollbackForClassName = $X, ...)
+              $R $M(...) throws $E { ... }
+          - metavariable-regex:
+              metavariable: $E
+              regex: ^(Exception|Throwable|IOException|SQLException|.*CheckedException)$
+
+- id: dao-call-in-loop
+  tool: semgrep
+  category: query-in-loop
+  title: 循环里逐条调用 Mapper / Repository
+  severity: medium
+  ref: |
+    rules:
+      - id: dao-call-in-loop
+        languages: [java]
+        severity: WARNING
+        message: 循环中逐条查询或写库（N+1），数据量大时执行大量 SQL；应改为批量查询或批量写入
+        metadata:
+          category: query-in-loop
+          title: 循环里逐条调用 Mapper / Repository
+          severity: medium
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  for (...) { ... }
+              - pattern-inside: |
+                  while (...) { ... }
+              - pattern-inside: |
+                  $COL.forEach(...)
+          - pattern: $DAO.$Q(...)
+          - metavariable-regex:
+              metavariable: $DAO
+              regex: (?i)^.*(mapper|dao|repository|repo|jdbcTemplate)$
+          - metavariable-regex:
+              metavariable: $Q
+              regex: ^(select|find|get|query|count|exists|insert|update|delete|save|remove).*

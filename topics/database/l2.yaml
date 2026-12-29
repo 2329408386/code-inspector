@@ -1,0 +1,172 @@
+# L2 规则：写进 l2_scan.md 提示词的检查要点。L2 的目标是真实问题不漏，但只看本文件就能排除的不报；
+# 需要跨文件确认的（调用方有没有事务、参数是否可控、数据量多大）交给 L3 复核。
+# ---------------------------------------------------------------- 事务
+- id: L2-TX-NOT-EFFECTIVE
+  name: 事务不生效
+  category: tx-not-effective
+  severity: high
+  description: 写了 @Transactional 但实际没有事务：同一个类里的方法直接调用带事务的方法（绕过代理）；注解标在 private、final、static 方法上；所在类不是 Spring 管理的 Bean（自己 new 出来的）；在事务方法里另开线程或异步执行数据库操作（新线程不在原事务中）
+  positive: |
+    public void importAll(List<Order> list) {
+        for (Order o : list) { saveOne(o); }          // 同类内部调用，saveOne 上的 @Transactional 不生效
+    }
+    @Transactional
+    public void saveOne(Order o) { orderMapper.insert(o); itemMapper.insertAll(o.getItems()); }
+  negative: |
+    @Transactional
+    public void importAll(List<Order> list) { list.forEach(this::saveOne); }   // 外层已有事务，内层不需要单独生效
+  hint: 只有内层事务的传播属性、隔离级别、回滚设置确实需要单独生效时才报；外层方法本身已在事务中的不报
+
+- id: L2-TX-NO-ROLLBACK
+  name: 异常时不回滚
+  category: tx-no-rollback
+  severity: high
+  description: 事务方法出错后数据没有回滚：抛出受检异常（Exception、IOException 等）但 @Transactional 没有设置 rollbackFor；在事务方法内部 catch 异常后只打日志或返回错误码，异常没有再抛出、也没有 setRollbackOnly，前面已经执行的写操作被提交
+  positive: |
+    @Transactional
+    public void transfer(long from, long to, long amount) {
+        try {
+            accountMapper.debit(from, amount);
+            accountMapper.credit(to, amount);           // 这里失败时扣款已经执行
+        } catch (Exception e) {
+            log.error("transfer failed", e);            // 吞掉异常，扣款被提交
+        }
+    }
+  negative: |
+    @Transactional(rollbackFor = Exception.class)
+    public void importFile(Path p) throws IOException { ... }
+
+- id: L2-TX-LONG
+  name: 大事务
+  category: tx-long
+  severity: medium
+  description: 事务内执行与数据库无关的慢操作：调用远程接口 / RPC、HTTP 请求、发送消息、读写大文件、sleep、等待锁或用户交互、循环处理大量数据；事务期间一直占着数据库连接和行锁，并发高时连接池耗尽、锁等待超时
+  positive: |
+    @Transactional
+    public void pay(Order o) {
+        orderMapper.updateStatus(o.getId(), PAYING);
+        PayResult r = payClient.pay(o);                 // 远程调用可能耗时数秒，连接和行锁一直被占用
+        orderMapper.updateStatus(o.getId(), r.ok() ? PAID : FAILED);
+    }
+  negative: |
+    public void pay(Order o) {
+        PayResult r = payClient.pay(o);                 // 远程调用放在事务外
+        orderService.finishPay(o.getId(), r);           // 只有写库的部分开事务
+    }
+
+- id: L2-TX-MISSING
+  name: 多次写库不在同一事务
+  category: tx-missing
+  severity: high
+  description: 一个业务操作里有多次写库（多张表或多条记录），彼此必须同时成功或同时失败，却没有放在同一个事务里；中途出错（异常、超时、进程被杀）时留下一半的数据
+  positive: |
+    public void createOrder(Order o) {                  // 没有事务
+        orderMapper.insert(o);
+        stockMapper.decrease(o.getSkuId(), o.getCount());   // 失败时订单已经存在、库存没扣
+    }
+  negative: |
+    @Transactional(rollbackFor = Exception.class)
+    public void createOrder(Order o) { orderMapper.insert(o); stockMapper.decrease(o.getSkuId(), o.getCount()); }
+  hint: 写操作之间没有业务关联、或失败后会整体重试且幂等的不报
+
+# ---------------------------------------------------------------- 一致性
+- id: L2-SIDE-EFFECT-CONSISTENCY
+  name: 数据库与消息 / 缓存不一致
+  category: side-effect-consistency
+  severity: high
+  description: 写库和发消息、更新或删除缓存、调用外部系统没有一致性保证：在事务提交前发消息（消费方查不到数据，或事务回滚了消息却已发出）；事务提交后发消息失败没有重试或补偿（本地消息表、事务消息）；先删缓存再写库、或在事务内删缓存，并发读把旧值写回缓存
+  positive: |
+    @Transactional
+    public void create(Order o) {
+        orderMapper.insert(o);
+        mq.send("order-created", o.getId());            // 事务还没提交，消费方可能查不到订单；回滚后消息也收不回
+    }
+  negative: |
+    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        public void afterCommit() { mq.send("order-created", id); }
+    });
+
+- id: L2-LOST-UPDATE
+  name: 读改写丢失更新
+  category: lost-update
+  severity: high
+  description: 先查出记录、在内存中修改、再整条写回，没有乐观锁（版本号）、SELECT ... FOR UPDATE 或原子更新语句；并发请求或多实例同时执行时，后写的覆盖先写的；判断余额、库存、状态后再更新，两步之间被别人改过
+  positive: |
+    Account a = accountMapper.selectById(id);
+    a.setBalance(a.getBalance() - amount);
+    accountMapper.updateById(a);                        // 两个请求同时扣款，只扣了一次
+  negative: |
+    UPDATE account SET balance = balance - #{amount} WHERE id = #{id} AND balance >= #{amount}
+
+# ---------------------------------------------------------------- 资源
+- id: L2-RESOURCE-LEAK
+  name: 连接等资源未释放
+  category: db-resource-leak
+  severity: high
+  description: 手动获取的 Connection、Statement、PreparedStatement、ResultSet、SqlSession、EntityManager 没有在 finally 或 try-with-resources 中关闭；异常路径上不关闭；从 DataSource 手动取的连接没有归还；连接池耗尽后所有数据库请求卡住
+  positive: |
+    Connection c = dataSource.getConnection();
+    PreparedStatement ps = c.prepareStatement(sql);
+    ResultSet rs = ps.executeQuery();                   // 抛异常时三个资源都不会关闭
+    ...
+    c.close();
+  negative: |
+    try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) { ... }
+  hint: JdbcTemplate、MyBatis Mapper、Spring Data Repository 由框架管理连接，不要报
+
+# ---------------------------------------------------------------- 安全
+- id: L2-SQL-INJECTION
+  name: SQL 注入
+  category: sql-injection
+  severity: high
+  description: 把外部可控的值（请求参数、用户输入、文件或消息内容）拼接进 SQL 执行：JDBC 的 Statement 执行拼接的字符串；prepareStatement 的 SQL 本身是拼出来的；JdbcTemplate、EntityManager.createQuery / createNativeQuery 传入拼接的 SQL；MyBatis 注解里用 ${} 引用参数
+  positive: |
+    String sql = "SELECT * FROM user WHERE name = '" + name + "'";
+    jdbcTemplate.queryForList(sql);
+  negative: |
+    jdbcTemplate.queryForList("SELECT * FROM user WHERE name = ?", name);
+  hint: 拼接的只是常量、枚举、代码里写死的表名列名、或已经过白名单校验的排序字段时不报；拿不准是否可控的照常报，由复核确认
+
+# ---------------------------------------------------------------- 性能
+- id: L2-QUERY-IN-LOOP
+  name: 循环里逐条查库或写库
+  category: query-in-loop
+  severity: medium
+  description: 在 for / while / forEach / stream 里逐条调用 Mapper、Repository、JdbcTemplate 查询或写入（N+1），数据量大时一次请求执行成百上千条 SQL，响应很慢、占满连接；应改为批量查询（IN）或批量写入
+  positive: |
+    for (Order o : orders) {
+        o.setUser(userMapper.selectById(o.getUserId()));    // 每个订单查一次
+    }
+  negative: |
+    Map<Long, User> users = userMapper.selectByIds(userIds).stream().collect(toMap(User::getId, u -> u));
+  hint: 循环次数有明确的小上限（如固定几个枚举值、分页大小）时不报
+
+- id: L2-UNBOUNDED-QUERY
+  name: 不受限的查询或批量
+  category: unbounded-query
+  severity: medium
+  description: 查询没有条件或分页，把整张表或随时间增长的大量数据一次性加载进内存（selectList(null)、findAll()、不带 LIMIT 的列表查询）；IN 列表、批量插入 / 更新的条数不受限制、没有分批，数据量大时内存溢出、SQL 超长或超时
+  positive: |
+    List<Order> all = orderMapper.selectList(null);     // 订单表持续增长
+    all.forEach(this::check);
+  negative: |
+    orderMapper.selectPage(new Page<>(page, 500), wrapper);
+  hint: 配置表、字典表这类数据量固定且很小的表不报
+
+- id: L2-RESULT-MISUSE
+  name: 查询结果处理错误
+  category: result-misuse
+  severity: medium
+  description: 假设查询一定有且只有一条结果：selectOne / queryForObject / getSingleResult 在查不到或查到多条时抛异常却没有处理；查询结果可能为 null 却直接使用；批量更新、删除后不检查影响行数，以为成功了
+  positive: |
+    User u = jdbcTemplate.queryForObject(sql, mapper, id);   // 查不到时抛 EmptyResultDataAccessException
+  negative: |
+    List<User> list = jdbcTemplate.query(sql, mapper, id);
+    User u = list.isEmpty() ? null : list.get(0);
+
+# ---------------------------------------------------------------- 兜底
+- id: L2-OTHER
+  name: 其它数据库使用问题
+  category: other-database
+  severity: medium
+  description: 上面的规则没有覆盖、但会导致数据错误、丢失、不一致、连接或锁耗尽、请求失败或明显变慢的数据库用法。必须能写出具体的触发条件和实际后果，只是风格、命名、可读性的不报

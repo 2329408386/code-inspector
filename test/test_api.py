@@ -183,6 +183,12 @@ def test_snapshot_parses_builtin(runtime):
         assert category in l1_categories and category in {r.category for r in topic.l2_rules}
     assert "L2-OTHER" in {r.id for r in topic.l2_rules}
 
+    database = snap.topics["database"]
+    l2_categories = {r.category for r in database.l2_rules}
+    assert {r.category for r in database.l1_rules} <= l2_categories           # L1 的类别都有对应的 L2 规则
+    assert "L2-OTHER" in {r.id for r in database.l2_rules} and "table" in database.attrs
+    assert "{{ output_format }}" in database.prompts.l2_scan and "c.attrs.get('table')" in database.prompts.l3_judge
+
 
 def test_config_file_generated_from_example(tmp_path):
     path = tmp_path / "config.json"

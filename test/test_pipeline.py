@@ -576,6 +576,41 @@ def test_candidates_export_stats_endpoints(client, git_repo):
     assert res["diff"]["l2_rules"]["unchanged"] == [exported["l2_rules"][0]["id"]] and not res["errors"]
 
 
+def test_database_topic(client, git_repo):
+    """数据库主题：预筛只送访问数据库的文件，规则和 attrs.table 进入 L2 / L3 提示词。"""
+    admin = login(client)
+    runtime = client.app.state.runtime
+    (git_repo / "order" / "AccountService.java").write_text(
+        "package order;\n\n@Service\npublic class AccountService {\n    private AccountMapper accountMapper;\n\n"
+        "    @Transactional\n    public void transfer(long from, long to, long amount) {\n        try {\n"
+        "            accountMapper.debit(from, amount);\n            accountMapper.credit(to, amount);\n"
+        "        } catch (Exception e) {\n            log.error(\"failed\", e);\n        }\n    }\n}\n",
+        encoding="utf-8")
+    _commit(git_repo, "account")
+    prompts = []
+
+    def chat(route, gateway, prompt, **_):
+        prompts.append(prompt)
+        return Reply(json.dumps({"findings": [
+            {"rule_id": "L2-TX-NO-ROLLBACK", "line": 12, "title": "异常被吞掉不回滚",
+             "reason": "credit 失败时扣款已提交", "attrs": {"table": "AccountMapper.debit"}}]}))
+
+    agent = FakeAgent(scenario="转账时 credit 抛异常被 catch 吞掉，debit 已执行并随事务提交，钱扣了没到账")
+    setup_stages(runtime, chat, agent)
+    configure(client, admin, git_repo)
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "topics": ["database"],
+                                                         "l2_passes": 1, "l2_style": "rules", "layers": "l2"})
+    assert res.status_code == 200, res.text
+    runtime.execute(res.json()["id"])
+    detail = client.get(f"/api/tasks/{res.json()['id']}", headers=admin).json()
+    assert detail["task"]["status"] == "success", detail
+    assert len(prompts) == 1 and "AccountService.java" in prompts[0] and "OrderCache.java" not in prompts[0]
+    assert "L2-TX-NO-ROLLBACK" in prompts[0] and "L2-CHECK-THEN-ACT" not in prompts[0]
+    assert "涉及：AccountMapper.debit" in agent.prompts[0]
+    [issue] = client.get(f"/api/tasks/{res.json()['id']}/issues", headers=admin).json()
+    assert issue["topic"] == "database" and issue["category"] == "tx-no-rollback" and issue["level"] == "C2"
+
+
 def test_l2_free_style(client, git_repo):
     """极简模式：不给规则，模型从主题类别中选 category；规则 id 记为 L2-FREE:类别。"""
     admin = login(client)
