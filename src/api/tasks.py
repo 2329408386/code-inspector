@@ -42,6 +42,7 @@ class TaskCreate(BaseModel):
     dependencies: list[dict[str, str]] = Field(default_factory=list, exclude=True)   # 补全后填入，不接受外部传入
     layers: Layers = "auto"
     l2_style: L2Style = "free"     # free 极简（不给规则，实测一致性和检出都最好）/ rules 按规则
+    l2_styles: dict[str, L2Style] = Field(default_factory=dict)   # 检查主题 → L2 模式；没填的主题用 l2_style
     l2_passes: int = Field(default=2, ge=1, le=5)    # L2 扫描次数，取合集；多一次多一倍 L2 调用
     l3_batch: int = Field(default=4, ge=1, le=8)     # L3 每次会话最多判别几个问题
     name: str = Field(default="", max_length=100)    # 任务名称；留空自动生成
@@ -97,20 +98,23 @@ def resolve_request(body: TaskCreate, runtime: Runtime) -> tuple[TaskCreate, int
         usable = {r.name for r in snapshot.routes(layer)}
         if unknown := [n for n in names if n not in usable]:
             raise HTTPException(422, f"{layer.upper()} 不能使用这些模型（不存在或未用于该层）：{', '.join(unknown)}")
+    styles = {name: body.l2_styles.get(name, body.l2_style) for name in body.topics}
     rules = pinned.rules(body.topics)
     for layer, title in (("l1", "L1"), ("l2", "L2")):
-        if layer == "l2" and body.l2_style == "free":       # 极简模式不需要 L2 规则
-            continue
-        if body.layers in (layer, "both") and not any(getattr(r, layer) for r in rules):
+        # 极简模式不需要 L2 规则
+        usable = [r for r in rules if getattr(r, layer) or layer == "l2" and styles[r.topic.name] == "free"]
+        if body.layers in (layer, "both") and not usable:
             raise HTTPException(422, f"所选检查主题（及版本）没有启用的 {title} 规则，不能选择跑 {title}")
     models = {layer: names for layer, names in body.models.items() if names}
-    return body.model_copy(update={"topic_revisions": pins, "models": models}), snapshot.revision
+    update = {"topic_revisions": pins, "models": models, "l2_styles": styles}
+    return body.model_copy(update=update), snapshot.revision
 
 
 def task_options(body: TaskCreate) -> dict:
     """新建任务（扫描、评测）时从请求带过去的选项。"""
     return {"layers": body.layers, "topic_revisions": body.topic_revisions, "slicing": body.slicing,
-            "l2_style": body.l2_style, "l2_passes": body.l2_passes, "l3_batch": body.l3_batch, "models": body.models}
+            "l2_style": body.l2_style, "l2_styles": body.l2_styles, "l2_passes": body.l2_passes,
+            "l3_batch": body.l3_batch, "models": body.models}
 
 
 def task_name(body: TaskCreate, kind_title: str) -> str:
@@ -183,15 +187,15 @@ def estimate_task(body: TaskCreate, _: CurrentUser, runtime: RuntimeDep) -> dict
     except git.GitError as exc:
         return {"available": False, "reason": f"读取代码失败：{exc}"}
     rules = snapshot.rules(body.topics)
-    free = body.l2_style == "free"
-    has = {"l1": any(r.l1 for r in rules), "l2": free or any(r.l2 for r in rules)}
+    styles = {r.topic.name: body.l2_styles.get(r.topic.name, body.l2_style) for r in rules}
+    has = {"l1": any(r.l1 for r in rules), "l2": any(r.l2 or styles[r.topic.name] == "free" for r in rules)}
     run = {layer: has[layer] and body.layers in ("auto", "both", layer) for layer in ("l1", "l2")}
     chosen = {layer: [r for r in snapshot.routes(layer) if not body.models.get(layer) or r.name in body.models[layer]]
               for layer in ("l2", "l3")}
     start = body.scheduled_at if body.scheduled_at and body.scheduled_at.timestamp() > time.time() else None
     capacity = {layer: sum(r.capacity(start) for r in routes) or 1 for layer, routes in chosen.items()}
     lines = {path: line_count(text) for path, text in texts.items()}
-    return estimate(lines, body.slicing, run_l1=run["l1"], l2=l2_groups(texts, rules, free) if run["l2"] else [],
+    return estimate(lines, body.slicing, run_l1=run["l1"], l2=l2_groups(texts, rules, styles) if run["l2"] else [],
                     l2_passes=body.l2_passes, l3_batch=body.l3_batch, capacity=capacity, history=history(runtime))
 
 
@@ -201,7 +205,9 @@ def get_task(task_id: str, _: CurrentUser, runtime: RuntimeDep) -> dict:
     if task is None:
         raise HTTPException(404, "任务不存在")
     repo = runtime.configs.snapshot(task.config_revision).repos.get(task.repo)
-    stats = evaluation.funnel(runtime.findings.issues(task_id), runtime.findings.candidate_counts([task_id]))
+    findings = runtime.findings
+    stats = evaluation.funnel(findings.issues(task_id), findings.candidate_counts([task_id]),
+                              findings.topic_candidate_counts([task_id]))
     return {"task": task, "events": runtime.tasks.events(task_id), "stats": stats,
             "calls": runtime.findings.call_stats([task_id]), "browse_url": repo.browse_url if repo else "",
             "progress": runtime.progress.get(task_id)}

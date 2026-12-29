@@ -43,7 +43,25 @@ export function funnelCard(s, bare = false) {
       by.l1_only + by.l2_only + by.both
         ? `；人工确认的问题中，只有 L1 发现 ${by.l1_only} 个，只有 L2 发现 ${by.l2_only} 个，两者都发现 ${by.both} 个` : ''),
   ];
+  if ((s.topics || []).length > 1) content.push(topicTable(s.topics));
   return bare ? h('div', {}, content) : h('div', { class: 'card' }, content);
+}
+
+// 多个检查主题时：各主题的发现、L3 拦截与有效，以及与其它主题报在同一位置被合并后最终的问题数
+function topicTable(topics) {
+  const sum = (key) => topics.reduce((n, t) => n + t[key], 0);
+  return h('div', { class: 'topic-stats' }, table([
+    ['检查主题', (t) => t.topic],
+    ['发现（L1 + L2）', (t) => t.candidates],
+    ['去重后', (t) => t.issues],
+    ['L3 拦截', (t) => t.intercepted],
+    ['L3 有效', (t) => t.valid],
+    ['与其它主题重复', (t) => (t.merged ? `合并 ${t.merged}` : '-')],
+    ['最终', (t) => h('b', {}, t.final)],
+    ['等级', (t) => h('span', { class: 'small muted' }, ['C1', 'C2', 'C3', 'C4'].map((lv) => `${lv} ${t[lv]}`).join(' · '))],
+  ], [...topics, { topic: h('b', {}, '合计'), candidates: sum('candidates'), issues: sum('issues'),
+    intercepted: sum('intercepted'), valid: sum('valid'), merged: sum('merged'), final: sum('final'),
+    C1: sum('C1'), C2: sum('C2'), C3: sum('C3'), C4: sum('C4') }]));
 }
 
 // ---------------------------------------------------------------- 任务详情
@@ -116,6 +134,8 @@ const IMPACT = { fatal: '影响致命', serious: '影响严重', minor: '影响�
 function issueCard(issue, link, onReviewed) {
   const original = issue.original || {};
   const duplicates = issue.duplicates || [];
+  const across = duplicates.filter((d) => d.topic && d.topic !== issue.topic);    // 其它主题报在同一位置的
+  const same = duplicates.filter((d) => !across.includes(d));
   const level = ['C1', 'C2', 'C3', 'C4'].includes(issue.group) ? issue.group : '';
   return h('div', { class: `issue${level ? ' lv-' + level : ''}` },
     h('div', { class: 'issue-head' },
@@ -138,8 +158,10 @@ function issueCard(issue, link, onReviewed) {
       h('span', { class: 'muted' }, issue.sources.join(' + ')),
       h('span', { class: 'muted' }, issue.rule_ids.join(', '))),
     issue.reason && h('div', { class: 'issue-reason' }, issue.reason),
-    duplicates.length > 0 && h('div', { class: 'duplicates' }, '同一根因，也出现在：',
-      duplicates.map((d) => h('span', {}, link(d.file, d.line), d.method ? `${d.method} ` : ''))),
+    same.length > 0 && h('div', { class: 'duplicates' }, '同一根因，也出现在：',
+      same.map((d) => h('span', {}, link(d.file, d.line), d.method ? `${d.method} ` : ''))),
+    across.length > 0 && h('div', { class: 'duplicates' }, '其它主题也报了这里（已合并）：',
+      across.map((d) => h('span', {}, `${d.topic} ${d.level || ''} `, link(d.file, d.line), `${d.title} `))),
     original.title && h('details', { class: 'evidence' }, h('summary', {}, '原始报告（L1 / L2）'),
       h('div', { class: 'small' }, h('b', {}, original.title)), h('div', { class: 'small muted' }, original.reason)),
     issue.verdict && l3Block(issue, link));
@@ -196,7 +218,10 @@ function infoCard(task) {
     item('检查主题', task.topics.join('、')),
     item('扫描范围', h('span', { class: 'small' }, scope.filter(Boolean).join('；'))),
     item('检视层', Object.fromEntries(LAYERS)[task.layers] || task.layers),
-    item('L2 模式', (L2_STYLES.find(([v]) => v === task.l2_style) || L2_STYLES[1])[1]),
+    item('L2 模式', task.topics.map((t) => {
+      const style = (task.l2_styles || {})[t] || task.l2_style;
+      return `${t}：${(L2_STYLES.find(([v]) => v === style) || L2_STYLES[1])[1].replace('（推荐）', '')}`;
+    }).join('；')),
     item('L2 切片', (() => {
       const [, title, limit] = SLICINGS.find(([v]) => v === task.slicing?.strategy) || SLICINGS[0];
       return limit ? `${title}（每片 ≤ ${task.slicing.max_lines || limit} 行）` : title;

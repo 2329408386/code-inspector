@@ -53,9 +53,26 @@ def rates(issues: list[dict]) -> dict:
     return result
 
 
-def funnel(issues: list[dict], candidates: dict[str, dict[str, int]]) -> dict:
+def by_topic(issues: list[dict], candidates: dict[str, int]) -> list[dict]:
+    """按检查主题统计：发现（L1 + L2 候选）、去重后、L3 拦截、L3 有效、与其它主题重复被合并的、最终的问题数。
+    最终 = 有效 - 合并；被合并的问题记在保留下来的那个问题的 duplicates 中（带 topic）。"""
+    new = [i for i in issues if i["group"] not in NOT_REPORTED]
+    merged = Counter(d["topic"] for i in new for d in i.get("duplicates") or []
+                     if d.get("topic") and d["topic"] != i.get("topic"))
+    stats = []
+    for topic in sorted(set(candidates) | {i.get("topic", "") for i in issues} - {""}):
+        mine = [i for i in new if i.get("topic") == topic]
+        final = sum(i["group"] in LEVELS for i in mine)
+        stats.append({"topic": topic, "candidates": candidates.get(topic, 0), "issues": len(mine) + merged[topic],
+                      "intercepted": sum(i["group"] == "intercepted" for i in mine),
+                      "valid": final + merged[topic], "merged": merged[topic], "final": final,
+                      **{lv: sum(i["group"] == lv for i in mine) for lv in LEVELS}})
+    return stats
+
+
+def funnel(issues: list[dict], candidates: dict[str, dict[str, int]], topics: dict[str, int] | None = None) -> dict:
     """一组问题的阶段漏斗。issues 来自 FindingStore.issues（带 group、audit、人工结论），
-    candidates 来自 FindingStore.candidate_counts。"""
+    candidates 来自 FindingStore.candidate_counts，topics 为各主题候选数（FindingStore.topic_candidate_counts）。"""
     new = [i for i in issues if i["group"] not in NOT_REPORTED]
     origins = Counter(_origin(i) for i in new)
     groups = {g: [i for i in new if i["group"] == g] for g in (*LEVELS, "intercepted")}
@@ -81,6 +98,7 @@ def funnel(issues: list[dict], candidates: dict[str, dict[str, int]]) -> dict:
         "rates": rates(issues),
         # 人工确认的真问题由哪一层发现：衡量 L1、L2 各自的有效贡献
         "confirmed_by": {k: sum(_origin(i) == k for i in confirmed) for k in ("l1_only", "l2_only", "both")},
+        "topics": by_topic(issues, topics or {}),
     }
 
 

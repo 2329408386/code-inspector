@@ -32,6 +32,7 @@ LOGGER = logging.getLogger(__name__)
 
 DEFAULT_LEVEL = "C3"           # 有效但没给等级时
 WEAK_LEVEL = "C4"              # 证据不足（说不清触发场景、拿不出代码位置，或旧格式的“存疑”）
+CROSS_TOPIC_LINES = 3          # 不同主题的有效问题在同一文件、行号相差不超过这么多时视为同一问题，合并
 RANK = {"valid": 0, "uncertain": 1, "invalid": 2, None: 3}   # 合并同一根因时取最严重的结论，同为有效取更高的等级
 
 # 结论的 JSON 格式
@@ -165,9 +166,9 @@ class L3Stage(Stage):
             indexed = error is None
             notes.append(f"codegraph 索引失败：{error}" if error else "已建 codegraph 索引")
 
-        by_file: dict[str, list[Issue]] = {}
+        by_file: dict[tuple[str, str], list[Issue]] = {}        # 同一文件、同一主题的放一批（用该主题的提示词）
         for issue in todo:
-            by_file.setdefault(issue.file, []).append(issue)
+            by_file.setdefault((issue.file, issue.topic), []).append(issue)
         size = max(1, ctx.task.l3_batch)
         batches = [items[i:i + size] for items in by_file.values() for i in range(0, len(items), size)]
         same_as: dict[str, str] = {}           # 各批次认定的同一根因：指纹 → 同根因的另一个指纹
@@ -186,13 +187,16 @@ class L3Stage(Stage):
         merged = merge_same_cause(ctx.issues, same_as)
         todo = [i for i in ctx.issues if i.reported]
         overridden = apply_level_rules(todo, ctx.config.topics)
+        across = merge_across_topics(ctx.issues)
+        todo = [i for i in ctx.issues if i.reported]
         counts = Counter(i.level for i in todo if i.verdict == "valid")
         levels = "、".join(f"{lv} {counts[lv]}" for lv in LEVELS if counts[lv])
         intercepted = sum(i.verdict == "invalid" for i in todo)
         notes.insert(0, f"{len(batches)} 次会话，判别 {judged} 个问题"
                         + (f"，其中 {merged} 个与其它问题同一根因、已合并" if merged else "")
                         + f"：有效 {levels or 0}，拦截 {intercepted}"
-                        + (f"；分级规则调整了 {overridden} 个问题的等级" if overridden else ""))
+                        + (f"；分级规则调整了 {overridden} 个问题的等级" if overridden else "")
+                        + (f"；{across} 个与其它主题报在同一位置、已合并" if across else ""))
         return "；".join(notes)
 
     def _judge_batch(self, ctx: Context, name: str, issues: list[Issue], indexed: bool,
@@ -293,10 +297,36 @@ def merge_same_cause(issues: list[Issue], same_as: dict[str, str]) -> int:
         for other in members:
             if other is keep:
                 continue
-            keep.duplicates.append({"fingerprint": other.fingerprint, "file": other.file, "line": other.line,
-                                    "method": other.method, "title": other.title})
-            keep.rule_ids = sorted(set(keep.rule_ids) | set(other.rule_ids))
-            keep.sources = sorted(set(keep.sources) | set(other.sources))
+            _absorb(keep, other)
             issues.remove(other)
             merged += 1
+    return merged
+
+
+def _absorb(keep: Issue, other: Issue) -> None:
+    """other 并入 keep：记入 duplicates（连同 other 已合并的），规则和来源取并集。"""
+    keep.duplicates += [{"fingerprint": other.fingerprint, "topic": other.topic, "file": other.file,
+                         "line": other.line, "method": other.method, "title": other.title, "level": other.level},
+                        *other.duplicates]
+    keep.rule_ids = sorted(set(keep.rule_ids) | set(other.rule_ids))
+    keep.sources = sorted(set(keep.sources) | set(other.sources))
+
+
+def merge_across_topics(issues: list[Issue]) -> int:
+    """多个主题各自经 L3 判为有效、报在同一位置（同一文件，行号相差不超过 CROSS_TOPIC_LINES）的问题合并成一个：
+    保留等级最高的（同级取主题名靠前的），其余记入 duplicates 并移出问题列表。issues 原地修改；返回合并掉的问题数。"""
+    def rank(i: Issue) -> tuple:
+        return LEVELS.index(i.level) if i.level in LEVELS else len(LEVELS), i.topic, i.fingerprint
+
+    kept: list[Issue] = []
+    merged = 0
+    for issue in sorted((i for i in issues if i.reported and i.verdict == "valid"), key=rank):
+        keep = next((k for k in kept if k.file == issue.file and k.topic != issue.topic
+                     and abs(k.line - issue.line) <= CROSS_TOPIC_LINES), None)
+        if keep is None:
+            kept.append(issue)
+            continue
+        _absorb(keep, issue)
+        issues.remove(issue)
+        merged += 1
     return merged

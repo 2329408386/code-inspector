@@ -113,7 +113,7 @@ def compare(_: CurrentUser, runtime: RuntimeDep, repo: str = "",
     for task in tasks:
         labels = {"slicing": lambda t: [slicing_label(t)], "topic_version": topic_labels,
                   "layers": lambda t: [LAYER_TITLES.get(t.layers, t.layers)],
-                  "l2_style": lambda t: [L2_STYLE_TITLES[t.l2_style]]}[dimension](task)
+                  "l2_style": lambda t: sorted({L2_STYLE_TITLES[t.style(name)] for name in t.topics})}[dimension](task)
         seconds = 0.0
         if task.started_at and task.finished_at:
             elapsed = datetime.fromisoformat(task.finished_at) - datetime.fromisoformat(task.started_at)

@@ -71,7 +71,7 @@ class SliceStage(Stage):
         skipped = 0
         files: list[tuple[str, Language, str, ResolvedRules]] = []
         # 极简模式不需要 L2 规则，所选主题都参与；按规则模式只用有启用 L2 规则的主题
-        topics = ctx.rules() if ctx.task.l2_style == "free" else [r for r in ctx.rules() if r.l2]
+        topics = [r for r in ctx.rules() if ctx.task.style(r.topic.name) == "free" or r.l2]
         for path in ctx.files:
             language = for_file(path)
             if language is None:

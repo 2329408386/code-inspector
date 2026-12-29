@@ -1,6 +1,6 @@
 """L2 LLM 直扫：每个切片调用模型，目标是尽量多发现问题（宁多勿漏，由 L3 拦截）。
 
-两种模式（任务选项 l2_style）：
+两种模式（任务选项，每个检查主题单独选：Task.style(主题)）：
   rules  按规则：主题的 L2 规则（含正例、反例）写进提示词，按规则分组调用
   free   极简：不给规则，只告诉模型主题范围（主题的标题与说明），让它找出所有可能的问题；
          模型从主题的类别中选一个填 category（才能与 L1 去重合并），规则 id 记为 L2-FREE:类别
@@ -158,11 +158,12 @@ class L2Stage(Stage):
             raise StageSkipped("任务选择了只跑 L1")
         if not ctx.slices:
             raise StageSkipped("没有切片")
-        if ctx.task.l2_style == "free":            # 极简：每个切片一次调用，不带规则
-            jobs = [(s, []) for s in ctx.slices]
-        else:
-            jobs = [(s, s.l2_rules[i:i + L2_RULES_PER_CALL]) for s in ctx.slices
-                    for i in range(0, len(s.l2_rules), L2_RULES_PER_CALL)]
+        jobs = []
+        for s in ctx.slices:
+            if ctx.task.style(s.topic) == "free":       # 极简：每个切片一次调用，不带规则
+                jobs.append((s, []))
+            else:
+                jobs += [(s, s.l2_rules[i:i + L2_RULES_PER_CALL]) for i in range(0, len(s.l2_rules), L2_RULES_PER_CALL)]
         passes = max(1, ctx.task.l2_passes)
         breakdown = describe_calls(len(ctx.slices), len(jobs), passes)
         jobs = jobs * passes           # 扫 N 次：同样的调用独立做 N 遍，结果取合集（去重阶段合并同一问题）
@@ -189,7 +190,7 @@ class L2Stage(Stage):
         topic = ctx.config.topics[piece.topic]
         files = set(piece.files or [piece.file])
         hints = [c for c in ctx.candidates if c.layer == "l1" and c.file in files and c.topic == piece.topic]
-        free = ctx.task.l2_style == "free"
+        free = ctx.task.style(piece.topic) == "free"
         multi = bool(piece.files)
         prompt = render(
             (topic.prompts.l2_free or FREE_PROMPT) if free else topic.prompts.l2_scan, topic_title=topic.title,

@@ -20,7 +20,7 @@ from src.engine.evaluation import (
     rule_stats,
 )
 from src.engine.l2_scan import describe_calls, finding_file, output_format
-from src.engine.l3_judge import apply_level_rules, merge_same_cause, parse_verdicts
+from src.engine.l3_judge import apply_level_rules, merge_across_topics, merge_same_cause, parse_verdicts
 from src.engine.prepare import in_scope
 from src.engine.slicing import SliceStage, method_groups, numbered, numbered_lines
 from src.engine.tools import PathResolver, SarifResult, describe_spotbugs, parse_sarif
@@ -261,9 +261,26 @@ def test_merge_same_cause():
     assert [i.fingerprint for i in issues] == ["a", "c"]                   # 保留指纹最小的
     keep = issues[0]
     assert (keep.verdict, keep.level) == ("valid", "C1")                     # 结论取最严重的
-    assert keep.duplicates == [{"fingerprint": "b", "file": "A.java", "line": 5, "method": "mb", "title": "b"}]
+    assert keep.duplicates == [{"fingerprint": "b", "topic": "t", "file": "A.java", "line": 5, "method": "mb",
+                                "title": "b", "level": "C1"}]
     assert keep.rule_ids == ["Ra", "Rb"] and keep.sources == ["l2:a", "l2:b"]
     assert merge_same_cause(issues, {}) == 0
+
+
+def test_merge_across_topics():
+    """不同主题、同一文件、行号相差不超过 3 的有效问题合并，保留等级高的；同主题、拦截的、离得远的不合并。"""
+    def issue(fp, topic, level, line, verdict="valid", file="A.java"):
+        return Issue(fingerprint=fp, topic=topic, category="c", file=file, line=line, title=fp,
+                     rule_ids=[f"R{fp}"], sources=["l2:llm"], verdict=verdict, level=level)
+
+    issues = [issue("a", "concurrency", "C3", 10), issue("b", "database", "C2", 12),
+              issue("c", "database", "C1", 30), issue("d", "concurrency", "C2", 11, verdict="invalid"),
+              issue("e", "concurrency", "C3", 13, file="B.java"), issue("f", "database", "C3", 9)]
+    assert merge_across_topics(issues) == 1
+    assert sorted(i.fingerprint for i in issues) == ["b", "c", "d", "e", "f"]   # a 并入了等级更高的 b
+    keep = next(i for i in issues if i.fingerprint == "b")
+    assert [(d["fingerprint"], d["topic"]) for d in keep.duplicates] == [("a", "concurrency")]
+    assert keep.rule_ids == ["Ra", "Rb"] and merge_across_topics(issues) == 0
 
 
 def test_progress_counter():
@@ -433,9 +450,9 @@ def test_l2_groups_follow_slicing_rules():
                   l2_rules=[{"id": f"R{i}", "name": "r", "description": "d"} for i in range(25)])
     rules = [ResolvedRules(topic, [], topic.l2_rules)]
     texts = {"A.java": "synchronized\nx\n", "B.java": "plain", "C.py": "synchronized", "D.java": " "}
-    assert l2_groups(texts, rules, free=False) == [({"A.java": 2}, 2)]
-    assert l2_groups(texts, rules, free=True) == [({"A.java": 2}, 1)]
-    assert l2_groups(texts, [ResolvedRules(topic, [], [])], free=False) == []
+    assert l2_groups(texts, rules, {"t": "rules"}) == [({"A.java": 2}, 2)]
+    assert l2_groups(texts, rules, {"t": "free"}) == [({"A.java": 2}, 1)]
+    assert l2_groups(texts, [ResolvedRules(topic, [], [])], {"t": "rules"}) == []
     assert describe_calls(369, 738, 2) == "369 片 × 2 批规则（每批最多 20 条） × 扫 2 次 = 1476 次调用"
     assert describe_calls(10, 10, 1) == "10 次调用" and describe_calls(10, 10, 2) == "10 片 × 扫 2 次 = 20 次调用"
 

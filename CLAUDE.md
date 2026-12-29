@@ -65,9 +65,11 @@ L3 Agent 判别有效性，人工最终判断，训练面用重复执行看一�
 - L3 为每个问题改写中文标题和说明（原文存 `original`）；有效的只判断触发难度（`likelihood`）和影响（`impact`），
   等级由 `topic.grade` 按矩阵算出 C1–C4（缺触发场景 / 证据的为 C4），主题的 `levels` 只是说明文字，
   再由主题的 `level_rules`（类别、规则 id、关键字、路径；字段间 AND、字段内 OR）覆盖，命中的记在 `level_rule`；
-  同一批中认定为同一根因的合并（`duplicates`）。
+  同一批中认定为同一根因的合并（`duplicates`）。L3 按“文件 + 主题”分批（各用自己主题的提示词）；判完后，不同主题
+  报在同一位置（同一文件、行号相差 ≤ `CROSS_TOPIC_LINES`）的有效问题合并（`merge_across_topics`，保留等级高的，
+  其余记入 `duplicates` 并带 topic）。任务统计 `stats.topics` 按主题给出发现、L3 拦截、有效、被合并、最终问题数。
 - 任务选项：检视层 `layers`（auto 按主题有没有对应规则 / both / l1 / l2，不跑的阶段记为跳过）、主题版本 `topic_revisions`、
-  L2 模式 `l2_style`（free 极简：不给规则，模型从主题类别中选 category，规则 id 记为 L2-FREE:类别；rules 按规则。
+  L2 模式按主题选（`l2_styles`，没有的主题用 `l2_style`，取值用 `Task.style(主题)`；free 极简：不给规则，模型从主题类别中选 category，规则 id 记为 L2-FREE:类别；rules 按规则。
   实测极简的一致性和检出都最好，表单和接口都默认极简；老任务迁移为 rules）、L2 切片 `slicing`（file 整文件 / split 大文件拆分 / methods 按方法组 / merge 小文件合并，拆分的片带类的骨架和原行号，
   合并的片由模型在输出中标出 file）、L2 扫描次数 `l2_passes`（1–5，接口默认 2；同样的调用独立做 N 遍，结果在去重阶段按指纹合并，即取合集）、
   L3 每批问题数 `l3_batch`（1–8，接口默认 4；老任务 8）、

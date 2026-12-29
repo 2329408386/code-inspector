@@ -292,7 +292,8 @@ def _marks(values: Sized) -> str:
 
 # tasks 表与 Task 的对应：列名不同的字段、以 JSON 文本存储的字段；其余字段与列同名
 _TASK_RENAMED = {"include": "include_paths", "exclude": "exclude_paths"}
-_TASK_JSON = ("include", "exclude", "topics", "dependencies", "topic_revisions", "slicing", "scope", "models")
+_TASK_JSON = ("include", "exclude", "topics", "dependencies", "topic_revisions", "slicing", "scope", "models",
+              "l2_styles")
 
 
 _QUEUED = "status = 'pending' AND (scheduled_at IS NULL OR scheduled_at <= ?)"     # 排队中（已到开始时间）
@@ -657,6 +658,13 @@ class FindingStore:
         for layer, source, count in rows:
             result.setdefault(layer, {})[source] = count
         return result
+
+    def topic_candidate_counts(self, task_ids: list[str]) -> dict[str, int]:
+        """各检查主题的 L1 + L2 候选数。"""
+        with self.db.connect() as conn:
+            rows = conn.execute(f"SELECT topic, COUNT(*) FROM candidates WHERE task_id IN ({_marks(task_ids)}) "
+                                "GROUP BY topic", task_ids).fetchall()
+        return dict(rows)
 
     def issue_location(self, task_id: str, fingerprint: str) -> tuple[str, str, int] | None:
         """任务中某个问题的 (代码仓, 文件, 行号)；不存在时为 None。"""

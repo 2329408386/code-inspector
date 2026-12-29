@@ -36,7 +36,7 @@ class FakeChat:
 
 
 class FakeAgent:
-    """第一次输出非法内容，第二次给出结论。"""
+    """每批第一次输出非法内容，带着重试提示的第二次给出结论（多批并行时也确定）。"""
 
     def __init__(self, verdict="valid", scenario="两个请求线程同时调用 get，都未命中后各自 put，后写覆盖先写"):
         self.verdict = verdict
@@ -46,7 +46,7 @@ class FakeAgent:
     def __call__(self, route, gateway, prompt, *, workdir, **_):
         self.prompts.append(prompt)
         assert (workdir / "order" / "OrderCache.java").exists()
-        if len(self.prompts) % 2 == 1:
+        if "上一次输出不是合法的 JSON" not in prompt:
             return Reply("我看完了，没有 JSON", 10, 1)
         fingerprints = re.findall(r"\[([0-9a-f]{16})\]", prompt)
         return Reply(json.dumps({"verdicts": [
@@ -577,7 +577,7 @@ def test_candidates_export_stats_endpoints(client, git_repo):
 
 
 def test_database_topic(client, git_repo):
-    """数据库主题：预筛只送访问数据库的文件，规则和 attrs.table 进入 L2 / L3 提示词。"""
+    """两个主题各选 L2 模式；数据库主题预筛只送访问数据库的文件；L3 按主题分批；同一位置的有效问题跨主题合并。"""
     admin = login(client)
     runtime = client.app.state.runtime
     (git_repo / "order" / "AccountService.java").write_text(
@@ -591,24 +591,41 @@ def test_database_topic(client, git_repo):
 
     def chat(route, gateway, prompt, **_):
         prompts.append(prompt)
-        return Reply(json.dumps({"findings": [
-            {"rule_id": "L2-TX-NO-ROLLBACK", "line": 12, "title": "异常被吞掉不回滚",
-             "reason": "credit 失败时扣款已提交", "attrs": {"table": "AccountMapper.debit"}}]}))
+        if "L2-TX-NO-ROLLBACK" in prompt:                 # 数据库主题：按规则
+            return Reply(json.dumps({"findings": [
+                {"rule_id": "L2-TX-NO-ROLLBACK", "line": 12, "title": "异常被吞掉不回滚",
+                 "reason": "credit 失败时扣款已提交", "attrs": {"table": "AccountMapper.debit"}}]}))
+        if "AccountService.java" in prompt:                # 并发主题：极简，报在相邻的行
+            return Reply(json.dumps({"findings": [
+                {"category": "lost-update", "line": 10, "title": "扣款丢失更新", "reason": "并发转账"}]}))
+        return Reply('{"findings": []}')
 
     agent = FakeAgent(scenario="转账时 credit 抛异常被 catch 吞掉，debit 已执行并随事务提交，钱扣了没到账")
     setup_stages(runtime, chat, agent)
     configure(client, admin, git_repo)
-    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "topics": ["database"],
-                                                         "l2_passes": 1, "l2_style": "rules", "layers": "l2"})
+    body = {"repo": "demo", "include": ["order/"], "topics": ["concurrency", "database"], "l2_passes": 1,
+            "l2_styles": {"concurrency": "free", "database": "rules"}, "layers": "l2"}
+    res = client.post("/api/tasks", headers=admin, json=body)
     assert res.status_code == 200, res.text
+    assert res.json()["l2_styles"] == {"concurrency": "free", "database": "rules"}
     runtime.execute(res.json()["id"])
     detail = client.get(f"/api/tasks/{res.json()['id']}", headers=admin).json()
     assert detail["task"]["status"] == "success", detail
-    assert len(prompts) == 1 and "AccountService.java" in prompts[0] and "OrderCache.java" not in prompts[0]
-    assert "L2-TX-NO-ROLLBACK" in prompts[0] and "L2-CHECK-THEN-ACT" not in prompts[0]
-    assert "涉及：AccountMapper.debit" in agent.prompts[0]
+    database = [p for p in prompts if "L2-TX-NO-ROLLBACK" in p]
+    assert len(database) == 1 and "AccountService.java" in database[0] and "OrderCache.java" not in database[0]
+    assert not any("L2-CHECK-THEN-ACT" in p for p in prompts)               # 并发主题是极简模式，不带规则
+    # L3 按文件 + 主题分批，各用自己主题的提示词
+    judged = [p for p in agent.prompts if "上一次输出" not in p]
+    assert sorted("数据库访问" in p for p in judged) == [False, True]
+    assert any("涉及：AccountMapper.debit" in p and "多线程与多进程" not in p for p in judged)
+    # 两个主题报在相邻的行、都有效：合并成一个，保留主题名靠前的
     [issue] = client.get(f"/api/tasks/{res.json()['id']}/issues", headers=admin).json()
-    assert issue["topic"] == "database" and issue["category"] == "tx-no-rollback" and issue["level"] == "C2"
+    assert issue["topic"] == "concurrency" and issue["level"] == "C2"
+    assert [(d["topic"], d["line"]) for d in issue["duplicates"]] == [("database", 12)]
+    assert "1 个与其它主题报在同一位置、已合并" in {e["stage"]: e for e in detail["events"]}["l3"]["message"]
+    topics = {t["topic"]: t for t in detail["stats"]["topics"]}
+    assert (topics["database"]["valid"], topics["database"]["merged"], topics["database"]["final"]) == (1, 1, 0)
+    assert (topics["concurrency"]["candidates"], topics["concurrency"]["final"]) == (1, 1)
 
 
 def test_l2_free_style(client, git_repo):

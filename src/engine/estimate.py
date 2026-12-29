@@ -88,10 +88,10 @@ def line_count(text: str) -> int:
 L2Group = tuple[dict[str, int], int]     # (文件 → 行数, 每片调用几次)
 
 
-def l2_groups(texts: dict[str, str], rules: list[ResolvedRules], free: bool) -> list[L2Group]:
-    """和切片阶段一样挑出 L2 要扫的文件，按（主题, 语言）分组。极简模式每片调用 1 次；
+def l2_groups(texts: dict[str, str], rules: list[ResolvedRules], styles: dict[str, str]) -> list[L2Group]:
+    """和切片阶段一样挑出 L2 要扫的文件，按（主题, 语言）分组；styles 为主题 → L2 模式。极简模式每片调用 1 次；
     按规则模式只看有 L2 规则的主题，每片的调用次数 = 该语言的规则数 ÷ 每次最多带的条数（向上取整）。"""
-    topics = rules if free else [r for r in rules if r.l2]
+    topics = [r for r in rules if styles.get(r.topic.name) == "free" or r.l2]
     groups: dict[tuple[str, str], L2Group] = {}
     for path, text in texts.items():
         language = for_file(path)
@@ -102,6 +102,7 @@ def l2_groups(texts: dict[str, str], rules: list[ResolvedRules], free: bool) -> 
             if language.language not in r.topic.languages or keywords and not any(k in text for k in keywords):
                 continue
             count = sum(language.language in rule.languages for rule in r.l2)
+            free = styles.get(r.topic.name) == "free"
             files, _ = groups.setdefault((r.topic.name, language.language),
                                          ({}, 1 if free else math.ceil(count / L2_RULES_PER_CALL)))
             files[path] = line_count(text)

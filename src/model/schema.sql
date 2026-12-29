@@ -222,3 +222,7 @@ CREATE INDEX idx_reviews_repo ON reviews (repo, fingerprint, id);
 ALTER TABLE tasks ADD COLUMN queue_key REAL NOT NULL DEFAULT 0;
 UPDATE tasks SET queue_key = COALESCE((julianday(COALESCE(scheduled_at, created_at)) - 2440587.5) * 86400, 0)
     + round * 0.001;
+
+-- @migration 016_l2_styles
+-- 每个检查主题单独选 L2 模式（主题 → free / rules）；没有的主题用 l2_style
+ALTER TABLE tasks ADD COLUMN l2_styles TEXT NOT NULL DEFAULT '{}';

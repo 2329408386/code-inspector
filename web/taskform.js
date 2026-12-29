@@ -106,28 +106,31 @@ const fmtDuration = (s) => {
   return s >= 60 ? `${Math.round(s / 60)} 分钟` : `${s} 秒`;
 };
 
-// 检查主题：勾选 + 选版本（默认最新）
+// 检查主题：勾选 + 选 L2 模式（默认极简）+ 选版本（默认最新）
 function topicPicker(topics) {
   const items = topics.map((t) => {
     const box = h('input', { type: 'checkbox' });
+    const style = h('select', { class: 'version', title: 'L2 模式' },
+      L2_STYLES.map(([v, text, desc]) => h('option', { value: v, title: desc }, text.replace('（推荐）', ''))));
     const version = h('select', { class: 'version', title: '主题版本' }, h('option', { value: '' }, '最新版本'));
     const label = (v) => `#${v.revision}${v.note ? ' ' + v.note : ''}`
       + ` · L1 ${v.l1} / L2 ${v.l2} · ${fmtShort(v.created_at)}`;
     api(`/api/configs/topic/${encodeURIComponent(t.name)}/versions`)
       .then((list) => list.slice(1).forEach((v) => version.append(h('option', { value: v.revision }, label(v)))))
       .catch(() => {});
-    const el = h('span', { class: 'topic-pick' }, h('label', { class: 'check' }, box, t.name), version);
-    return { name: t.name, box, version, el };
+    const el = h('span', { class: 'topic-pick' },
+      h('label', { class: 'check', title: t.body.title || '' }, box, t.name), style, version);
+    return { name: t.name, box, style, version, el };
   });
   return {
     el: h('div', { class: 'checks' }, items.map((i) => i.el)),
     set: (names) => items.forEach((i) => { i.box.checked = names.includes(i.name); }),
     names: () => items.filter((i) => i.box.checked).map((i) => i.name),
+    styles: () => Object.fromEntries(items.filter((i) => i.box.checked).map((i) => [i.name, i.style.value])),
     revisions: () => Object.fromEntries(items.filter((i) => i.box.checked && i.version.value)
       .map((i) => [i.name, Number(i.version.value)])),
     onChange: (fn) => items.forEach((i) => {
-      i.box.addEventListener('change', fn);
-      i.version.addEventListener('change', fn);
+      [i.box, i.style, i.version].forEach((el) => el.addEventListener('change', fn));
     }),
   };
 }
@@ -184,26 +187,6 @@ function segmented(options, initial) {
   };
 }
 
-// 选项卡片：大一点的单选，每项有标题和一句说明
-function choiceCards(options, initial) {
-  let current = initial ?? options[0][0];
-  const listeners = [];
-  const cards = options.map(([v, title, desc]) => {
-    const c = h('button', { type: 'button', class: 'choice', onclick: () => set(v, true) },
-      h('span', { class: 'choice-title' }, h('i', { class: 'radio' }), title),
-      h('span', { class: 'choice-desc' }, desc));
-    c.dataset.value = v;
-    return c;
-  });
-  const set = (v, fire = false) => {
-    current = v;
-    cards.forEach((c) => c.classList.toggle('active', c.dataset.value === v));
-    if (fire) listeners.forEach((fn) => fn(v));
-  };
-  set(current);
-  return { el: h('div', { class: 'choices' }, cards), value: () => current, onChange: (fn) => listeners.push(fn) };
-}
-
 // 表单分组：编号 + 标题 + 一句说明
 const group = (no, title, sub, ...children) => h('div', { class: 'tf-group' },
   h('div', { class: 'tf-group-head' },
@@ -232,7 +215,6 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   const include = h('textarea', { rows: 2, placeholder: '每行一个，留空表示整仓' });
   const exclude = h('textarea', { rows: 2, placeholder: '如 **/test/**' });
   const picker = topicPicker(topics);
-  const l2Style = choiceCards(L2_STYLES);
   const passes = segmented(PASSES, 2);
   const l3Batch = segmented([1, 2, 4, 6, 8].map((n) => [n, `${n} 个`]), 4);
   const layers = segmented(LAYERS);
@@ -262,7 +244,8 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
       : { branch: branch.value.trim(), commit_sha: commit.value.trim(), base_branch: base.value.trim() }),
     include: lines(include.value), exclude: lines(exclude.value),
     topics: picker.names(), topic_revisions: picker.revisions(), layers: layers.value(),
-    l2_style: l2Style.value(), l2_passes: Number(passes.value()), l3_batch: Number(l3Batch.value()),
+    l2_style: Object.values(picker.styles())[0] || 'free', l2_styles: picker.styles(),
+    l2_passes: Number(passes.value()), l3_batch: Number(l3Batch.value()),
     slicing: { strategy: slicing.value, max_lines: Number(maxLines.value) || 0 },
     scheduled_at: schedule.value(), dependency_branches: deps.value(), models: modelsBox.value(),
     ...(withRounds ? { rounds: Number(rounds.value) } : {}),
@@ -309,7 +292,7 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
   repo.addEventListener('change', fill);
   kind.onChange(() => { showFields(); changed(); });
   slicing.addEventListener('change', () => { onSlicing(); changed(); });
-  [picker, modelsBox, l2Style, passes, layers, l3Batch].forEach((x) => x.onChange(changed));
+  [picker, modelsBox, passes, layers, l3Batch].forEach((x) => x.onChange(changed));
   [maxLines, branch, commit, include, exclude].forEach((el) => el.addEventListener('change', changed));
   onSlicing();
   fill();
@@ -327,11 +310,11 @@ export async function taskForm(onSubmit, { withRounds = false } = {}) {
       !withRounds && baseField,
       !withRounds && baseVersionField),
     group('2', '检查范围', '',
-      field('检查主题', picker.el, { wide: true, hint: h('div', { class: 'hint' }, '可以为每个主题选版本，默认最新') }),
+      field('检查主题', picker.el, { wide: true, hint: h('div', { class: 'hint' },
+        '每个主题可以单独选 L2 模式和版本。', ...L2_STYLES.map(([, title, desc]) => h('div', {}, `${title}：${desc}`))) }),
       field('扫描目录', include),
       field('排除目录', exclude)),
     group('3', '扫描方式', '',
-      field('L2 模式', l2Style.el, { wide: true }),
       field('L2 扫描次数', passes.el, { hint: h('div', { class: 'hint' }, '同样的代码独立扫 N 次取合集，检出更全；L2 调用成倍增加') }),
       field('检视层', layers.el, { hint: h('div', { class: 'hint' }, '自动：主题有哪层的规则就跑哪层') })),
     h('details', { class: 'tf-group tf-advanced' },

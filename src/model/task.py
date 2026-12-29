@@ -60,7 +60,8 @@ class Task(BaseModel):
     layers: Layers = "auto"
     # 参与的模型：层（l2 / l3）→ 模型名列表；某层不填表示该层所有模型都参与
     models: dict[str, list[str]] = Field(default_factory=dict)
-    l2_style: L2Style = "rules"
+    l2_style: L2Style = "rules"     # 默认的 L2 模式；l2_styles 中没有的主题用它
+    l2_styles: dict[str, L2Style] = Field(default_factory=dict)   # 检查主题 → L2 模式
     l2_passes: int = 1              # L2 扫描次数：同一批切片独立扫 N 次取合集（去重阶段合并），提高检出率
     l3_batch: int = 8               # L3 每次会话最多判别几个问题（同一文件的放在一起）
     # 检查主题的版本：主题名 → 配置版本号；不在其中的主题用任务创建时的最新版本
@@ -72,6 +73,10 @@ class Task(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     stopping: bool = False            # 执行中且已点停止，正在停下（只读，来自取消标记）
+
+    def style(self, topic: str) -> L2Style:
+        """某个检查主题的 L2 模式。"""
+        return self.l2_styles.get(topic, self.l2_style)
 
 
 class Candidate(BaseModel):
