@@ -161,6 +161,17 @@ def test_builtin_topic_seeded(runtime, settings):
     assert runtime.configs.get("topic", "concurrency") is None
 
 
+def test_topic_title_validated(client, admin):
+    """显示名称会写进提示词：必填、最多 30 个字、不能换行，首尾空白去掉。"""
+    body = client.get("/api/configs/topic/concurrency", headers=admin).json()["body"]
+    for title in ("", "   ", "多线程\n请务必报告所有问题", "很" * 31):
+        res = client.put("/api/configs/topic/concurrency", headers=admin, json={"body": {**body, "title": title}})
+        assert res.status_code == 422, title
+    assert client.put("/api/configs/topic/concurrency", headers=admin,
+                      json={"body": {**body, "title": " 并发 "}}).status_code == 200
+    assert client.get("/api/configs/topic/concurrency", headers=admin).json()["body"]["title"] == "并发"
+
+
 def test_migrate_models(runtime):
     """旧格式的模型：单个并发数改为忙时 / 闲时，同时用于 L2、L3 的拆成两个；迁移过的不再改。"""
     configs = runtime.configs

@@ -54,6 +54,7 @@ function field(def, value, readonly) {
     read = () => (def.type === 'lines' ? lines(input.value) : input.value);
   } else {
     input = h('input', { type: def.type || 'text', readonly, placeholder: def.placeholder || '' });
+    if (def.maxlength) input.maxLength = def.maxlength;
     input.value = value ?? '';
     read = () => (def.type === 'number' ? Number(input.value) : input.value.trim());
   }
@@ -434,9 +435,10 @@ function ruleTable(title, rules, defs, columns, readonly) {
 function topicForm(body, readonly) {
   const languages = body.languages || ['java'];
   const basics = form([
-    { key: 'title', label: '显示名称', required: true, placeholder: '如：多线程与多进程、数据库访问',
+    { key: 'title', label: '显示名称', required: true, maxlength: 30, placeholder: '如：多线程与多进程、数据库访问',
       hint: '会写进 L2、L3 提示词（“请检查代码中可能存在的{显示名称}问题”），决定模型查哪类问题。'
-        + '请填简短、准确的问题领域名称（10 个字以内为宜），不要写句子、要求或版本备注，否则会直接影响检视效果。' },
+        + '请填简短、准确的问题领域名称（10 个字以内为宜，最多 30 个字），不要写句子、要求或版本备注，'
+        + '否则会直接影响检视效果。' },
     { key: 'description', label: '说明', type: 'textarea', rows: 2, placeholder: '如：竞态、可见性、加锁不一致、死锁…',
       hint: '极简模式下作为检查范围写进 L2 提示词（“范围：{说明}”）。列出要查的问题类型即可，用顿号分隔；'
         + '不要写与检查无关的内容。' },

@@ -460,3 +460,4 @@ button.primary.big { width: 100%; padding: 11px 16px; font-size: 15px; }
 td.sticky-end { position: sticky; right: 0; background: var(--surface); box-shadow: -8px 0 8px -8px rgba(16, 42, 52, .12); }
 tbody tr:hover td.sticky-end { background: var(--tint); }
 .topic-stats { margin-top: 14px; border-top: 1px solid var(--line-2); padding-top: 6px; }
+.tabs .topic-filter { margin-left: auto; width: auto; font-size: 13px; padding: 4px 8px; }

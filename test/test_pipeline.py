@@ -628,6 +628,30 @@ def test_database_topic(client, git_repo):
     assert (topics["concurrency"]["candidates"], topics["concurrency"]["final"]) == (1, 1)
 
 
+def test_l2_big_slices_first(client, git_repo):
+    """L2 大的切片先跑；扫 2 次时两次各自缓存，互不覆盖。"""
+    admin = login(client)
+    runtime = client.app.state.runtime
+    (git_repo / "order" / "Tiny.java").write_text("@Service class Tiny { static int n; }\n", encoding="utf-8")
+    _commit(git_repo, "tiny")
+    order = []
+
+    def chat(route, gateway, prompt, **_):
+        order.append("Tiny" if "Tiny.java" in prompt else "OrderCache")
+        return Reply('{"findings": []}')
+
+    setup_stages(runtime, chat, FakeAgent())
+    configure(client, admin, git_repo)
+    client.put("/api/configs/model/chat-a", headers=admin, json={"body": {
+        "use_for": "l2", "engine": "chat", "model": "fake", "base_url": "http://fake.local/v1",
+        "keys": [{"name": "k", "api_key": "x", "busy": 1, "idle": 1}]}})
+    res = client.post("/api/tasks", headers=admin, json={"repo": "demo", "include": ["order/"], "l2_passes": 2})
+    runtime.execute(res.json()["id"])
+    assert order == ["OrderCache", "OrderCache", "Tiny", "Tiny"]
+    cache = runtime.settings.data_dir / "runs" / res.json()["id"] / "l2" / "cache"
+    assert sorted(p.name.split("-")[0] for p in cache.glob("*.json")) == ["r1", "r1", "r2", "r2"]
+
+
 def test_l2_free_style(client, git_repo):
     """极简模式：不给规则，模型从主题类别中选 category；规则 id 记为 L2-FREE:类别。"""
     admin = login(client)

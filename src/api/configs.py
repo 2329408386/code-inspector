@@ -21,6 +21,7 @@ from ..util.settings import new_id
 from .deps import AdminUser, CurrentUser, RuntimeDep
 
 router = APIRouter()
+TOPIC_TITLE_MAX = 30            # 主题显示名称最长字数（会写进提示词）
 
 
 class ConfigWrite(BaseModel):
@@ -140,6 +141,11 @@ def _validated(kind: str, name: str, body: dict, runtime) -> BaseModel:
             # api_key 留空：沿用已保存的同名 key（改了名称时前端带 saved_as 指向原名）
             saved = _saved_keys(runtime.configs.get(kind, name) if name else None)
             data["keys"] = [_with_saved_key(key, saved) for key in data["keys"] if isinstance(key, dict)]
+    if kind == "topic":
+        title = str(data.get("title") or "").strip()
+        if not title or len(title) > TOPIC_TITLE_MAX or "\n" in title:
+            raise HTTPException(422, f"显示名称会写进提示词，请填 1～{TOPIC_TITLE_MAX} 个字的问题领域名称，不能换行")
+        data["title"] = title
     try:
         return validate_doc(kind, name or "probe", data)
     except ValidationError as exc:

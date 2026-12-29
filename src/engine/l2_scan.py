@@ -166,7 +166,10 @@ class L2Stage(Stage):
                 jobs += [(s, s.l2_rules[i:i + L2_RULES_PER_CALL]) for i in range(0, len(s.l2_rules), L2_RULES_PER_CALL)]
         passes = max(1, ctx.task.l2_passes)
         breakdown = describe_calls(len(ctx.slices), len(jobs), passes)
-        jobs = jobs * passes           # 扫 N 次：同样的调用独立做 N 遍，结果取合集（去重阶段合并同一问题）
+        # 扫 N 次：同样的调用独立做 N 遍，结果取合集（去重阶段合并同一问题）。
+        # 大的切片先跑：最慢的调用最先开始，收尾时只剩小切片，减少只剩几个调用在跑的长尾
+        jobs = sorted(((n, s, rules) for n in range(1, passes + 1) for s, rules in jobs),
+                      key=lambda job: -len(job[1].code))
         found: list[Candidate] = []
         failed = 0
         tick = ctx.counter("l2", len(jobs), breakdown)
@@ -183,8 +186,9 @@ class L2Stage(Stage):
             raise RuntimeError(f"L2 的 {failed} 次调用全部失败，详见模型调用记录")
         return f"{breakdown}，失败 {failed} 次，发现 {len(found)} 条"
 
-    def _scan(self, ctx: Context, index: int, piece: Slice, rules: list[L2Rule]) -> list[Candidate] | None:
-        """扫描一个切片的一组规则；失败返回 None（单次失败不影响整体）。"""
+    def _scan(self, ctx: Context, index: int, round_: int, piece: Slice,
+              rules: list[L2Rule]) -> list[Candidate] | None:
+        """扫描一个切片的一组规则（第 round_ 次扫描）；失败返回 None（单次失败不影响整体）。"""
         if ctx.cancelled():
             return []
         topic = ctx.config.topics[piece.topic]
@@ -201,7 +205,7 @@ class L2Stage(Stage):
         label = piece.label
         try:
             _, data = ask(ctx, self.call, layer="l2", label=label, log_name=f"{index:05d}", prompt=prompt,
-                          parse=extract_json, retry_hint=RETRY_HINT, system=SYSTEM_PROMPT)
+                          parse=extract_json, retry_hint=RETRY_HINT, system=SYSTEM_PROMPT, cache_key=f"r{round_}")
         except (ModelUnavailable, ModelCancelled) as exc:
             LOGGER.warning("L2 调用失败 %s: %s", label, exc)
             return None

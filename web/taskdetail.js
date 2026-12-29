@@ -201,6 +201,7 @@ const FILTER_HELP = {
   all: '',
 };
 let currentFilter = 'C1';
+let currentTopic = '';            // 问题列表的主题筛选，空为全部
 
 function infoCard(task) {
   const item = (k, v) => v && h('div', {}, h('div', { class: 'k' }, k), h('div', {}, v));
@@ -285,22 +286,32 @@ function pollProgress(id, route, { status, progress, cost }, reload) {
   setTimeout(poll, 3000);
 }
 
-// 问题列表：按分类标签页切换；人工确认/驳回后刷新列表并回调 onReviewed
+// 问题列表：按分类标签页切换，多个主题时可按主题筛选；人工确认/驳回后刷新列表并回调 onReviewed
 function issuesSection(issues, link, onReviewed) {
   const list = h('div', { class: 'issues' });
   const tabs = h('div', { class: 'tabs' });
   const help = h('p', { class: 'small muted' });
   const reviewed = () => { show(); onReviewed(); };
+  const topics = [...new Set(issues.map((i) => i.topic))].sort();
+  if (!topics.includes(currentTopic)) currentTopic = '';
+  const topicSelect = topics.length > 1 && h('select', { class: 'topic-filter' },
+    h('option', { value: '' }, '全部主题'), topics.map((t) => h('option', { value: t }, t)));
+  if (topicSelect) {
+    topicSelect.value = currentTopic;
+    topicSelect.addEventListener('change', () => { currentTopic = topicSelect.value; show(); });
+  }
+  const shown = () => issues.filter((i) => !currentTopic || i.topic === currentTopic);
   // 默认打开第一个有问题的等级（C1 → C4）
   if (!issues.some(FILTERS.find(([key]) => key === currentFilter)[2]))
     currentFilter = (FILTERS.slice(0, 4).find(([, , f]) => issues.some(f)) || FILTERS[0])[0];
   const show = () => {
     const match = FILTERS.find(([key]) => key === currentFilter)[2];
+    const pool = shown();
     tabs.replaceChildren(...FILTERS.map(([key, title, f]) => h('button', {
       class: key === currentFilter ? 'active' : '', onclick: () => { currentFilter = key; show(); },
-    }, `${title}（${issues.filter(f).length}）`)));
+    }, `${title}（${pool.filter(f).length}）`)), topicSelect || '');
     help.textContent = FILTER_HELP[currentFilter];
-    const rows = issues.filter(match);
+    const rows = pool.filter(match);
     list.replaceChildren(...(rows.length
       ? rows.map((i) => issueCard(i, link, reviewed)) : [h('div', { class: 'card empty' }, '没有问题')]));
   };

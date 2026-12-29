@@ -141,16 +141,17 @@ def invoke(route: ModelRoute, gateway: Gateway, prompt: str, *, system: str, wor
 
 
 def ask(ctx: Context, call: Invoke, *, layer: str, label: str, log_name: str, prompt: str, parse: Callable[[str], T],
-        retry_hint: str, system: str = "", raise_timeout: bool = False) -> tuple[str, T | None]:
+        retry_hint: str, system: str = "", raise_timeout: bool = False, cache_key: str = "") -> tuple[str, T | None]:
     """经模型池调用某层的模型，返回 (实际使用的模型名, parse 的结果)。
 
     parse 抛 ValueError 表示输出不合法：在同一模型上追加 retry_hint 重试一次，仍不合法返回 None。
     调用本身失败（ModelUnavailable）由模型池换下一个模型；全部失败时抛出。单次超时按模型的 timeout_minutes。
     raise_timeout：Agent 没做完就超时（ModelTimeout）时不换模型、直接抛出，供能缩小任务的调用方处理。
-    合法的结果按 log_name + 提示词缓存（log_name 区分同一提示词的多次扫描），命中时重放当时的调用记录。
+    合法的结果按 cache_key（默认 log_name）+ 提示词缓存，命中时重放当时的调用记录；
+    cache_key 区分同一提示词的多次扫描，不随派发顺序变化，任务中断后重跑时已完成的调用不再重复。
     """
     digest = hashlib.sha1(f"{system}\n{prompt}".encode()).hexdigest()[:16]
-    cache = ctx.work_root / layer / "cache" / f"{log_name}-{digest}.json"
+    cache = ctx.work_root / layer / "cache" / f"{cache_key or log_name}-{digest}.json"
     if cache.exists():
         saved = json.loads(cache.read_text(encoding="utf-8"))
         ctx.record_call(**saved["record"])
