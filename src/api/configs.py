@@ -146,6 +146,7 @@ def _validated(kind: str, name: str, body: dict, runtime) -> BaseModel:
         if not title or len(title) > TOPIC_TITLE_MAX or "\n" in title:
             raise HTTPException(422, f"显示名称会写进提示词，请填 1～{TOPIC_TITLE_MAX} 个字的问题领域名称，不能换行")
         data["title"] = title
+        data["group"] = " ".join(str(data.get("group") or "").split())[:TOPIC_TITLE_MAX]
     try:
         return validate_doc(kind, name or "probe", data)
     except ValidationError as exc:

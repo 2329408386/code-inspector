@@ -127,6 +127,17 @@ export function table(columns, rows, empty = '暂无数据') {
       render(row)))))));
 }
 
+// 检查主题的分组：没填时取名称开头的英文字母（concurrency_ld、concurrency2 → concurrency）
+export const topicGroup = (t) => (t.body.group || '').trim() || t.name.match(/^[A-Za-z]+/)?.[0] || t.name;
+
+// 按分组归类，组按名称排序、组内按名称排序：[[组名, [主题...]], ...]
+export function groupTopics(topics) {
+  const groups = {};
+  topics.forEach((t) => { (groups[topicGroup(t)] ||= []).push(t); });
+  return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, items]) => [name, items.sort((a, b) => a.name.localeCompare(b.name))]);
+}
+
 export const pct = (v) => (v == null ? '-' : `${(v * 100).toFixed(0)}%`);
 
 // 模型成本（FindingStore.call_stats）

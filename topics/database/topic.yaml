@@ -1,5 +1,6 @@
 name: database
 title: 数据库访问
+group: database
 description: 事务不生效或不回滚、大事务、数据库与消息 / 缓存的一致性、丢失更新、连接等资源泄漏、SQL 注入、循环查库、不受限的查询等数据库使用问题
 languages: [java]
 # 要求 L2 在 attrs 中额外输出的字段

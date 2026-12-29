@@ -107,6 +107,7 @@ class Topic(BaseModel):
     name: str
     title: str
     description: str = ""
+    group: str = ""                # 分组：同组的主题（如 concurrency 和它的几个变体）在列表、新建任务中放在一起
     languages: list[str] = Field(default_factory=lambda: ["java"])
     # 要求 L2 在 attrs 中额外输出的字段：字段名 → 说明
     attrs: dict[str, str] = Field(default_factory=dict)

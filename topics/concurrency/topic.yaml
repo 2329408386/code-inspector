@@ -1,5 +1,6 @@
 name: concurrency
 title: 多线程与多进程
+group: concurrency
 description: 竞态、可见性、加锁不一致、死锁、非原子更新、线程不安全的共享对象，以及多进程 / 多实例间的文件竞争、丢失更新等并发问题
 languages: [java]
 # 要求 L2 在 attrs 中额外输出的字段

@@ -167,9 +167,11 @@ def test_topic_title_validated(client, admin):
     for title in ("", "   ", "多线程\n请务必报告所有问题", "很" * 31):
         res = client.put("/api/configs/topic/concurrency", headers=admin, json={"body": {**body, "title": title}})
         assert res.status_code == 422, title
+    assert body["group"] == "concurrency"                                     # 内置主题带分组
     assert client.put("/api/configs/topic/concurrency", headers=admin,
-                      json={"body": {**body, "title": " 并发 "}}).status_code == 200
-    assert client.get("/api/configs/topic/concurrency", headers=admin).json()["body"]["title"] == "并发"
+                      json={"body": {**body, "title": " 并发 ", "group": " 并发\n 变体 "}}).status_code == 200
+    saved = client.get("/api/configs/topic/concurrency", headers=admin).json()["body"]
+    assert (saved["title"], saved["group"]) == ("并发", "并发 变体")
 
 
 def test_migrate_models(runtime):

@@ -1,7 +1,7 @@
 // 新建扫描 / 评测的表单：左侧分组填写，右侧显示预估耗时、夜间扫描和开始按钮。
 // 选代码仓后带出它的默认检查主题和目录，可临时修改；可勾选“夜间扫描”定时开始。
 // 导入的代码（地址 upload:<编号>）没有分支，改为选版本。
-import { api, fmtShort, h, lines, toast } from './lib.js';
+import { api, fmtShort, groupTopics, h, lines, toast } from './lib.js';
 const pad = (n) => String(n).padStart(2, '0');
 const localValue = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
   + `T${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -106,25 +106,50 @@ const fmtDuration = (s) => {
   return s >= 60 ? `${Math.round(s / 60)} 分钟` : `${s} 秒`;
 };
 
-// 检查主题：勾选 + 选 L2 模式（默认极简）+ 选版本（默认最新）
+// 检查主题：按分组，一行一个主题：勾选 + 显示名称 + L2 模式（默认极简）+ 版本（默认最新）
 function topicPicker(topics) {
   const items = topics.map((t) => {
     const box = h('input', { type: 'checkbox' });
-    const style = h('select', { class: 'version', title: 'L2 模式' },
+    const style = h('select', { title: 'L2 模式' },
       L2_STYLES.map(([v, text, desc]) => h('option', { value: v, title: desc }, text.replace('（推荐）', ''))));
-    const version = h('select', { class: 'version', title: '主题版本' }, h('option', { value: '' }, '最新版本'));
+    const version = h('select', { title: '主题版本' }, h('option', { value: '' }, '最新版本'));
     const label = (v) => `#${v.revision}${v.note ? ' ' + v.note : ''}`
       + ` · L1 ${v.l1} / L2 ${v.l2} · ${fmtShort(v.created_at)}`;
     api(`/api/configs/topic/${encodeURIComponent(t.name)}/versions`)
       .then((list) => list.slice(1).forEach((v) => version.append(h('option', { value: v.revision }, label(v)))))
       .catch(() => {});
-    const el = h('span', { class: 'topic-pick' },
-      h('label', { class: 'check', title: t.body.title || '' }, box, t.name), style, version);
-    return { name: t.name, box, style, version, el };
+    const el = h('div', { class: 'topic-row' },
+      h('label', { class: 'check' }, box, h('b', {}, t.name)),
+      h('span', { class: 'small muted topic-title', title: t.body.description || '' }, t.body.title || ''),
+      style, version);
+    const mark = () => {
+      el.classList.toggle('on', box.checked);
+      style.disabled = version.disabled = !box.checked;
+    };
+    box.addEventListener('change', mark);
+    return { name: t.name, box, style, version, el, mark };
+  });
+  const byName = Object.fromEntries(items.map((i) => [i.name, i]));
+  // 每组可折叠，标题显示已选几个；有已选主题的组展开（分组不多时全部展开）
+  const groups = groupTopics(topics).map(([group, members]) => {
+    const rows = members.map((t) => byName[t.name]);
+    const count = h('span', { class: 'small muted' });
+    const el = h('details', { class: 'topic-group' },
+      h('summary', { class: 'topic-group-head' }, h('b', {}, group), count), rows.map((r) => r.el));
+    const update = (expand = false) => {
+      const chosen = rows.filter((r) => r.box.checked).length;
+      count.textContent = `已选 ${chosen} / ${rows.length}`;
+      if (expand) el.open = chosen > 0 || topics.length <= 6;
+    };
+    rows.forEach((r) => r.box.addEventListener('change', () => update()));
+    return { el, update };
   });
   return {
-    el: h('div', { class: 'checks' }, items.map((i) => i.el)),
-    set: (names) => items.forEach((i) => { i.box.checked = names.includes(i.name); }),
+    el: h('div', { class: 'topic-groups' }, groups.map((g) => g.el)),
+    set: (names) => {
+      items.forEach((i) => { i.box.checked = names.includes(i.name); i.mark(); });
+      groups.forEach((g) => g.update(true));
+    },
     names: () => items.filter((i) => i.box.checked).map((i) => i.name),
     styles: () => Object.fromEntries(items.filter((i) => i.box.checked).map((i) => [i.name, i.style.value])),
     revisions: () => Object.fromEntries(items.filter((i) => i.box.checked && i.version.value)

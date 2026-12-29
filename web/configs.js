@@ -1,5 +1,5 @@
 // 配置中心：代码仓、检查主题、模型，都用表单编辑。登录用户只读，管理员可新建、保存、删除。
-import { api, badge, fmtShort, h, isAdmin, lines, modal, pageHead, toast, upload } from './lib.js';
+import { api, badge, fmtShort, groupTopics, h, isAdmin, lines, modal, pageHead, toast, upload } from './lib.js';
 
 let currentKind = 'repo';
 let modelLayer = '';      // 模型列表只看用于哪一层：'' 全部、l2、l3
@@ -439,6 +439,8 @@ function topicForm(body, readonly) {
       hint: '会写进 L2、L3 提示词（“请检查代码中可能存在的{显示名称}问题”），决定模型查哪类问题。'
         + '请填简短、准确的问题领域名称（10 个字以内为宜，最多 30 个字），不要写句子、要求或版本备注，'
         + '否则会直接影响检视效果。' },
+    { key: 'group', label: '分组', placeholder: '如 concurrency；留空按名称开头的英文字母归组',
+      hint: '同一分组的主题（如 concurrency 和它的变体 concurrency1、concurrency2）在列表和新建扫描中放在一起，不影响检视。' },
     { key: 'description', label: '说明', type: 'textarea', rows: 2, placeholder: '如：竞态、可见性、加锁不一致、死锁…',
       hint: '极简模式下作为检查范围写进 L2 提示词（“范围：{说明}”）。列出要查的问题类型即可，用顿号分隔；'
         + '不要写与检查无关的内容。' },
@@ -553,13 +555,18 @@ export async function render(view) {
     help.textContent = HELP[currentKind];
     const activity = {};      // 模型名 → 显示“支撑几个任务”的元素
     const model = currentKind === 'model';
+    const item = (d) => h('a', {
+      href: 'javascript:void 0', class: d.name === selected ? 'active' : '', onclick: () => open(d.name),
+    },
+      h('div', {}, d.name), h('div', { class: 'small muted' }, summary(currentKind, d)),
+      model ? (activity[d.name] = h('div', { class: 'activity small' })) : '');
+    // 检查主题按分组显示
+    const items = currentKind === 'topic'
+      ? groupTopics(docs).flatMap(([group, members]) => [h('div', { class: 'list-group' }, group), ...members.map(item)])
+      : (model ? shownModels(docs) : docs).map(item);
     list.replaceChildren(
       model ? modelFilter(docs, selected) : '',
-      ...(model ? shownModels(docs) : docs).map((d) => h('a', {
-        href: 'javascript:void 0', class: d.name === selected ? 'active' : '', onclick: () => open(d.name),
-      },
-        h('div', {}, d.name), h('div', { class: 'small muted' }, summary(currentKind, d)),
-        currentKind === 'model' ? (activity[d.name] = h('div', { class: 'activity small' })) : '')),
+      ...items,
       ...(docs.length ? [] : [h('p', { class: 'muted small' }, '暂无')]),
       ...(isAdmin()
         ? [h('button', { style: 'margin-top:10px;width:100%', onclick: openNew }, `+ 新建${TITLES[currentKind]}`)] : []),
